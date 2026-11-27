@@ -41,6 +41,7 @@ void valid_name(const std::string &s);
 std::string prefix(unsigned slot);
 json make_fields(const json &fields);
 json encode_document(const std::string &id, const json &values, const json &schema);
+json encode_fields(const json &values, const json &schema);
 fs::path database_path(const fs::path &root, const std::string &project, const std::string &db,
                        int generation);
 struct Reply {
@@ -78,7 +79,7 @@ bool index_in_use(const fs::path &path);
 struct Config {
     fs::path root = "./data";
     std::string host = "127.0.0.1";
-    int port = 8384, workers = 2, query_threads = 4, control_threads = 2, capacity = 256,
+    int port = 8380, workers = 2, query_threads = 4, control_threads = 2, capacity = 256,
         importers = 4;
     bool coordinator = false;
     int supervisor_pid = 0;

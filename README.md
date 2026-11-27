@@ -37,17 +37,17 @@
 cmake -S . -B build -DXAPIAN_ROOT=/usr/local/xapian2 -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j4
 ctest --test-dir build --output-on-failure
-./build/xunsearch2 --data ./data --host 127.0.0.1 --port 8384
+./build/xunsearch2 --data ./data --host 127.0.0.1 --port 8380
 ```
 
-`XAPIAN_ROOT` 指向安装前缀，不是补丁源码目录；不指定时从 PATH 查找 `xapian-config`。可用 `-DSCWS2_ROOT=/path/to/scws2` 显式指定核心库安装前缀；Xapian 与本服务必须加载同一份 scws2 动态库，不能混用不一致的核心实例。配置阶段检查补丁 API 及 `scws2_clone` 的声明/链接，运行时检查默认词典加载与克隆。服务启动后访问 [本机帮助](http://127.0.0.1:8384/docs/) 和 [OpenAPI](http://127.0.0.1:8384/openapi.json)，资源内嵌在二进制中。
+`XAPIAN_ROOT` 指向安装前缀，不是补丁源码目录；不指定时从 PATH 查找 `xapian-config`。可用 `-DSCWS2_ROOT=/path/to/scws2` 显式指定核心库安装前缀；Xapian 与本服务必须加载同一份 scws2 动态库，不能混用不一致的核心实例。配置阶段检查补丁 API 及 `scws2_clone` 的声明/链接，运行时检查默认词典加载与克隆。服务启动后访问 [本机帮助](http://127.0.0.1:8380/docs/) 、[Swagger UI 调试台](http://127.0.0.1:8380/docs/api/) 和 [OpenAPI](http://127.0.0.1:8380/openapi.json)，资源内嵌在二进制中。
 
-默认启动 2 个 HTTP worker，每个 worker 为 4 查询线程、2 IPC 转发线程；协调进程有 1 个串行写线程，最多同时运行 4 个 importer。可用 `--workers` 等参数调整。默认不启用鉴权，监听 IPv4 回环地址。设置 `XS_ADMIN_USER` 与 `XS_ADMIN_PASSWORD` 可启用全局 Basic；项目级权限尚未实现。`--help` 列出线程、队列容量和 importer 数量选项；SIGTERM/SIGINT 先排空 HTTP worker，再停止协调进程/importer，未完成队列在重启后继续处理。master 自动补充退出的 worker/协调进程，替换启动失败时退避重试并保留健康进程；worker 与协调进程监测父进程退出，防止 master 异常退出后继续驻留。
+默认监听 `127.0.0.1:8380`。默认启动 2 个 HTTP worker，每个 worker 为 4 查询线程、2 IPC 转发线程；协调进程有 1 个串行写线程，最多同时运行 4 个 importer。可用 `--workers` 等参数调整。默认不启用鉴权。设置 `XS_ADMIN_USER` 与 `XS_ADMIN_PASSWORD` 可启用全局 Basic；项目级权限尚未实现。`--help` 列出线程、队列容量和 importer 数量选项；SIGTERM/SIGINT 先排空 HTTP worker，再停止协调进程/importer，未完成队列在重启后继续处理。master 自动补充退出的 worker/协调进程，替换启动失败时退避重试并保留健康进程；worker 与协调进程监测父进程退出，防止 master 异常退出后继续驻留。
 
 ## 已实现范围
 
 - 服务端项目与字段定义；字段新增、改名保持 slot/prefix 不变。当前类型为 text、keyword、integer、float、boolean，默认 stored=true，null 视为缺失，拒绝未知字段和数组。
-- 内部多库、项目内唯一的字符串文档 ID（1～180 字节，无 NUL）；整篇 upsert、幂等 delete、读取已提交的存储字段及整批校验/事务写入。
+- 内部多库、项目内唯一的字符串文档 ID（1～180 字节，无 NUL）；POST /documents 接受包含 id 的单个平铺文档对象或对象数组；id 可同时声明为 text/keyword 业务字段，单篇正文 id 必须与 URL 一致。整篇 upsert、幂等 delete、读取已提交的存储字段及整批校验/事务写入。
 - 中文查询、基本布尔/短语语法、字段全文查询、多库联合查询、精确/范围过滤、非文本单字段排序和分页。默认 AND，自动联合项目有效索引并排除内部日志，结果提供计数估计上下界，不暴露库名。
 - SQLite WAL/FULL 持久队列；SQLite 写事务集中在协调进程，HTTP worker 与 importer 只读元数据。每库一个独立 importer、不同库并行；Xapian 提交与内部检查点同事务，importer 报告提交进度后由协调进程回收队列。失败阻塞该库后续写入，支持状态查看与显式重试。
 - 沿用旧版写入路由的同结构重建；查询一直读旧库，finish 后切换，cancel 不发布新库，旧目录使用结束后清理。

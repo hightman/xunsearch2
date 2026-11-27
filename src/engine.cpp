@@ -258,9 +258,8 @@ json search(const fs::path &root, const std::string &project, const json &schema
             int slot = field["slot"].get<int>();
             require(field["type"] != "text", "Structured filtering requires a non-text field");
             auto encode = [&](const json &value) {
-                auto checked = encode_document("filter", json{{name, value}}, schema);
-                require(checked["values"].contains(std::to_string(slot)),
-                        "Filter value must not be null");
+                auto checked = encode_fields(json{{name, value}}, schema);
+                require(checked.contains(std::to_string(slot)), "Filter value must not be null");
                 return value_encoding(field, value);
             };
             Xapian::Query condition;

@@ -314,6 +314,8 @@ json make_fields(const json &fields) {
         require(type == "text" || type == "keyword" || type == "integer" || type == "float" ||
                     type == "boolean",
                 "Unsupported field type: " + type);
+        require(name != "id" || type == "text" || type == "keyword",
+                "The id field must have type text or keyword");
         require(!f.contains("stored") || f["stored"].is_boolean(), "stored must be boolean");
         require(!f.contains("search") || f["search"].is_boolean(), "search must be boolean");
         require(!f.contains("weight") ||
@@ -332,6 +334,22 @@ json make_fields(const json &fields) {
 json encode_document(const std::string &id, const json &values, const json &schema) {
     require(!id.empty() && id.size() <= 180 && id.find('\0') == std::string::npos,
             "Document ID must contain 1..180 bytes without NUL");
+    object(values);
+    if (values.contains("id"))
+        require(values["id"].is_string() && values["id"] == id,
+                "Document id must be a string matching the URL ID");
+    json fields = values;
+    bool has_id_field = false;
+    for (const auto &field : schema["fields"])
+        if (field["name"] == "id")
+            has_id_field = true;
+    if (has_id_field)
+        fields["id"] = id;
+    else
+        fields.erase("id");
+    return {{"id", id}, {"values", encode_fields(fields, schema)}};
+}
+json encode_fields(const json &values, const json &schema) {
     object(values);
     json encoded = json::object();
     for (auto it = values.begin(); it != values.end(); ++it) {
@@ -365,7 +383,7 @@ json encode_document(const std::string &id, const json &values, const json &sche
             require(v.is_boolean(), "Expected boolean: " + it.key());
         encoded[std::to_string((*field)["slot"].get<int>())] = v;
     }
-    return {{"id", id}, {"values", encoded}};
+    return encoded;
 }
 fs::path database_path(const fs::path &root, const std::string &project, const std::string &db,
                        int generation) {

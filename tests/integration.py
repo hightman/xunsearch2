@@ -140,7 +140,7 @@ class Integration(unittest.TestCase):
         # Maintenance fixture: construct privately, then publish its role after import completes.
         schema = self.service.request("GET", self.base + "/schema")
         slots = {field["name"]: str(field["slot"]) for field in schema["fields"]}
-        payload = [{"id": document["id"], "values": {slots[key]: value for key, value in document["fields"].items()}} for document in documents]
+        payload = [{"id": document["id"], "values": {slots[key]: value for key, value in document.items() if key != "id"}} for document in documents]
         path = Path(self.temp.name) / "metadata.sqlite3"
         with sqlite3.connect(path) as db:
             db.execute("INSERT INTO databases(project,name,role) VALUES('demo',?,'auxiliary')", (name,))
@@ -185,10 +185,10 @@ class Integration(unittest.TestCase):
         self.put("missing", {"title": "共同关键词"})
         self.wait()
         self.seed_internal("db-a", [
-            {"id": "archived", "fields": {"title": "共同关键词", "tag": "mixed", "price": 9007199254740992, "rating": 1.0, "enabled": False}},
-            {"id": "same", "fields": {"title": "过期关键词", "tag": "mixed", "price": -1}},
+            {"id": "archived", "title": "共同关键词", "tag": "mixed", "price": 9007199254740992, "rating": 1.0, "enabled": False},
+            {"id": "same", "title": "过期关键词", "tag": "mixed", "price": -1},
         ])
-        self.seed_internal("log", [{"id": "logged", "fields": {"title": "共同关键词", "tag": "mixed", "price": 0}}], role="log")
+        self.seed_internal("log", [{"id": "logged", "title": "共同关键词", "tag": "mixed", "price": 0}], role="log")
         result = self.query("共同", filters=[{"field": "tag", "value": "mixed"}], sort={"field": "price", "order": "asc"})
         self.assertEqual([h["id"] for h in result["hits"]], ["archived", "same"])
         self.assertTrue(all("database" not in hit for hit in result["hits"]))
@@ -211,12 +211,36 @@ class Integration(unittest.TestCase):
         self.wait()
         self.service.request("GET", self.base + "/documents/archived", expected=404)
 
+    def test_flat_documents_and_business_id(self):
+        path = self.base + "/documents"
+        self.service.request("POST", path, {"id": "one", "title": "单篇"}, 202)
+        self.wait()
+        self.assertEqual(self.service.request("GET", path + "/one")["id"], "one")
+        for body in ({"title": "missing"}, {"id": 12}, [], [None], [{"id": "x"}] * 501,
+                     [{"id": "good"}, {"id": "bad", "unknown": 1}]):
+            self.service.request("POST", path, body, 400)
+        self.service.request("PUT", path + "/one", {"id": "different"}, 400)
+        self.service.request("PUT", path + "/one", {"id": "one", "title": "一致"}, 202)
+        self.service.request("POST", path, {"id": "wrapped", "fields": {"title": "old"}}, 400)
+        self.service.request("PATCH", self.base + "/schema",
+                             {"add": [{"name": "id", "type": "integer"}]}, 400)
+        self.service.request("PATCH", self.base + "/schema",
+                             {"add": [{"name": "id", "type": "keyword"}]})
+        self.service.request("POST", path, [{"id": "A-1", "title": "业务标识"}], 202)
+        self.put("B-2", {"title": "URL标识"})
+        self.wait()
+        self.assertEqual(self.service.request("GET", path + "/A-1")["fields"]["id"], "A-1")
+        self.assertEqual(self.service.request("GET", path + "/B-2")["fields"]["id"], "B-2")
+        hits = self.query(filters=[{"field": "id", "value": "A-1"}])["hits"]
+        self.assertEqual([hit["id"] for hit in hits], ["A-1"])
+        self.service.request("GET", path + "/good", expected=404)
+
     def test_batch_validation_is_atomic_and_delete_idempotent(self):
-        path = self.base + "/documents:batch"
-        self.service.request("POST", path, {"documents": [{"id": "a", "fields": {"title": "first"}}, {"id": "b", "fields": {"unknown": "bad"}}]}, 400)
+        path = self.base + "/documents"
+        self.service.request("POST", path, [{"id": "a", "title": "first"}, {"id": "b", "unknown": "bad"}], 400)
         self.wait()
         self.assertEqual(self.query()["hits"], [])
-        self.service.request("POST", path, {"documents": [{"id": "a", "fields": {"title": "first"}}, {"id": "b", "fields": {"title": "second"}}]}, 202)
+        self.service.request("POST", path, [{"id": "a", "title": "first"}, {"id": "b", "title": "second"}], 202)
         self.wait()
         self.assertEqual(len(self.query()["hits"]), 2)
         self.service.request("DELETE", self.base + "/documents/a", expected=202)
@@ -260,8 +284,8 @@ class Integration(unittest.TestCase):
         self.assertEqual({h["id"] for h in self.query()["hits"]}, {"old", "after"})
 
     def test_rebuild_switch_during_continuous_queries(self):
-        path = self.base + "/documents:batch"
-        self.service.request("POST", path, {"documents": [{"id": f"old-{i}", "fields": {"title": "旧数据"}} for i in range(30)]}, 202)
+        path = self.base + "/documents"
+        self.service.request("POST", path, [{"id": f"old-{i}", "title": "旧数据"} for i in range(30)], 202)
         self.wait()
         route = self.base + "/rebuild"
         stop = threading.Event()
@@ -282,7 +306,7 @@ class Integration(unittest.TestCase):
             readers = [pool.submit(reader) for _ in range(8)]
             try:
                 self.service.request("POST", route, {"action": "begin"}, 202)
-                self.service.request("POST", path, {"documents": [{"id": f"new-{i}", "fields": {"title": "新数据"}} for i in range(30)]}, 202)
+                self.service.request("POST", path, [{"id": f"new-{i}", "title": "新数据"} for i in range(30)], 202)
                 self.service.request("POST", route, {"action": "finish"}, 202)
                 self.wait(mode="normal")
                 retired = Path(self.temp.name) / "projects/demo/db/g1"
@@ -359,9 +383,7 @@ class Integration(unittest.TestCase):
 
     def test_slow_large_responses_apply_backpressure_and_recover(self):
         for batch in range(3):
-            self.service.request("POST", self.base + "/documents:batch", {
-                "documents": [{"id": f"large-{batch}-{i}", "fields": {"body": "x" * 100000}} for i in range(8)]
-            }, 202)
+            self.service.request("POST", self.base + "/documents", [{"id": f"large-{batch}-{i}", "body": "x" * 100000} for i in range(8)], 202)
         self.wait()
         sockets = []
         try:
@@ -391,6 +413,16 @@ class Integration(unittest.TestCase):
         self.service.request("POST", self.base + "/search/", {"query": ""})
         self.service.request("POST", self.base + "/%73earch", {"query": ""})
         self.assertIn("xunsearch2", self.service.request("GET", "/docs/"))
+        self.assertIn('/docs/api/', self.service.request("GET", "/docs/"))
+        ui = self.service.request("GET", "/docs/api/")
+        self.assertIn("SwaggerUIBundle", ui)
+        self.assertIn("validatorUrl: null", ui)
+        for name, mime in (("swagger-ui-bundle.js", "application/javascript"),
+                           ("swagger-ui.css", "text/css")):
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.service.port}/docs/api/{name}") as response:
+                self.assertEqual(response.status, 200)
+                self.assertIn(mime, response.headers["Content-Type"])
+                self.assertEqual(response.read(), (Path(__file__).resolve().parent.parent / "third_party/swagger-ui" / name).read_bytes())
         spec = self.service.request("GET", "/openapi.json")
         self.assertEqual(spec["openapi"], "3.0.3")
         self.assertTrue(spec["paths"])

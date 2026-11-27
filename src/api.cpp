@@ -86,6 +86,13 @@ Reply execute(const Config &config, const Request &request) {
             return {200, http_help, "text/html; charset=utf-8"};
         if (method == "GET" && path == std::vector<std::string>{"docs"})
             return {200, http_help, "text/html; charset=utf-8"};
+        if (method == "GET" && path == std::vector<std::string>{"docs", "api"})
+            return {200, api_ui, "text/html; charset=utf-8"};
+        if (method == "GET" &&
+            path == std::vector<std::string>{"docs", "api", "swagger-ui-bundle.js"})
+            return {200, swagger_ui_js, "application/javascript; charset=utf-8"};
+        if (method == "GET" && path == std::vector<std::string>{"docs", "api", "swagger-ui.css"})
+            return {200, swagger_ui_css, "text/css; charset=utf-8"};
         if (method == "GET" && path == std::vector<std::string>{"openapi.json"})
             return {200, openapi_json, "application/json; charset=utf-8"};
         if (method == "GET" && path == std::vector<std::string>{"health", "live"})
@@ -172,9 +179,13 @@ Reply execute(const Config &config, const Request &request) {
                     }
                 }
                 std::set<std::string> names;
-                for (const auto &field : schema["fields"])
+                for (const auto &field : schema["fields"]) {
                     require(names.insert(field["name"].get<std::string>()).second,
                             "Duplicate field name");
+                    require(field["name"] != "id" || field["type"] == "text" ||
+                                field["type"] == "keyword",
+                            "The id field must have type text or keyword");
+                }
                 schema["revision"] = schema["revision"].get<std::int64_t>() + 1;
                 auto update = store.sql("UPDATE projects SET schema=? WHERE name=?");
                 update.bind(1, schema.dump()).bind(2, project).step();
@@ -215,8 +226,8 @@ Reply execute(const Config &config, const Request &request) {
             store.commit();
             return Reply::data(200, status);
         }
-        if (path.size() < 5 || (path[4] != "retry" && path[4] != "rebuild" &&
-                                path[4] != "documents" && path[4] != "documents:batch"))
+        if (path.size() < 5 ||
+            (path[4] != "retry" && path[4] != "rebuild" && path[4] != "documents"))
             throw Error(404, "route_not_found", "Route not found");
         store.project(project);
         const auto name = store.primary(project)["name"].get<std::string>();
@@ -273,7 +284,7 @@ Reply execute(const Config &config, const Request &request) {
         }
         const bool single =
             path.size() == 6 && path[4] == "documents" && (method == "PUT" || method == "DELETE");
-        const bool batch = path.size() == 5 && path[4] == "documents:batch" && method == "POST";
+        const bool batch = path.size() == 5 && path[4] == "documents" && method == "POST";
         if (single || batch) {
             auto body = body_json(request);
             store.begin();
@@ -290,15 +301,13 @@ Reply execute(const Config &config, const Request &request) {
             } else if (single)
                 payload.push_back(encode_document(path[5], body, schema));
             else {
-                keys(body, {"documents"});
-                require(body.contains("documents") && body["documents"].is_array() &&
-                            !body["documents"].empty() && body["documents"].size() <= 500,
-                        "documents must contain 1..500 entries");
-                for (const auto &document : body["documents"]) {
-                    keys(document, {"id", "fields"});
-                    require(document.contains("fields"), "fields is required");
-                    payload.push_back(
-                        encode_document(str(document, "id"), document["fields"], schema));
+                if (body.is_object())
+                    body = json::array({body});
+                require(body.is_array() && !body.empty() && body.size() <= 500,
+                        "Expected a document object or an array of 1..500 documents");
+                for (const auto &document : body) {
+                    object(document);
+                    payload.push_back(encode_document(str(document, "id"), document, schema));
                 }
             }
             auto seq = store.enqueue(project, name, db["write_generation"].get<int>(), kind,

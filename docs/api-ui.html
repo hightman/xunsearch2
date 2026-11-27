@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>xunsearch2 · API 调试台</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/docs/api/swagger-ui.css">
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #fafbfc; color: #243247; font-family: system-ui, sans-serif; }
+    .header { background: #172b35; color: #fff; }
+    .header-inner { max-width: 1460px; margin: auto; padding: 20px 28px; display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+    .brand { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+    .brand strong { font-size: 24px; letter-spacing: -.6px; }
+    .brand span { color: #b7cbd3; font-size: 14px; }
+    nav { display: flex; gap: 22px; }
+    nav a { color: #d7e6ec; font-size: 14px; text-decoration: none; padding: 7px 0; }
+    nav a[aria-current] { color: #fff; border-bottom: 2px solid #70d5ae; }
+    a:focus-visible { outline: 2px solid #70d5ae; outline-offset: 5px; }
+    .notice { max-width: 1460px; margin: auto; padding: 16px 28px 0; font-size: 14px; line-height: 1.7; color: #526170; }
+    .notice code { color: #175d49; }
+    .swagger-ui .wrapper { max-width: 1460px; padding: 0 28px; }
+    .swagger-ui .info { margin: 28px 0 24px; }
+    .swagger-ui .info .title { font-size: 29px; color: #243247; }
+    .swagger-ui .opblock { box-shadow: none; }
+    .swagger-ui .opblock-tag { font-size: 21px; }
+    .swagger-ui .btn { border-radius: 4px; }
+    .swagger-ui .scheme-container { box-shadow: none; border-block: 1px solid #e1e7eb; background: #fff; }
+    .loading { margin: 30px 28px; }
+    @media (max-width: 600px) {
+      .header-inner { padding: 18px 16px; gap: 12px; }
+      .notice { padding: 14px 16px 0; }
+      .swagger-ui .wrapper { padding: 0 12px; }
+      .swagger-ui .info .title { font-size: 24px; }
+      .swagger-ui .opblock .opblock-summary { flex-wrap: wrap; gap: 6px; }
+      .swagger-ui .opblock .opblock-summary-path { max-width: calc(100% - 96px); font-size: 12px; overflow-wrap: anywhere; }
+      .swagger-ui .opblock .opblock-summary-description { flex-basis: 100%; padding: 2px 8px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="header"><div class="header-inner">
+    <div class="brand"><strong>xunsearch2</strong><span>API 调试台</span></div>
+    <nav aria-label="文档导航"><a href="/docs/api/" aria-current="page">接口调试</a><a href="/docs/">使用帮助</a><a href="/openapi.json">OpenAPI JSON</a></nav>
+  </div></header>
+  <p class="notice">展开接口后点击 <strong>Try it out</strong> 即可向当前服务发送请求。项目示例使用 <code>demo</code>；写入返回 <code>202</code> 表示已入队，检索不等待写入。</p>
+  <main id="swagger-ui"><p class="loading" role="status">正在加载接口规范…</p></main>
+  <noscript><p class="loading">接口调试需要启用 JavaScript。也可以查看<a href="/docs/">使用帮助</a>或<a href="/openapi.json">OpenAPI JSON</a>。</p></noscript>
+  <script src="/docs/api/swagger-ui-bundle.js"></script>
+  <script>
+    if (typeof SwaggerUIBundle === 'function') {
+      window.ui = SwaggerUIBundle({
+        url: '/openapi.json',
+        dom_id: '#swagger-ui',
+        presets: [SwaggerUIBundle.presets.apis],
+        deepLinking: true,
+        filter: true,
+        displayRequestDuration: true,
+        docExpansion: 'list',
+        defaultModelsExpandDepth: -1,
+        validatorUrl: null,
+        queryConfigEnabled: false,
+        persistAuthorization: false,
+        syntaxHighlight: { activated: false }
+      });
+    } else {
+      document.querySelector('.loading').textContent = '界面资源加载失败，请刷新重试，或打开使用帮助。';
+    }
+  </script>
+</body>
+</html>

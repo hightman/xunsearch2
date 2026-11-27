@@ -48,7 +48,7 @@ int main(int argc, char **argv) {
                 std::cout
                     << "xunsearch2 [--data DIR] [--host IPv4] [--port PORT] [--query-threads N] "
                        "[--workers N] [--control-threads N] [--queue-capacity N] [--importers "
-                       "N]\nOptional "
+                       "N]\nDefaults: host 127.0.0.1, port 8380, data ./data\nOptional "
                        "environment: XS_ADMIN_USER and XS_ADMIN_PASSWORD (both required)\n";
                 return 0;
             }

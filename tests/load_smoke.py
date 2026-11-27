@@ -28,8 +28,8 @@ with tempfile.TemporaryDirectory(prefix='xs2-load-') as root:
     latencies, statuses = [], []
     try:
         server.request('PUT', base, {'fields': integration.FIELDS}, 201)
-        seed = [{'id': f'seed-{i}', 'fields': {'title': '南京市长江大桥 中文全文检索', 'price': i}} for i in range(500)]
-        server.request('POST', base + '/documents:batch', {'documents': seed}, 202)
+        seed = [{'id': f'seed-{i}', 'title': '南京市长江大桥 中文全文检索', 'price': i} for i in range(500)]
+        server.request('POST', base + '/documents', seed, 202)
         until = time.monotonic() + 30
         while time.monotonic() < until:
             state = server.request('GET', base + '/status')
