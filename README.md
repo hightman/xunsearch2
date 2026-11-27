@@ -30,7 +30,7 @@
 
 ## 构建与运行
 
-需要 C++17、CMake 3.20+、pkg-config、libevent 2.1+、SQLite3，以及启用 scws2 的 Xapian。nlohmann/json 已固定版本随源码提供，正常构建无需联网。不引入 Autotools/Libtool；后续可按发行需要接入 Autoconf。
+需要 C++17、CMake 3.20+、pkg-config、libevent 2.1+、SQLite3，以及启用 scws2 的 Xapian。scws2 核心需提供 `scws2_clone`（本机已验证 0.1.3），不能仅根据版本号推断接口存在。nlohmann/json 已固定版本随源码提供，正常构建无需联网。不引入 Autotools/Libtool；后续可按发行需要接入 Autoconf。
 
 ```sh
 cmake -S . -B build -DXAPIAN_ROOT=/usr/local/xapian2 -DCMAKE_BUILD_TYPE=Release
@@ -39,7 +39,7 @@ ctest --test-dir build --output-on-failure
 ./build/xunsearch2 --data ./data --host 127.0.0.1 --port 8384
 ```
 
-`XAPIAN_ROOT` 指向安装前缀，不是补丁源码目录；不指定时从 PATH 查找 `xapian-config`。配置阶段检查补丁 API，运行时检查默认 scws2 词典可加载。服务启动后访问 [本机帮助](http://127.0.0.1:8384/docs/) 和 [OpenAPI](http://127.0.0.1:8384/openapi.json)，资源内嵌在二进制中。
+`XAPIAN_ROOT` 指向安装前缀，不是补丁源码目录；不指定时从 PATH 查找 `xapian-config`。可用 `-DSCWS2_ROOT=/path/to/scws2` 显式指定核心库安装前缀；Xapian 与本服务必须加载同一份 scws2 动态库，不能混用不一致的核心实例。配置阶段检查补丁 API 及 `scws2_clone` 的声明/链接，运行时检查默认词典加载与克隆。服务启动后访问 [本机帮助](http://127.0.0.1:8384/docs/) 和 [OpenAPI](http://127.0.0.1:8384/openapi.json)，资源内嵌在二进制中。
 
 默认不启用鉴权，监听 IPv4 回环地址。设置 `XS_ADMIN_USER` 与 `XS_ADMIN_PASSWORD` 可启用全局 Basic；项目级权限尚未实现。`--help` 列出线程、队列容量和 importer 数量选项；SIGTERM/SIGINT 停止接收请求、排空工作线程并等待/停止 importer，未完成队列在重启后继续处理。
 
@@ -51,6 +51,7 @@ ctest --test-dir build --output-on-failure
 - SQLite WAL/FULL 持久队列；每库一个独立 importer、不同库并行。Xapian 提交与内部检查点同事务，已提交队列回收；失败阻塞该库后续写入，支持状态查看与显式重试。
 - 沿用旧版写入路由的同结构重建；查询一直读旧库，finish 后切换，cancel 不发布新库，旧目录使用结束后清理。
 - libevent 事件线程与查询/控制线程池分离；有界排队、字节预算、503 背压、断连清理、数据目录单实例锁。
+- 进程内默认分词词典仅加载一次，各查询通过 `scws2_clone` 共享只读词典，保持上下文独立；模板克隆加锁，分词不持锁。importer 全程复用 TermGenerator，并为每篇文档重置位置。
 
 详细请求示例、限制与实现契约见 [HTTP 帮助源码](docs/http-help.html) 和 [OpenAPI](docs/openapi.json)。
 
@@ -62,7 +63,7 @@ SQLite 负责配置和短队列事务，HTTP 事件线程不执行磁盘操作�
 
 ## 验证
 
-集成测试覆盖字段映射、中文索引、精确 int64、联合检索、批量原子性、并发顺序、连接复用与提前断开、过载背压、多库独立写入、崩溃后队列恢复、导入失败/重试及重建切换/取消。可用以下方式启用本项目代码的 AddressSanitizer/UndefinedBehaviorSanitizer：
+原生分词上下文测试覆盖 mmap/内存词典共享、模板释放后的克隆生命周期、并发克隆及配置隔离；HTTP 集成测试覆盖字段映射、中文索引、精确 int64、联合检索、批量原子性、并发顺序、连接复用与提前断开、过载背压、多库独立写入、崩溃后队列恢复、导入失败/重试及重建切换/取消。可用以下方式启用本项目代码的 AddressSanitizer/UndefinedBehaviorSanitizer：
 
 ```sh
 cmake -S . -B build-asan -DXAPIAN_ROOT=/usr/local/xapian2 -DXS_SANITIZE=ON -DCMAKE_BUILD_TYPE=Debug

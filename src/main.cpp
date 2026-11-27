@@ -1,4 +1,5 @@
 #include "storage.hpp"
+#include "scws_context.hpp"
 #include <sys/file.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -97,8 +98,7 @@ int main(int argc, char **argv) {
         int result;
         {
             xs::Store store(config.root, true);
-            Xapian::TermGenerator probe;
-            probe.load_scws2();
+            xs::initialize_scws2();
             signal(SIGPIPE, SIG_IGN);
             result = xs::run_http(config);
         }

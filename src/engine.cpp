@@ -1,4 +1,5 @@
 #include "storage.hpp"
+#include "scws_context.hpp"
 #include <xapian.h>
 #include <sys/file.h>
 #include <fcntl.h>
@@ -24,11 +25,11 @@ std::string value_encoding(const json &field, const json &value) {
         return value.get<bool>() ? "1" : "0";
     return Xapian::Unicode::tolower(value.get<std::string>());
 }
-void index_document(Xapian::WritableDatabase &db, const json &schema, const json &payload,
-                    const std::string &database) {
+void index_document(Xapian::WritableDatabase &db, Xapian::TermGenerator &tg, const json &schema,
+                    const json &payload, const std::string &database) {
     Xapian::Document doc;
-    Xapian::TermGenerator tg;
     tg.set_document(doc);
+    tg.set_termpos(0);
     json stored = json::object();
     for (const auto &field : schema["fields"]) {
         int slot = field["slot"].get<int>();
@@ -89,6 +90,8 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
     }
     try {
         Store store(root);
+        Xapian::TermGenerator indexer;
+        configure_scws2(indexer);
         // Bound each process run so a busy database cannot permanently occupy an importer slot.
         for (int batch = 0; batch < 8; ++batch) {
             json jobs = json::array();
@@ -151,7 +154,7 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
                 if (seq > applied) {
                     if (k == "upsert") {
                         for (const auto &document : job["payload"])
-                            index_document(db, job["schema"], document, name);
+                            index_document(db, indexer, job["schema"], document, name);
                     } else if (k == "delete")
                         db.delete_document("Q" + job["payload"]["id"].get<std::string>());
                     else if (k != "init")
@@ -209,6 +212,7 @@ json search(const fs::path &root, const std::string &project, const json &schema
             combined.add_database(Xapian::Database(path.string()));
     }
     Xapian::QueryParser qp;
+    configure_scws2(qp);
     qp.set_database(combined);
     qp.set_default_op(Xapian::Query::OP_AND);
     for (const auto &f : schema["fields"]) {
