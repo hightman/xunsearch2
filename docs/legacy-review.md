@@ -90,3 +90,13 @@ PHP SDK（INI、字段编号、部分分词与索引选项）
 ## 许可证记录
 
 旧版 `COPYING` 声明 GPL-3.0-or-later；xapian-scws2 项目声明其补丁/脚本/测试 GPL-2.0-or-later。此处仅记录仓库中的声明。新项目许可证、版权署名及实际复用范围尚待确认，当前未移植旧代码、未创建最终 LICENSE。
+
+## 补充核验：字段级 tokenizer（2026-11-27）
+
+已核对旧版 PHP SDK 的 `XSTokenizer.class.php`、`XSFieldScheme.class.php`、`XSIndex.class.php`、`XSSearch.class.php` 与 `doc/guide/ini.guide.txt`、`ini.tokenizer.txt`。旧默认使用 SCWS；SDK 每字段可指定 full、none、split、xlen、xstep、scws 或自定义 XSTokenizer 类。
+
+本地调用旧类验证：full(ABCDEF) 返回 [ABCDEF]；none 返回 []；split(-) 将 red-green-blue 拆成三个词，split(/[,-]/) 也能将 red,green-blue 拆成三个词；xlen(2) 返回 [AB,CD,EF]；xstep(2) 返回 [AB,ABCD,ABCDEF]。后两者是 strlen/substr 的字节运算，默认参数 2，范围 1～255；末段/最终前缀保留不足长度的数据。xstep 不是滑动窗口。
+
+旧版字段自定义词列表默认使用布尔 term；non_bool 可改变评分方式。字段级查询会在 SDK 使用同一 tokenizer 重写；mixed 区会将 token 拼成文本重新走默认分词。自定义词列表不带位置，不能保证短语/NEAR。SCWS 自定义类可以向旧服务取词并设置复合等级，不能与新版 scws2 默认链路混称。
+
+当前 xunsearch2 只有 text 的 scws2 默认分词与非 text 的整值/数值条件，字段配置不接受 tokenizer；keyword 只覆盖部分整值匹配用途，不能替代 split/xlen/xstep，也不完整等价于旧 full。用户确认字段级 tokenizer 实现留到下一步，本轮完善帮助文档，不把尚未移植的能力写成已支持。

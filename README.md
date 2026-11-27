@@ -55,11 +55,11 @@ ctest --test-dir build --output-on-failure
 - 跨进程索引代次锁保护重建回收，查询进程退出自动释放读锁；运行目录的 `processes.json` 与响应头 `X-Xunsearch-Worker` 提供进程诊断。
 - 进程内默认分词词典仅加载一次，各查询通过 `scws2_clone` 共享只读词典，保持上下文独立；模板克隆加锁，分词不持锁。importer 全程复用 TermGenerator，并为每篇文档重置位置。
 
-详细请求示例、限制与实现契约见 [HTTP 帮助源码](docs/http-help.html) 和 [OpenAPI](docs/openapi.json)。
+[使用手册](http://127.0.0.1:8380/docs/) 按目录说明项目与内部数据库、字段设计、类型和属性、分词器差异、完整操作步骤、重建、服务架构及排障；各 API 链接直接定位 Swagger UI 对应接口。源码见 [HTTP 帮助](docs/http-help.html) 和 [OpenAPI](docs/openapi.json)。
 
 ## 当前限制与下一步
 
-尚未实现类型变更/字段删除所需的待生效 schema 与跨库升级；当前接口明确拒绝这些修改。同义词、项目词典管理、高亮、facets/collapse、地理排序、拼音/热搜/建议、项目删除和项目级权限仍待迁移，不代表取消。
+尚未实现类型变更/字段删除所需的待生效 schema 与跨库升级；当前接口明确拒绝这些修改。字段级 tokenizer（full/none/split/xlen/xstep 等）、同义词、项目词典管理、高亮、facets/collapse、地理排序、拼音/热搜/建议、项目删除和项目级权限仍待迁移，不代表取消。
 
 SQLite 负责配置和短队列事务，HTTP 事件线程不执行磁盘操作。当前由协调进程单线程执行 SQLite 变更，尚未给独立 HTTP 请求做组提交，也未完成大规模项目公平调度。Unix socket 采用长度分帧、请求 ID 和每个转发线程的持久连接；网络事件线程不等待，转发线程在非阻塞 socket 上通过 poll 等待结果。传输中断/超时后的写入结果可能未知，不自动重放，尚无持久请求幂等键。库与查询句柄暂按请求打开，无共享可变 QueryParser。查询按 HTTP worker 进程隔离，一个 worker 崩溃会使其连接失败，其余 worker 继续服务；尚无每查询独立进程或计算硬超时，HTTP I/O 超时不能代替计算取消。尚未验证 Linux、真实断电、长时间持续负载、大库容量或文件系统故障。
 

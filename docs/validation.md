@@ -100,3 +100,11 @@ Release 构建和 CTest 全部通过：22 项 HTTP 集成用例及原生分词�
 新增 `/docs/api/`，从同源 `/openapi.json` 加载规范。固定 Swagger UI v5.36.0 的官方 JS/CSS 分发文件随二进制内嵌，关闭远程 validator 与 URL 参数配置；第三方许可证、依赖声明及 SHA-256 记录保存在 third_party/swagger-ui。文档补充中文分组、demo 路径参数与单篇/批量写入示例。
 
 Release 构建成功，22 项 HTTP 集成用例与原生分词上下文测试通过。资源路由验证 JS/CSS 的 MIME 与源码字节完全一致。重启本地样例后，在浏览器实际通过 Try it out / Execute 查询 demo，“南京大桥”返回 HTTP 200 并命中文档 1；浏览器无控制台错误。检查窄屏与宽屏布局，390/1280 像素下页面无横向溢出。样例原有三篇文档保留。
+
+## 目录式使用手册与 tokenizer 核验
+
+`/docs/` 扩充为 14 个目录章节：项目与内部数据库、完整快速开始、字段设计/类型/属性、旧版 tokenizer 差异、schema 变更、文档操作、查询、重建、架构、部署与排障等。35 个 API 链接直达 Swagger UI 对应操作，显示文字省略 /api/v1；校验全部目录锚点、唯一 ID 与 API 链接目标均有效。
+
+从 HTML 直接提取快速开始的 curl 请求，在独立临时服务执行项目创建（201）、批量写入（202）、进度读取、中文查询和文档读取（200）；验证 sequence 返回格式、预期 p1 命中。继续执行文档中的字段 add/rename 示例，核对 revision 增长、slot 不变和已存文档按新字段名返回；确认 tokenizer 属性当前被 400 拒绝。调用旧 PHP tokenizer 类核验 full/none/split/regex/xlen/xstep 的示例输出，未在本轮实现字段级 tokenizer。
+
+Release 构建通过，本地 8380 样例重启后返回的手册与源码字节一致，demo 原有文档保留。浏览器验证目录跳转、创建项目链接直达已展开的 Swagger 操作；检查 390 与 1280 像素布局无页面横向溢出，代码块独立滚动。本轮只有文档变更，未重复压力测试或完整服务回归。
