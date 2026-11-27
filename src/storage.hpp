@@ -32,6 +32,9 @@ class Store {
     json project(const std::string &project);
     json database(const std::string &project, const std::string &db);
     json databases(const std::string &project);
+    json primary(const std::string &project);
+    json search_indexes(const std::string &project);
+    json project_status(const std::string &project);
     std::int64_t enqueue(const std::string &project, const std::string &db, int generation,
                          const std::string &kind, const json &payload, const json &schema);
 };

@@ -142,7 +142,7 @@ Store::Store(const fs::path &root, bool initialize, bool readonly) {
                     active_generation INTEGER NOT NULL DEFAULT 1, write_generation INTEGER NOT NULL DEFAULT 1,
                     next_generation INTEGER NOT NULL DEFAULT 2, mode TEXT NOT NULL DEFAULT 'normal',
                     accepted INTEGER NOT NULL DEFAULT 0, applied INTEGER NOT NULL DEFAULT 0,
-                    error TEXT NOT NULL DEFAULT '', retry_epoch INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(project,name));
+                    error TEXT NOT NULL DEFAULT '', retry_epoch INTEGER NOT NULL DEFAULT 0, role TEXT NOT NULL DEFAULT 'auxiliary', PRIMARY KEY(project,name));
                 CREATE TABLE IF NOT EXISTS queue(
                     id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, db TEXT NOT NULL,
                     generation INTEGER NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, schema TEXT NOT NULL,
@@ -157,6 +157,25 @@ Store::Store(const fs::path &root, bool initialize, bool readonly) {
                     UPDATE queue_usage SET count=count-1,bytes=bytes-length(CAST(old.payload AS BLOB))-length(CAST(old.schema AS BLOB)) WHERE singleton=1;
                 END;
             )SQL");
+            bool has_role = false;
+            {
+                auto columns = sql("PRAGMA table_info(databases)");
+                while (columns.step())
+                    if (columns.text(1) == "role")
+                        has_role = true;
+            }
+            if (!has_role) {
+                begin();
+                exec("ALTER TABLE databases ADD COLUMN role TEXT NOT NULL DEFAULT 'auxiliary'");
+                exec("UPDATE databases SET role=CASE WHEN name IN ('log','log_db') THEN 'log' ELSE "
+                     "'archive' END");
+                exec("UPDATE databases AS d SET role='primary' WHERE name=(SELECT e.name FROM "
+                     "databases e WHERE e.project=d.project AND e.name IN ('default','db') ORDER "
+                     "BY CASE e.name WHEN 'default' THEN 0 ELSE 1 END LIMIT 1)");
+                commit();
+            }
+            exec("CREATE UNIQUE INDEX IF NOT EXISTS one_primary_per_project ON databases(project) "
+                 "WHERE role='primary'");
         }
     } catch (...) {
         sqlite3_close(db_);
@@ -192,7 +211,8 @@ json Store::project(const std::string &name) {
 }
 json Store::database(const std::string &project, const std::string &name) {
     auto s =
-        sql("SELECT active_generation,write_generation,next_generation,mode,accepted,applied,error "
+        sql("SELECT "
+            "active_generation,write_generation,next_generation,mode,accepted,applied,error,role "
             "FROM databases WHERE project=? AND name=?");
     s.bind(1, project).bind(2, name);
     if (!s.step())
@@ -204,7 +224,8 @@ json Store::database(const std::string &project, const std::string &name) {
             {"mode", s.text(3)},
             {"accepted", s.number(4)},
             {"applied", s.number(5)},
-            {"error", s.text(6)}};
+            {"error", s.text(6)},
+            {"role", s.text(7)}};
 }
 json Store::databases(const std::string &project) {
     auto s = sql("SELECT name FROM databases WHERE project=? ORDER BY name");
@@ -213,6 +234,33 @@ json Store::databases(const std::string &project) {
     while (s.step())
         result.push_back(database(project, s.text(0)));
     return result;
+}
+json Store::primary(const std::string &project) {
+    auto s = sql("SELECT name FROM databases WHERE project=? AND role='primary'");
+    s.bind(1, project);
+    if (!s.step())
+        throw Error(503, "project_index_unavailable", "Project index is not initialized");
+    return database(project, s.text(0));
+}
+json Store::search_indexes(const std::string &project) {
+    auto s = sql("SELECT name FROM databases WHERE project=? AND role IN ('primary','archive') "
+                 "ORDER BY CASE role WHEN 'primary' THEN 0 ELSE 1 END,name");
+    s.bind(1, project);
+    json result = json::array();
+    while (s.step())
+        result.push_back(database(project, s.text(0)));
+    return result;
+}
+json Store::project_status(const std::string &project) {
+    auto main = primary(project);
+    auto failed = sql("SELECT 1 FROM databases WHERE project=? AND role IN ('primary','archive') "
+                      "AND error!='' LIMIT 1");
+    failed.bind(1, project);
+    return {
+        {"mode", main["mode"]},
+        {"accepted", main["accepted"]},
+        {"applied", main["applied"]},
+        {"error", failed.step() ? "Index processing failed; inspect server logs and retry" : ""}};
 }
 std::int64_t Store::enqueue(const std::string &project, const std::string &db, int generation,
                             const std::string &kind, const json &payload, const json &schema) {

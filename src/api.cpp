@@ -48,9 +48,10 @@ Reply accepted(std::int64_t seq) {
 }
 void writable(const json &db) {
     if (db["error"] != "")
-        throw Error(503, "importer_failed", "Database importer failed; inspect status and retry");
+        throw Error(503, "importer_failed",
+                    "Project index processing failed; inspect status and retry");
     if (db["mode"] == "canceling")
-        throw Error(409, "canceling", "Database rebuild is being canceled");
+        throw Error(409, "canceling", "Project rebuild is being canceled");
 }
 } // namespace
 bool is_query_request(const Request &request) {
@@ -78,8 +79,7 @@ Reply execute(const Config &config, const Request &request) {
     GenerationGate guard(config.root, false);
     try {
         auto path = split_path(request.path);
-        if (config.coordinator && !query &&
-            !(path.size() == 7 && path[4] == "databases" && path[6] == "rebuild"))
+        if (config.coordinator && !query && !(path.size() == 5 && path[4] == "rebuild"))
             guard.unlock();
         const auto &method = request.method;
         if (method == "GET" && path.empty())
@@ -92,11 +92,12 @@ Reply execute(const Config &config, const Request &request) {
             return Reply::data(200, {{"status", "live"}});
         Store store(config.root, false, !config.coordinator);
         if (method == "GET" && path == std::vector<std::string>{"health", "ready"}) {
-            auto s = store.sql("SELECT count(*) FROM databases WHERE error!=''");
+            auto s = store.sql("SELECT count(DISTINCT project) FROM databases WHERE error!='' AND "
+                               "role IN ('primary','archive')");
             s.step();
             auto failures = s.number(0);
             return Reply::data(failures ? 503 : 200, {{"status", failures ? "degraded" : "ready"},
-                                                      {"failed_databases", failures}});
+                                                      {"failed_projects", failures}});
         }
         require(path.size() >= 3 && path[0] == "api" && path[1] == "v1" && path[2] == "projects",
                 "Unknown API path");
@@ -122,20 +123,19 @@ Reply execute(const Config &config, const Request &request) {
                 throw Error(409, "project_exists", "Project already exists; use PATCH schema");
             auto p = store.sql("INSERT INTO projects(name,schema) VALUES(?,?)");
             p.bind(1, project).bind(2, schema.dump()).step();
-            auto db = store.sql("INSERT INTO databases(project,name) VALUES(?,'default')");
+            auto db =
+                store.sql("INSERT INTO databases(project,name,role) VALUES(?,'db','primary')");
             db.bind(1, project).step();
-            store.enqueue(project, "default", 1, "init", json::object(), schema);
+            store.enqueue(project, "db", 1, "init", json::object(), schema);
             store.commit();
-            return Reply::data(
-                201, {{"name", project}, {"schema", schema}, {"default_database", "default"}});
+            return Reply::data(201, {{"name", project}, {"schema", schema}});
         }
         if (path.size() == 4 && method == "GET") {
             store.begin(false);
             auto schema = store.project(project);
-            auto databases = store.databases(project);
+            auto status = store.project_status(project);
             store.commit();
-            return Reply::data(200,
-                               {{"name", project}, {"schema", schema}, {"databases", databases}});
+            return Reply::data(200, {{"name", project}, {"schema", schema}, {"status", status}});
         }
         if (path.size() == 5 && path[4] == "schema") {
             if (method == "GET")
@@ -188,37 +188,11 @@ Reply execute(const Config &config, const Request &request) {
         }
         if (path.size() == 5 && path[4] == "search" && method == "POST") {
             auto body = body_json(request);
-            object(body);
+            keys(body, {"query", "limit", "offset", "filters", "sort"});
             store.begin(false);
             auto schema = store.project(project);
-            auto databases = store.databases(project);
+            auto selected = store.search_indexes(project);
             store.commit();
-            json selected = json::array();
-            if (body.contains("databases")) {
-                require(body["databases"].is_array() && !body["databases"].empty() &&
-                            body["databases"].size() <= 32,
-                        "databases must contain 1..32 names");
-                std::set<std::string> seen;
-                for (const auto &name : body["databases"]) {
-                    require(name.is_string(), "Database name must be a string");
-                    auto n = name.get<std::string>();
-                    valid_name(n);
-                    require(seen.insert(n).second, "Duplicate database name");
-                    bool found = false;
-                    for (const auto &db : databases)
-                        if (db["name"] == name) {
-                            selected.push_back(db);
-                            found = true;
-                            break;
-                        }
-                    if (!found)
-                        throw Error(404, "database_not_found", "Unknown database: " + n);
-                }
-            } else {
-                for (const auto &db : databases)
-                    if (db["name"] == "default")
-                        selected.push_back(db);
-            }
             std::vector<fs::path> paths;
             for (const auto &db : selected)
                 paths.push_back(database_path(config.root, project, db["name"].get<std::string>(),
@@ -234,40 +208,29 @@ Reply execute(const Config &config, const Request &request) {
                 }
             }
         }
-        if (path.size() == 5 && path[4] == "databases" && method == "GET") {
+        if (path.size() == 5 && path[4] == "status" && method == "GET") {
+            store.begin(false);
             store.project(project);
-            return Reply::data(200, {{"databases", store.databases(project)}});
-        }
-        require(path.size() >= 6 && path[4] == "databases", "Unknown API path");
-        auto name = path[5];
-        valid_name(name);
-        if (path.size() == 6 && method == "PUT") {
-            keys(body_json(request), {});
-            store.begin();
-            auto schema = store.project(project);
-            auto check = store.sql("SELECT 1 FROM databases WHERE project=? AND name=?");
-            check.bind(1, project).bind(2, name);
-            if (check.step())
-                throw Error(409, "database_exists", "Database already exists");
-            auto s = store.sql("INSERT INTO databases(project,name) VALUES(?,?)");
-            s.bind(1, project).bind(2, name).step();
-            store.enqueue(project, name, 1, "init", json::object(), schema);
+            auto status = store.project_status(project);
             store.commit();
-            return Reply::data(201, {{"name", name}});
+            return Reply::data(200, status);
         }
-        if (path.size() == 6 && method == "GET")
-            return Reply::data(200, store.database(project, name));
-        if (path.size() == 7 && path[6] == "retry" && method == "POST") {
+        if (path.size() < 5 || (path[4] != "retry" && path[4] != "rebuild" &&
+                                path[4] != "documents" && path[4] != "documents:batch"))
+            throw Error(404, "route_not_found", "Route not found");
+        store.project(project);
+        const auto name = store.primary(project)["name"].get<std::string>();
+        if (path.size() == 5 && path[4] == "retry" && method == "POST") {
             keys(body_json(request), {});
             store.begin();
             store.database(project, name);
             auto s = store.sql("UPDATE databases SET error='',retry_epoch=retry_epoch+1 WHERE "
-                               "project=? AND name=?");
-            s.bind(1, project).bind(2, name).step();
+                               "project=? AND role!='retired'");
+            s.bind(1, project).step();
             store.commit();
             return Reply::data(202, {{"retry_scheduled", true}});
         }
-        if (path.size() == 7 && path[6] == "rebuild" && method == "POST") {
+        if (path.size() == 5 && path[4] == "rebuild" && method == "POST") {
             auto body = body_json(request);
             keys(body, {"action"});
             auto action = str(body, "action");
@@ -281,7 +244,7 @@ Reply execute(const Config &config, const Request &request) {
             std::string kind;
             if (action == "begin") {
                 if (db["mode"] != "normal")
-                    throw Error(409, "rebuilding", "Database is already rebuilding");
+                    throw Error(409, "rebuilding", "Project is already rebuilding");
                 generation = db["next_generation"].get<int>();
                 auto s = store.sql("UPDATE databases SET "
                                    "write_generation=?,next_generation=next_generation+1,mode='"
@@ -290,7 +253,7 @@ Reply execute(const Config &config, const Request &request) {
                 kind = "init";
             } else {
                 if (db["mode"] != "rebuilding")
-                    throw Error(409, "not_rebuilding", "Database is not accepting rebuild data");
+                    throw Error(409, "not_rebuilding", "Project is not accepting rebuild data");
                 if (action == "finish") {
                     auto s = store.sql(
                         "UPDATE databases SET mode='finishing' WHERE project=? AND name=?");
@@ -309,8 +272,8 @@ Reply execute(const Config &config, const Request &request) {
             return accepted(seq);
         }
         const bool single =
-            path.size() == 8 && path[6] == "documents" && (method == "PUT" || method == "DELETE");
-        const bool batch = path.size() == 7 && path[6] == "documents:batch" && method == "POST";
+            path.size() == 6 && path[4] == "documents" && (method == "PUT" || method == "DELETE");
+        const bool batch = path.size() == 5 && path[4] == "documents:batch" && method == "POST";
         if (single || batch) {
             auto body = body_json(request);
             store.begin();
@@ -321,11 +284,11 @@ Reply execute(const Config &config, const Request &request) {
             std::string kind = "upsert";
             if (method == "DELETE") {
                 keys(body, {});
-                encode_document(path[7], json::object(), schema);
-                payload = {{"id", path[7]}};
+                encode_document(path[5], json::object(), schema);
+                payload = {{"id", path[5]}};
                 kind = "delete";
             } else if (single)
-                payload.push_back(encode_document(path[7], body, schema));
+                payload.push_back(encode_document(path[5], body, schema));
             else {
                 keys(body, {"documents"});
                 require(body.contains("documents") && body["documents"].is_array() &&
@@ -343,30 +306,20 @@ Reply execute(const Config &config, const Request &request) {
             store.commit();
             return accepted(seq);
         }
-        if (path.size() == 8 && path[6] == "documents" && method == "GET") {
+        if (path.size() == 6 && path[4] == "documents" && method == "GET") {
             store.begin(false);
             auto schema = store.project(project);
-            auto db = store.database(project, name);
+            auto indexes = store.search_indexes(project);
             store.commit();
-            encode_document(path[7], json::object(), schema);
-            auto dbpath =
-                database_path(config.root, project, name, db["active_generation"].get<int>());
-            IndexLease lease({dbpath});
+            encode_document(path[5], json::object(), schema);
+            std::vector<fs::path> paths;
+            for (const auto &index : indexes)
+                paths.push_back(database_path(config.root, project,
+                                              index["name"].get<std::string>(),
+                                              index["active_generation"].get<int>()));
+            IndexLease lease(std::move(paths));
             guard.unlock();
-            if (!fs::exists(dbpath / "iamglass"))
-                throw Error(404, "document_not_found", "Document not found");
-            Xapian::Database index(dbpath.string());
-            auto docs = index.postlist_begin("Q" + path[7]);
-            if (docs == index.postlist_end("Q" + path[7]))
-                throw Error(404, "document_not_found", "Document not found");
-            auto data = json::parse(index.get_document(*docs).get_data());
-            json fields = json::object();
-            for (const auto &f : schema["fields"]) {
-                auto slot = std::to_string(f["slot"].get<int>());
-                if (data["values"].contains(slot))
-                    fields[f["name"].get<std::string>()] = data["values"][slot];
-            }
-            return Reply::data(200, {{"id", path[7]}, {"database", name}, {"fields", fields}});
+            return Reply::data(200, read_document(config.root, project, schema, indexes, path[5]));
         }
         throw Error(404, "route_not_found", "Route or method not available in this preview");
     } catch (const json::exception &e) {

@@ -74,14 +74,18 @@ class Imports {
         struct Entry {
             std::string project, db;
             std::set<int> keep;
+            bool retired = false;
         };
         std::vector<Entry> entries;
-        auto s = store.sql(
-            "SELECT project,name,active_generation,write_generation FROM databases WHERE error=''");
+        auto s = store.sql("SELECT project,name,active_generation,write_generation,role FROM "
+                           "databases WHERE error=''");
         while (s.step()) {
             Entry e{s.text(0),
                     s.text(1),
                     {static_cast<int>(s.number(2)), static_cast<int>(s.number(3))}};
+            e.retired = s.text(4) == "retired";
+            if (e.retired)
+                e.keep.clear();
             auto q = store.sql("SELECT DISTINCT generation FROM queue WHERE project=? AND db=?");
             q.bind(1, e.project).bind(2, e.db);
             while (q.step())
@@ -93,6 +97,15 @@ class Imports {
             auto dir = config_.root / "projects" / e.project / e.db;
             if (!fs::exists(dir))
                 continue;
+            if (e.retired) {
+                int fd = open((dir / "import.lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+                if (fd < 0)
+                    throw std::runtime_error("Cannot inspect retired index writer");
+                const int result = flock(fd, LOCK_EX | LOCK_NB);
+                close(fd);
+                if (result < 0)
+                    continue;
+            }
             std::vector<fs::path> children;
             for (const auto &item : fs::directory_iterator(dir))
                 if (item.is_directory() && !item.is_symlink())
@@ -245,7 +258,11 @@ json apply_message(const Config &config, const json &message) {
         gate.unlock();
     Store store(config.root);
     store.begin();
-    store.database(project, name);
+    auto state = store.database(project, name);
+    if (state["role"] == "retired" && type == "failed") {
+        store.commit();
+        return {{"status", 200}};
+    }
     if (type == "failed") {
         auto s = store.sql("UPDATE databases SET error=? WHERE project=? AND name=? AND error='' "
                            "AND retry_epoch=?");
@@ -282,6 +299,15 @@ json apply_message(const Config &config, const json &message) {
                 s.bind(1, q.number(0)).bind(2, id).bind(3, project).bind(4, name).step();
             else
                 s.bind(1, id).bind(2, project).bind(3, name).step();
+            if (type == "publish" && state["role"] == "primary") {
+                auto obsolete =
+                    store.sql("DELETE FROM queue WHERE project=? AND db IN (SELECT name FROM "
+                              "databases WHERE project=? AND role='archive')");
+                obsolete.bind(1, project).bind(2, project).step();
+                auto retire = store.sql("UPDATE databases SET role='retired',error='' WHERE "
+                                        "project=? AND role='archive'");
+                retire.bind(1, project).step();
+            }
             auto del = store.sql("DELETE FROM queue WHERE id=?");
             del.bind(1, id).step();
         }

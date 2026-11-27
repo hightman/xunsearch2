@@ -29,10 +29,10 @@ with tempfile.TemporaryDirectory(prefix='xs2-load-') as root:
     try:
         server.request('PUT', base, {'fields': integration.FIELDS}, 201)
         seed = [{'id': f'seed-{i}', 'fields': {'title': '南京市长江大桥 中文全文检索', 'price': i}} for i in range(500)]
-        server.request('POST', base + '/databases/default/documents:batch', {'documents': seed}, 202)
+        server.request('POST', base + '/documents:batch', {'documents': seed}, 202)
         until = time.monotonic() + 30
         while time.monotonic() < until:
-            state = server.request('GET', base + '/databases/default')
+            state = server.request('GET', base + '/status')
             if state['error']:
                 raise AssertionError(state)
             if state['accepted'] == state['applied']:
@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory(prefix='xs2-load-') as root:
             if i % 5:
                 method, path, data = 'POST', base + '/search', {'query': '南京大桥', 'limit': 5}
             else:
-                method, path, data = 'PUT', base + f'/databases/default/documents/write-{i}', {'title': '并发写入 中文检索', 'price': i}
+                method, path, data = 'PUT', base + f'/documents/write-{i}', {'title': '并发写入 中文检索', 'price': i}
             request = urllib.request.Request(f'http://127.0.0.1:{server.port}{path}', json.dumps(data).encode(), {'Content-Type': 'application/json'}, method=method)
             try:
                 response = urllib.request.urlopen(request, timeout=30)
@@ -68,7 +68,7 @@ with tempfile.TemporaryDirectory(prefix='xs2-load-') as root:
         elapsed = time.perf_counter() - started
         until = time.monotonic() + 30
         while time.monotonic() < until:
-            state = server.request('GET', base + '/databases/default')
+            state = server.request('GET', base + '/status')
             if state['error']:
                 raise AssertionError(state)
             if state['accepted'] == state['applied']:

@@ -65,6 +65,53 @@ void index_document(Xapian::WritableDatabase &db, Xapian::TermGenerator &tg, con
     doc.set_data(json({{"id", id}, {"database", database}, {"values", stored}}).dump());
     db.replace_document("Q" + id, doc);
 }
+struct IndexView {
+    std::vector<Xapian::Database> indexes;
+    std::vector<std::string> names;
+    Xapian::Database combined;
+    IndexView(const fs::path &root, const std::string &project, const json &states) {
+        for (const auto &state : states) {
+            auto name = state["name"].get<std::string>();
+            auto path = database_path(root, project, name, state["active_generation"].get<int>());
+            if (!fs::exists(path / "iamglass")) {
+                if (state["role"] == "archive")
+                    throw Error(503, "project_index_unavailable",
+                                "A project index component is unavailable");
+                continue;
+            }
+            indexes.emplace_back(path.string());
+            names.push_back(name);
+            combined.add_database(indexes.back());
+        }
+    }
+};
+class ProjectMatchDecider : public Xapian::MatchDecider {
+    const IndexView &view_;
+
+  public:
+    explicit ProjectMatchDecider(const IndexView &view) : view_(view) {}
+    bool operator()(const Xapian::Document &doc) const override {
+        auto data = json::parse(doc.get_data());
+        auto source = data.at("database").get<std::string>();
+        auto id = data.at("id").get<std::string>();
+        for (std::size_t i = 0; i < view_.names.size(); ++i) {
+            if (view_.names[i] == source)
+                return true;
+            if (view_.indexes[i].term_exists("Q" + id))
+                return false;
+        }
+        throw Error(503, "project_index_unavailable", "Unrecognized project index provenance");
+    }
+};
+json stored_fields(const json &data, const json &schema) {
+    json fields = json::object();
+    for (const auto &field : schema["fields"]) {
+        auto slot = std::to_string(field["slot"].get<int>());
+        if (data["values"].contains(slot))
+            fields[field["name"].get<std::string>()] = data["values"][slot];
+    }
+    return fields;
+}
 } // namespace
 int run_importer(const fs::path &root, const std::string &project, const std::string &name,
                  std::int64_t epoch) {
@@ -129,9 +176,18 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
                     if (k == "upsert") {
                         for (const auto &document : job["payload"])
                             index_document(db, indexer, job["schema"], document, name);
-                    } else if (k == "delete")
-                        db.delete_document("Q" + job["payload"]["id"].get<std::string>());
-                    else if (k != "init")
+                    } else if (k == "delete") {
+                        const auto id = job["payload"]["id"].get<std::string>();
+                        Xapian::Document tombstone;
+                        tombstone.add_boolean_term("Q" + id);
+                        tombstone.add_boolean_term("XSDELETED");
+                        tombstone.set_data(json({{"id", id},
+                                                 {"database", name},
+                                                 {"deleted", true},
+                                                 {"values", json::object()}})
+                                               .dump());
+                        db.replace_document("Q" + id, tombstone);
+                    } else if (k != "init")
                         throw std::runtime_error("Unknown queue operation");
                 }
                 last = std::max(last, seq);
@@ -161,7 +217,7 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
 }
 json search(const fs::path &root, const std::string &project, const json &schema,
             const json &databases, const json &body) {
-    keys(body, {"query", "databases", "limit", "offset", "filters", "sort"});
+    keys(body, {"query", "limit", "offset", "filters", "sort"});
     std::string text = body.value("query", std::string());
     require(text.size() <= 4096, "query exceeds 4096 bytes");
     auto number = [&](const char *key, int def, int max) {
@@ -172,13 +228,8 @@ json search(const fs::path &root, const std::string &project, const json &schema
         return body[key].get<int>();
     };
     int limit = number("limit", 10, 100), offset = number("offset", 0, 10000);
-    Xapian::Database combined;
-    for (const auto &db : databases) {
-        auto path = database_path(root, project, db["name"].get<std::string>(),
-                                  db["active_generation"].get<int>());
-        if (fs::exists(path / "iamglass"))
-            combined.add_database(Xapian::Database(path.string()));
-    }
+    IndexView view(root, project, databases);
+    auto &combined = view.combined;
     Xapian::QueryParser qp;
     configure_scws2(qp);
     qp.set_database(combined);
@@ -246,21 +297,18 @@ json search(const fs::path &root, const std::string &project, const json &schema
         require(order == "asc" || order == "desc", "sort.order must be asc or desc");
         enquire.set_sort_by_value_then_relevance(field["slot"].get<int>(), order == "desc");
     }
-    auto matches = enquire.get_mset(offset, limit);
+    query = Xapian::Query(Xapian::Query::OP_AND_NOT, query, Xapian::Query("XSDELETED"));
+    enquire.set_query(query);
+    ProjectMatchDecider decider(view);
+    auto matches =
+        enquire.get_mset(offset, limit, 0, nullptr, view.indexes.size() > 1 ? &decider : nullptr);
     json hits = json::array();
     std::size_t bytes = 0;
     for (auto it = matches.begin(); it != matches.end(); ++it) {
         auto data = json::parse(it.get_document().get_data());
-        json fields = json::object();
-        for (const auto &field : schema["fields"]) {
-            auto key = std::to_string(field["slot"].get<int>());
-            if (data["values"].contains(key))
-                fields[field["name"].get<std::string>()] = data["values"][key];
-        }
         json hit = {{"id", data["id"]},
-                    {"database", data["database"]},
                     {"weight", it.get_weight()},
-                    {"fields", fields}};
+                    {"fields", stored_fields(data, schema)}};
         bytes += hit.dump().size();
         if (bytes > 4 * 1024 * 1024)
             throw Error(413, "result_too_large", "Result exceeds 4 MiB; reduce limit");
@@ -273,5 +321,19 @@ json search(const fs::path &root, const std::string &project, const json &schema
               {"upper_bound", matches.get_matches_upper_bound()}}},
             {"offset", offset},
             {"limit", limit}};
+}
+json read_document(const fs::path &root, const std::string &project, const json &schema,
+                   const json &states, const std::string &id) {
+    IndexView view(root, project, states);
+    for (auto &index : view.indexes) {
+        auto it = index.postlist_begin("Q" + id);
+        if (it == index.postlist_end("Q" + id))
+            continue;
+        auto data = json::parse(index.get_document(*it).get_data());
+        if (data.value("deleted", false))
+            break;
+        return {{"id", id}, {"fields", stored_fields(data, schema)}};
+    }
+    throw Error(404, "document_not_found", "Document not found");
 }
 } // namespace xs

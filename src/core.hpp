@@ -95,4 +95,6 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
                  std::int64_t epoch);
 json search(const fs::path &root, const std::string &project, const json &schema,
             const json &databases, const json &query);
+json read_document(const fs::path &root, const std::string &project, const json &schema,
+                   const json &indexes, const std::string &id);
 } // namespace xs

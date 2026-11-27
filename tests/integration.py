@@ -117,22 +117,45 @@ class Integration(unittest.TestCase):
         finally:
             self.temp.cleanup()
 
-    def status(self, db="default"):
-        return self.service.request("GET", self.base + "/databases/" + db)
+    def status(self, project=None):
+        base = self.base if project is None else "/api/v1/projects/" + project
+        return self.service.request("GET", base + "/status")
 
-    def wait(self, db="default", mode=None):
+    def wait(self, project=None, mode=None):
         until = time.monotonic() + 20
         while time.monotonic() < until:
-            state = self.status(db)
+            state = self.status(project)
             if state["error"]:
                 self.fail(str(state))
             if state["applied"] >= state["accepted"] and (mode is None or state["mode"] == mode):
                 return state
             time.sleep(0.03)
-        self.fail("Importer did not drain: " + str(self.status(db)))
+        self.fail("Importer did not drain: " + str(self.status(project)))
 
-    def put(self, id, fields, db="default"):
-        return self.service.request("PUT", f"{self.base}/databases/{db}/documents/{urllib.parse.quote(id, safe='')}", fields, 202)
+    def put(self, id, fields, project=None):
+        base = self.base if project is None else "/api/v1/projects/" + project
+        return self.service.request("PUT", f"{base}/documents/{urllib.parse.quote(id, safe='')}", fields, 202)
+
+    def seed_internal(self, name, documents, role="archive"):
+        # Maintenance fixture: construct privately, then publish its role after import completes.
+        schema = self.service.request("GET", self.base + "/schema")
+        slots = {field["name"]: str(field["slot"]) for field in schema["fields"]}
+        payload = [{"id": document["id"], "values": {slots[key]: value for key, value in document["fields"].items()}} for document in documents]
+        path = Path(self.temp.name) / "metadata.sqlite3"
+        with sqlite3.connect(path) as db:
+            db.execute("INSERT INTO databases(project,name,role) VALUES('demo',?,'auxiliary')", (name,))
+            cursor = db.execute("INSERT INTO queue(project,db,generation,kind,payload,schema) VALUES('demo',?,1,'upsert',?,?)", (name, json.dumps(payload), json.dumps(schema)))
+            db.execute("UPDATE databases SET accepted=? WHERE project='demo' AND name=?", (cursor.lastrowid, name))
+        until = time.monotonic() + 10
+        while time.monotonic() < until:
+            with sqlite3.connect(path) as db:
+                accepted, applied, error = db.execute("SELECT accepted,applied,error FROM databases WHERE project='demo' AND name=?", (name,)).fetchone()
+                self.assertFalse(error, error)
+                if applied >= accepted:
+                    db.execute("UPDATE databases SET role=? WHERE project='demo' AND name=?", (role, name))
+                    return
+            time.sleep(0.03)
+        self.fail("Internal fixture import did not drain")
 
     def query(self, query="", **options):
         return self.service.request("POST", self.base + "/search", {"query": query, **options})
@@ -147,7 +170,7 @@ class Integration(unittest.TestCase):
         after = self.service.request("PATCH", self.base + "/schema", {"rename": {"title": "subject"}, "add": [{"name": "extra", "type": "text"}]})
         self.assertEqual(before["fields"][0]["slot"], after["fields"][0]["slot"])
         self.assertEqual(len(self.query("subject:南京大桥")["hits"]), 1)
-        doc = self.service.request("GET", self.base + "/databases/default/documents/1")
+        doc = self.service.request("GET", self.base + "/documents/1")
         self.assertEqual(doc["fields"]["subject"], "南京市长江大桥")
         self.assertNotIn("title", doc["fields"])
         self.assertNotIn("extra", doc["fields"])
@@ -156,31 +179,48 @@ class Integration(unittest.TestCase):
         self.wait()
         self.assertEqual(len(self.query("extra:新字段")["hits"]), 1)
 
-    def test_multiple_databases_and_filters(self):
-        self.service.request("PUT", self.base + "/databases/archive", {}, 201)
+    def test_project_search_includes_archive_and_excludes_logs(self):
         self.put("same", {"title": "共同关键词", "tag": "MiXeD", "price": 9007199254740993, "rating": 1, "enabled": True})
-        self.put("same", {"title": "共同关键词", "tag": "mixed", "price": 9007199254740992, "rating": 1.0, "enabled": False}, "archive")
         self.put("empty", {"title": "共同关键词", "tag": "", "price": -9223372036854775808})
         self.put("missing", {"title": "共同关键词"})
-        self.wait(); self.wait("archive")
-        result = self.query("共同", databases=["default", "archive"], filters=[{"field": "tag", "value": "mixed"}], sort={"field": "price", "order": "asc"})
-        self.assertEqual([h["database"] for h in result["hits"]], ["archive", "default"])
+        self.wait()
+        self.seed_internal("db-a", [
+            {"id": "archived", "fields": {"title": "共同关键词", "tag": "mixed", "price": 9007199254740992, "rating": 1.0, "enabled": False}},
+            {"id": "same", "fields": {"title": "过期关键词", "tag": "mixed", "price": -1}},
+        ])
+        self.seed_internal("log", [{"id": "logged", "fields": {"title": "共同关键词", "tag": "mixed", "price": 0}}], role="log")
+        result = self.query("共同", filters=[{"field": "tag", "value": "mixed"}], sort={"field": "price", "order": "asc"})
+        self.assertEqual([h["id"] for h in result["hits"]], ["archived", "same"])
+        self.assertTrue(all("database" not in hit for hit in result["hits"]))
+        self.assertEqual(self.query("过期")["hits"], [])
         result = self.query(filters=[{"field": "price", "from": 9007199254740993}])
         self.assertEqual([h["id"] for h in result["hits"]], ["same"])
         self.assertEqual([h["id"] for h in self.query(filters=[{"field": "tag", "value": ""}])["hits"]], ["empty"])
-        self.assertEqual(len(self.query(databases=["default", "archive"], filters=[{"field": "rating", "value": 1.0}])["hits"]), 2)
+        self.assertEqual(len(self.query(filters=[{"field": "rating", "value": 1.0}])["hits"]), 2)
         self.assertEqual(len(self.query(filters=[{"field": "enabled", "value": True}])["hits"]), 1)
+        self.assertEqual(self.service.request("GET", self.base + "/documents/archived")["fields"]["price"], 9007199254740992)
+        self.service.request("GET", self.base + "/documents/logged", expected=404)
+        self.put("archived", {"title": "更新后的内容"})
+        self.wait()
+        self.assertNotIn("archived", {h["id"] for h in self.query("共同")["hits"]})
+        self.service.request("DELETE", self.base + "/documents/same", expected=202)
+        self.wait()
+        self.assertEqual(self.query("过期")["hits"], [])
+        self.service.request("GET", self.base + "/documents/same", expected=404)
+        self.service.request("DELETE", self.base + "/documents/archived", expected=202)
+        self.wait()
+        self.service.request("GET", self.base + "/documents/archived", expected=404)
 
     def test_batch_validation_is_atomic_and_delete_idempotent(self):
-        path = self.base + "/databases/default/documents:batch"
+        path = self.base + "/documents:batch"
         self.service.request("POST", path, {"documents": [{"id": "a", "fields": {"title": "first"}}, {"id": "b", "fields": {"unknown": "bad"}}]}, 400)
         self.wait()
         self.assertEqual(self.query()["hits"], [])
         self.service.request("POST", path, {"documents": [{"id": "a", "fields": {"title": "first"}}, {"id": "b", "fields": {"title": "second"}}]}, 202)
         self.wait()
         self.assertEqual(len(self.query()["hits"]), 2)
-        self.service.request("DELETE", self.base + "/databases/default/documents/a", expected=202)
-        self.service.request("DELETE", self.base + "/databases/default/documents/a", expected=202)
+        self.service.request("DELETE", self.base + "/documents/a", expected=202)
+        self.service.request("DELETE", self.base + "/documents/a", expected=202)
         self.wait()
         self.assertEqual([h["id"] for h in self.query()["hits"]], ["b"])
         self.put("b", {"price": 1})
@@ -188,28 +228,29 @@ class Integration(unittest.TestCase):
         self.assertEqual(self.query("second")["hits"], [])
 
     def test_rebuild_keeps_old_searches_and_switches(self):
-        route = self.base + "/databases/default/rebuild"
+        route = self.base + "/rebuild"
         # Begin must not discard an already accepted but not yet imported write.
-        with open(Path(self.temp.name) / "projects/demo/default/import.lock", "a+b") as lock:
+        with open(Path(self.temp.name) / "projects/demo/db/import.lock", "a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             self.put("old", {"title": "旧文档"})
             self.service.request("POST", route, {"action": "begin"}, 202)
             self.put("new", {"title": "新文档"})
         state = self.wait(mode="rebuilding")
-        self.assertNotEqual(state["active_generation"], state["write_generation"])
+        self.assertNotIn("active_generation", state)
+        self.assertNotIn("write_generation", state)
         self.assertEqual([h["id"] for h in self.query()["hits"]], ["old"])
         self.service.request("POST", route, {"action": "finish"}, 202)
         self.wait(mode="normal")
         self.assertEqual([h["id"] for h in self.query()["hits"]], ["new"])
         until = time.monotonic() + 5
-        retired = Path(self.temp.name) / "projects/demo/default/g1"
+        retired = Path(self.temp.name) / "projects/demo/db/g1"
         while retired.exists() and time.monotonic() < until:
             time.sleep(0.05)
         self.assertFalse(retired.exists(), "Retired index was kept as history")
 
     def test_rebuild_cancel_retains_online_database(self):
         self.put("old", {"title": "旧文档"}); self.wait()
-        route = self.base + "/databases/default/rebuild"
+        route = self.base + "/rebuild"
         self.service.request("POST", route, {"action": "begin"}, 202)
         self.put("new", {"title": "新文档"})
         self.service.request("POST", route, {"action": "cancel"}, 202)
@@ -219,10 +260,10 @@ class Integration(unittest.TestCase):
         self.assertEqual({h["id"] for h in self.query()["hits"]}, {"old", "after"})
 
     def test_rebuild_switch_during_continuous_queries(self):
-        path = self.base + "/databases/default/documents:batch"
+        path = self.base + "/documents:batch"
         self.service.request("POST", path, {"documents": [{"id": f"old-{i}", "fields": {"title": "旧数据"}} for i in range(30)]}, 202)
         self.wait()
-        route = self.base + "/databases/default/rebuild"
+        route = self.base + "/rebuild"
         stop = threading.Event()
 
         def reader():
@@ -244,7 +285,7 @@ class Integration(unittest.TestCase):
                 self.service.request("POST", path, {"documents": [{"id": f"new-{i}", "fields": {"title": "新数据"}} for i in range(30)]}, 202)
                 self.service.request("POST", route, {"action": "finish"}, 202)
                 self.wait(mode="normal")
-                retired = Path(self.temp.name) / "projects/demo/default/g1"
+                retired = Path(self.temp.name) / "projects/demo/db/g1"
                 until = time.monotonic() + 6
                 while retired.exists() and time.monotonic() < until:
                     time.sleep(0.05)
@@ -254,7 +295,7 @@ class Integration(unittest.TestCase):
             self.assertTrue(all(future.result() > 0 for future in readers))
 
     def test_pending_writes_survive_server_crash(self):
-        lockpath = Path(self.temp.name) / "projects/demo/default/import.lock"
+        lockpath = Path(self.temp.name) / "projects/demo/db/import.lock"
         with open(lockpath, "a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             sequence = self.put("pending", {"title": "重启恢复"})["sequence"]
@@ -279,7 +320,7 @@ class Integration(unittest.TestCase):
             writes = [result for result in pool.map(call, range(180)) if result]
         self.assertEqual(len({seq for seq, _ in writes}), len(writes))
         self.wait()
-        document = self.service.request("GET", self.base + "/databases/default/documents/same")
+        document = self.service.request("GET", self.base + "/documents/same")
         self.assertEqual(document["fields"]["price"], max(writes)[1])
         self.assertEqual(len(self.query("并发")["hits"]), 1)
 
@@ -301,21 +342,24 @@ class Integration(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual(self.service.request("GET", "/health/ready")["status"], "ready")
 
-    def test_blocked_database_does_not_block_other_importers(self):
-        self.service.request("PUT", self.base + "/databases/archive", {}, 201)
-        self.wait("archive")
-        with open(Path(self.temp.name) / "projects/demo/default/import.lock", "a+b") as lock:
+    def test_blocked_project_does_not_block_another_project(self):
+        other = "/api/v1/projects/other"
+        self.service.request("PUT", other, {"fields": FIELDS}, 201)
+        self.wait("other")
+        with open(Path(self.temp.name) / "projects/demo/db/import.lock", "a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             seq = self.put("pending", {"title": "等待写入"})["sequence"]
-            self.put("independent", {"title": "另一个库"}, "archive")
-            self.wait("archive")
+            self.put("independent", {"title": "另一个项目"}, "other")
+            self.wait("other")
             self.assertLess(self.status()["applied"], seq)
-            self.assertEqual(len(self.query("另一个", databases=["archive"])["hits"]), 1)
+            result = self.service.request("POST", other + "/search", {"query": "另一个"})
+            self.assertEqual(len(result["hits"]), 1)
         self.wait()
+        self.assertEqual(self.query("另一个")["hits"], [])
 
     def test_slow_large_responses_apply_backpressure_and_recover(self):
         for batch in range(3):
-            self.service.request("POST", self.base + "/databases/default/documents:batch", {
+            self.service.request("POST", self.base + "/documents:batch", {
                 "documents": [{"id": f"large-{batch}-{i}", "fields": {"body": "x" * 100000}} for i in range(8)]
             }, 202)
         self.wait()
@@ -354,12 +398,18 @@ class Integration(unittest.TestCase):
         self.assertEqual(self.service.request("GET", self.base + "/schema")["revision"], 1)
         self.service.request("PUT", self.base + "/schema", {"fields": []}, 409)
         self.service.request("POST", self.base + "/search", {"limit": 101}, 400)
-        self.service.request("POST", self.base + "/search", {"databases": ["missing"]}, 404)
+        self.service.request("POST", self.base + "/search", {"databases": ["db"]}, 400)
+        self.service.request("GET", self.base + "/databases", expected=404)
+        self.service.request("PUT", self.base + "/databases/default", {}, 404)
+        self.service.request("PUT", self.base + "/databases/default/documents/old", {"title": "old route"}, 404)
+        project = self.service.request("GET", self.base)
+        self.assertNotIn("databases", project)
+        self.assertNotIn("default_database", project)
         self.service.request("POST", self.base + "/search", {"filters": [{"field": "tag", "value": None}]}, 400)
-        self.service.request("PUT", self.base + "/databases/default/documents/1", {"price": 9223372036854775808}, 400)
+        self.service.request("PUT", self.base + "/documents/1", {"price": 9223372036854775808}, 400)
         # Send headers only: libevent rejects an oversized Content-Length before reading its body.
         with socket.create_connection(("127.0.0.1", self.service.port), timeout=10) as sock:
-            sock.sendall(f"PUT {self.base}/databases/default/documents/1 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 1048577\r\n\r\n".encode())
+            sock.sendall(f"PUT {self.base}/documents/1 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 1048577\r\n\r\n".encode())
             self.assertIn(b" 413 ", sock.recv(4096))
         req = urllib.request.Request(f"http://127.0.0.1:{self.service.port}{self.base}/search", b"{bad", {"Content-Type": "application/json"})
         with self.assertRaises(urllib.error.HTTPError) as caught:
@@ -404,7 +454,7 @@ class Integration(unittest.TestCase):
     def test_coordinator_restart_preserves_queue_and_queries(self):
         registry = Path(self.temp.name) / "processes.json"
         before = json.loads(registry.read_text())
-        with open(Path(self.temp.name) / "projects/demo/default/import.lock", "a+b") as lock:
+        with open(Path(self.temp.name) / "projects/demo/db/import.lock", "a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             self.put("pending", {"title": "协调进程恢复"})
             self.service.expected_coordinator_exits += 1
@@ -468,16 +518,16 @@ class Integration(unittest.TestCase):
     def test_retired_generation_waits_for_cross_process_reader(self):
         self.put("old", {"title": "旧数据"})
         self.wait()
-        reader = Path(self.temp.name) / "leases/demo.default.g1.lock"
+        reader = Path(self.temp.name) / "leases/demo.db.g1.lock"
         with open(reader, "a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_SH)
-            route = self.base + "/databases/default/rebuild"
+            route = self.base + "/rebuild"
             self.service.request("POST", route, {"action": "begin"}, 202)
             self.put("new", {"title": "新数据"})
             self.service.request("POST", route, {"action": "finish"}, 202)
             self.wait(mode="normal")
             time.sleep(1.2)
-            old = Path(self.temp.name) / "projects/demo/default/g1"
+            old = Path(self.temp.name) / "projects/demo/db/g1"
             self.assertTrue(old.exists(), "Coordinator removed a generation still held by another process")
             self.assertEqual([h["id"] for h in self.query()["hits"]], ["new"])
         until = time.monotonic() + 5
@@ -487,7 +537,7 @@ class Integration(unittest.TestCase):
 
     def test_import_failure_stops_and_retry(self):
         self.service.stop()
-        generation = Path(self.temp.name) / "projects/demo/default/g1"
+        generation = Path(self.temp.name) / "projects/demo/db/g1"
         # A malformed backend marker makes the importer fail without dropping its queue.
         broken = generation / "iamglass"
         original = broken.read_bytes()
@@ -498,9 +548,9 @@ class Integration(unittest.TestCase):
         while not self.status()["error"] and time.monotonic() < until:
             time.sleep(0.05)
         self.assertTrue(self.status()["error"])
-        self.service.request("PUT", self.base + "/databases/default/documents/b", {"title": "must not skip"}, 503)
+        self.service.request("PUT", self.base + "/documents/b", {"title": "must not skip"}, 503)
         broken.write_bytes(original)
-        self.service.request("POST", self.base + "/databases/default/retry", {}, 202)
+        self.service.request("POST", self.base + "/retry", {}, 202)
         self.wait()
         self.assertEqual(len(self.query("失败后重试")["hits"]), 1)
 
@@ -534,7 +584,7 @@ class Capacity(unittest.TestCase):
                 service.request("PUT", "/api/v1/projects/demo", {"fields": FIELDS}, 201)
                 until = time.monotonic() + 5
                 while time.monotonic() < until:
-                    state = service.request("GET", "/api/v1/projects/demo/databases/default")
+                    state = service.request("GET", "/api/v1/projects/demo/status")
                     if state["applied"] == state["accepted"]:
                         break
                     time.sleep(0.03)
@@ -544,7 +594,7 @@ class Capacity(unittest.TestCase):
                 def write(i):
                     barrier.wait(timeout=5)
                     req = urllib.request.Request(
-                        f"http://127.0.0.1:{service.port}/api/v1/projects/demo/databases/default/documents/{i}",
+                        f"http://127.0.0.1:{service.port}/api/v1/projects/demo/documents/{i}",
                         json.dumps({"title": "bounded"}).encode(), {"Content-Type": "application/json"}, method="PUT")
                     try:
                         response = urllib.request.urlopen(req, timeout=10)
