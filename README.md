@@ -7,7 +7,7 @@
 ## 已确定的方向
 
 - 后端使用 xapian-scws2；本地源码位于 `~/Projects/xapian-scws2`，安装前缀为 `/usr/local/xapian2`。
-- 对外统一为 HTTP 接口，使用 libevent2，不再分别部署 indexd/searchd 两套协议服务。
+- 对外统一为 HTTP 接口，使用 libevent2；master 管进程生命周期，多个 HTTP worker 共用监听端口，独立协调进程负责变更与 importer 调度。
 - 帮助文档与接口说明随 HTTP 服务提供，支持本地浏览。
 - 面向内网，鉴权保持简单，可用 Basic Authorization 区分全局管理与项目权限。
 - 项目及字段配置存放于服务端，SDK 不再负责字段编号、索引布局和搜索字段管理。
@@ -41,16 +41,17 @@ ctest --test-dir build --output-on-failure
 
 `XAPIAN_ROOT` 指向安装前缀，不是补丁源码目录；不指定时从 PATH 查找 `xapian-config`。可用 `-DSCWS2_ROOT=/path/to/scws2` 显式指定核心库安装前缀；Xapian 与本服务必须加载同一份 scws2 动态库，不能混用不一致的核心实例。配置阶段检查补丁 API 及 `scws2_clone` 的声明/链接，运行时检查默认词典加载与克隆。服务启动后访问 [本机帮助](http://127.0.0.1:8384/docs/) 和 [OpenAPI](http://127.0.0.1:8384/openapi.json)，资源内嵌在二进制中。
 
-默认不启用鉴权，监听 IPv4 回环地址。设置 `XS_ADMIN_USER` 与 `XS_ADMIN_PASSWORD` 可启用全局 Basic；项目级权限尚未实现。`--help` 列出线程、队列容量和 importer 数量选项；SIGTERM/SIGINT 停止接收请求、排空工作线程并等待/停止 importer，未完成队列在重启后继续处理。
+默认启动 2 个 HTTP worker，每个 worker 为 4 查询线程、2 IPC 转发线程；协调进程有 1 个串行写线程，最多同时运行 4 个 importer。可用 `--workers` 等参数调整。默认不启用鉴权，监听 IPv4 回环地址。设置 `XS_ADMIN_USER` 与 `XS_ADMIN_PASSWORD` 可启用全局 Basic；项目级权限尚未实现。`--help` 列出线程、队列容量和 importer 数量选项；SIGTERM/SIGINT 先排空 HTTP worker，再停止协调进程/importer，未完成队列在重启后继续处理。master 自动补充退出的 worker/协调进程，替换启动失败时退避重试并保留健康进程；worker 与协调进程监测父进程退出，防止 master 异常退出后继续驻留。
 
 ## 已实现范围
 
 - 服务端项目与字段定义；字段新增、改名保持 slot/prefix 不变。当前类型为 text、keyword、integer、float、boolean，默认 stored=true，null 视为缺失，拒绝未知字段和数组。
 - 一项目多库、库内唯一文档 ID；整篇 upsert、幂等 delete、读取已提交的存储字段及整批校验/事务写入。
 - 中文查询、基本布尔/短语语法、字段全文查询、多库联合查询、精确/范围过滤、非文本单字段排序和分页。默认 AND，未选库时只查 default，结果包含库名与计数估计上下界。
-- SQLite WAL/FULL 持久队列；每库一个独立 importer、不同库并行。Xapian 提交与内部检查点同事务，已提交队列回收；失败阻塞该库后续写入，支持状态查看与显式重试。
+- SQLite WAL/FULL 持久队列；SQLite 写事务集中在协调进程，HTTP worker 与 importer 只读元数据。每库一个独立 importer、不同库并行；Xapian 提交与内部检查点同事务，importer 报告提交进度后由协调进程回收队列。失败阻塞该库后续写入，支持状态查看与显式重试。
 - 沿用旧版写入路由的同结构重建；查询一直读旧库，finish 后切换，cancel 不发布新库，旧目录使用结束后清理。
-- libevent 事件线程与查询/控制线程池分离；有界排队、字节预算、503 背压、断连清理、数据目录单实例锁。
+- 多个 HTTP worker 各有 libevent 事件循环与查询/IPC 转发线程池。变更经 Unix socket 交给协调进程，持久化确认后由原 worker 返回 202；网络事件线程不等待 IPC。支持有界排队、字节预算、503 背压、断连清理与单实例锁。
+- 跨进程索引代次锁保护重建回收，查询进程退出自动释放读锁；运行目录的 `processes.json` 与响应头 `X-Xunsearch-Worker` 提供进程诊断。
 - 进程内默认分词词典仅加载一次，各查询通过 `scws2_clone` 共享只读词典，保持上下文独立；模板克隆加锁，分词不持锁。importer 全程复用 TermGenerator，并为每篇文档重置位置。
 
 详细请求示例、限制与实现契约见 [HTTP 帮助源码](docs/http-help.html) 和 [OpenAPI](docs/openapi.json)。
@@ -59,7 +60,7 @@ ctest --test-dir build --output-on-failure
 
 尚未实现类型变更/字段删除所需的待生效 schema 与跨库升级；当前接口明确拒绝这些修改。同义词、项目词典管理、高亮、facets/collapse、地理排序、拼音/热搜/建议、项目/库删除和项目级权限仍待迁移，不代表取消。
 
-SQLite 负责配置和短队列事务，HTTP 事件线程不执行磁盘操作。当前仍有全局 SQLite 写锁，尚未做写入组提交或大规模项目公平调度。库与查询句柄暂按请求打开，无共享可变 QueryParser。查询没有进程隔离与硬计算超时；HTTP I/O 超时不能代替计算取消。尚未验证 Linux、真实断电、长时间持续负载、大库容量或文件系统故障。
+SQLite 负责配置和短队列事务，HTTP 事件线程不执行磁盘操作。当前由协调进程单线程执行 SQLite 变更，尚未给独立 HTTP 请求做组提交，也未完成大规模项目公平调度。Unix socket 采用长度分帧、请求 ID 和每个转发线程的持久连接；网络事件线程不等待，转发线程在非阻塞 socket 上通过 poll 等待结果。传输中断/超时后的写入结果可能未知，不自动重放，尚无持久请求幂等键。库与查询句柄暂按请求打开，无共享可变 QueryParser。查询按 HTTP worker 进程隔离，一个 worker 崩溃会使其连接失败，其余 worker 继续服务；尚无每查询独立进程或计算硬超时，HTTP I/O 超时不能代替计算取消。尚未验证 Linux、真实断电、长时间持续负载、大库容量或文件系统故障。
 
 ## 验证
 
@@ -71,5 +72,7 @@ cmake --build build-asan -j4
 ctest --test-dir build-asan --output-on-failure
 python3 tests/load_smoke.py build/xunsearch2 --concurrency 64 --requests 1200
 ```
+
+SQLite 保留为当前持久队列实现，顺序由协调进程定义；是否改为追加日志仍待根据真实负载决定。可用 `cmake --build build-release --target storage_bench` 构建独立队列事务微基准；它不代表 HTTP 吞吐，也不表示已实现独立请求组提交。
 
 并发冒烟的环境、请求量与结果见 [本机验证记录](docs/validation.md)，不作为生产容量承诺。

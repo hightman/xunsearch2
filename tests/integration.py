@@ -35,6 +35,9 @@ FIELDS = [
 class Service:
     def __init__(self, root, *options, auth=None):
         self.root = Path(root)
+        self.expected_worker_exits = 0
+        self.expected_coordinator_exits = 0
+        self.expected_restart_failures = 0
         self.log = open(self.root / "server.log", "ab", buffering=0)
         env = dict(os.environ)
         for name in ("XS_ADMIN_USER", "XS_ADMIN_PASSWORD"):
@@ -89,6 +92,13 @@ class Service:
             raise AssertionError("Graceful shutdown timed out")
         self.process.stdout.close()
         self.log.close()
+        log = (self.root / "server.log").read_text()
+        if "ERROR: AddressSanitizer" in log or "runtime error:" in log:
+            raise AssertionError(log)
+        if log.count("HTTP worker exited;") > self.expected_worker_exits or log.count("coordinator exited;") > self.expected_coordinator_exits:
+            raise AssertionError("Unexpected supervised process exit:\n" + log)
+        if log.count("restart failed;") > self.expected_restart_failures:
+            raise AssertionError("Unexpected restart failure:\n" + log)
         if not kill and self.process.returncode != 0:
             raise AssertionError((self.root / "server.log").read_text())
 
@@ -334,6 +344,8 @@ class Integration(unittest.TestCase):
         self.assertEqual(len(self.query(limit=20)["hits"]), 20)
 
     def test_bad_inputs_and_embedded_docs(self):
+        self.service.request("POST", self.base + "/search/", {"query": ""})
+        self.service.request("POST", self.base + "/%73earch", {"query": ""})
         self.assertIn("xunsearch2", self.service.request("GET", "/docs/"))
         spec = self.service.request("GET", "/openapi.json")
         self.assertEqual(spec["openapi"], "3.0.3")
@@ -360,6 +372,119 @@ class Integration(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b"already in use", result.stderr)
 
+    def test_multiple_http_workers_and_worker_restart(self):
+        registry = Path(self.temp.name) / "processes.json"
+        before = json.loads(registry.read_text())
+        self.assertEqual(before["master"], self.service.process.pid)
+        self.assertEqual(len(before["workers"]), 2)
+
+        def get_worker(_):
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.service.port}/health/live", timeout=10) as response:
+                response.read()
+                return int(response.headers["X-Xunsearch-Worker"])
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
+            used = set(pool.map(get_worker, range(96)))
+        self.assertEqual(used, set(before["workers"]))
+        victim = before["workers"][0]
+        self.service.expected_worker_exits += 1
+        os.kill(victim, signal.SIGKILL)
+        until = time.monotonic() + 10
+        while time.monotonic() < until:
+            after = json.loads(registry.read_text())
+            if victim not in after["workers"] and len(after["workers"]) == 2:
+                break
+            time.sleep(0.03)
+        else:
+            self.fail("Master did not replace the exited HTTP worker")
+        self.assertEqual(after["master"], before["master"])
+        self.assertEqual(after["coordinator"], before["coordinator"])
+        self.assertEqual(self.service.request("GET", "/health/ready")["status"], "ready")
+
+    def test_coordinator_restart_preserves_queue_and_queries(self):
+        registry = Path(self.temp.name) / "processes.json"
+        before = json.loads(registry.read_text())
+        with open(Path(self.temp.name) / "projects/demo/default/import.lock", "a+b") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.put("pending", {"title": "协调进程恢复"})
+            self.service.expected_coordinator_exits += 1
+            os.kill(before["coordinator"], signal.SIGKILL)
+            self.assertEqual(self.query("协调进程恢复")["hits"], [])
+            until = time.monotonic() + 10
+            while time.monotonic() < until:
+                after = json.loads(registry.read_text())
+                if after["coordinator"] is not None and after["coordinator"] != before["coordinator"]:
+                    break
+                time.sleep(0.03)
+            else:
+                self.fail("Master did not replace the exited coordinator")
+        self.wait()
+        self.assertEqual([h["id"] for h in self.query("协调进程恢复")["hits"]], ["pending"])
+        self.put("after", {"title": "恢复后写入"})
+        self.wait()
+        self.assertEqual(len(self.query("恢复后写入")["hits"]), 1)
+
+    def test_failed_coordinator_restart_keeps_healthy_workers(self):
+        registry = Path(self.temp.name) / "processes.json"
+        before = json.loads(registry.read_text())
+        self.service.expected_coordinator_exits += 1
+        self.service.expected_restart_failures += 1
+        with open(Path(self.temp.name) / "coordinator.lock", "a+b") as lock:
+            os.kill(before["coordinator"], signal.SIGKILL)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            until = time.monotonic() + 5
+            failed = None
+            while time.monotonic() < until:
+                output = subprocess.check_output(["ps", "-axo", "pid=,ppid="], text=True)
+                children = {int(line.split()[0]) for line in output.splitlines() if len(line.split()) == 2 and int(line.split()[1]) == before["master"]}
+                candidates = children - set(before["workers"]) - {before["coordinator"]}
+                if candidates:
+                    failed = candidates.pop()
+                    break
+                time.sleep(0.03)
+            self.assertIsNotNone(failed)
+            os.kill(failed, signal.SIGKILL)
+            until = time.monotonic() + 5
+            while time.monotonic() < until:
+                if "restart failed;" in (Path(self.temp.name) / "server.log").read_text():
+                    break
+                time.sleep(0.03)
+            else:
+                self.fail("Startup failure was not recorded")
+            self.assertIsNone(self.service.process.poll(), "Restart failure stopped the master")
+            self.assertEqual(self.query()["hits"], [])
+        until = time.monotonic() + 8
+        while time.monotonic() < until:
+            after = json.loads(registry.read_text())
+            if after["coordinator"] is not None and after["coordinator"] not in {before["coordinator"], failed}:
+                break
+            time.sleep(0.03)
+        else:
+            self.fail("Master did not retry the failed startup")
+        self.assertEqual(set(after["workers"]), set(before["workers"]))
+        self.put("after", {"title": "重试成功"})
+        self.wait()
+
+    def test_retired_generation_waits_for_cross_process_reader(self):
+        self.put("old", {"title": "旧数据"})
+        self.wait()
+        reader = Path(self.temp.name) / "leases/demo.default.g1.lock"
+        with open(reader, "a+b") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            route = self.base + "/databases/default/rebuild"
+            self.service.request("POST", route, {"action": "begin"}, 202)
+            self.put("new", {"title": "新数据"})
+            self.service.request("POST", route, {"action": "finish"}, 202)
+            self.wait(mode="normal")
+            time.sleep(1.2)
+            old = Path(self.temp.name) / "projects/demo/default/g1"
+            self.assertTrue(old.exists(), "Coordinator removed a generation still held by another process")
+            self.assertEqual([h["id"] for h in self.query()["hits"]], ["new"])
+        until = time.monotonic() + 5
+        while old.exists() and time.monotonic() < until:
+            time.sleep(0.03)
+        self.assertFalse(old.exists())
+
     def test_import_failure_stops_and_retry(self):
         self.service.stop()
         generation = Path(self.temp.name) / "projects/demo/default/g1"
@@ -381,6 +506,15 @@ class Integration(unittest.TestCase):
 
 
 class Authorization(unittest.TestCase):
+    def test_startup_does_not_remove_an_unrelated_socket_path_file(self):
+        with tempfile.TemporaryDirectory(prefix="xs2-reserved-path-") as root:
+            path = Path(root) / "control.sock"
+            path.write_text("keep this file")
+            result = subprocess.run([BINARY, "--data", root, "--port", "0"], capture_output=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"non-socket file", result.stderr)
+            self.assertEqual(path.read_text(), "keep this file")
+
     def test_global_basic(self):
         with tempfile.TemporaryDirectory(prefix="xs2-auth-") as root:
             service = Service(root, auth=("admin", "test-secret"))

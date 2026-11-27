@@ -21,6 +21,7 @@ int option_number(const std::string &value, int low, int high) {
 } // namespace
 int main(int argc, char **argv) {
     try {
+        signal(SIGPIPE, SIG_IGN);
         if (argc == 6 && std::string(argv[1]) == "--import")
             return xs::run_importer(argv[2], argv[3], argv[4], std::stoll(argv[5]));
         xs::Config config;
@@ -46,7 +47,8 @@ int main(int argc, char **argv) {
             if (arg == "--help") {
                 std::cout
                     << "xunsearch2 [--data DIR] [--host IPv4] [--port PORT] [--query-threads N] "
-                       "[--control-threads N] [--queue-capacity N] [--importers N]\nOptional "
+                       "[--workers N] [--control-threads N] [--queue-capacity N] [--importers "
+                       "N]\nOptional "
                        "environment: XS_ADMIN_USER and XS_ADMIN_PASSWORD (both required)\n";
                 return 0;
             }
@@ -63,6 +65,8 @@ int main(int argc, char **argv) {
                 config.host = value;
             else if (arg == "--port")
                 config.port = option_number(value, 0, 65535);
+            else if (arg == "--workers")
+                config.workers = option_number(value, 1, 32);
             else if (arg == "--query-threads")
                 config.query_threads = option_number(value, 1, 64);
             else if (arg == "--control-threads")
@@ -94,14 +98,7 @@ int main(int argc, char **argv) {
         int lock = open((config.root / "server.lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
         if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB) != 0)
             throw std::runtime_error("Data directory is already in use or cannot be locked");
-        // Keep a metadata connection open: avoid a last-connection WAL checkpoint on every request.
-        int result;
-        {
-            xs::Store store(config.root, true);
-            xs::initialize_scws2();
-            signal(SIGPIPE, SIG_IGN);
-            result = xs::run_http(config);
-        }
+        int result = xs::run_master(config, lock);
         close(lock);
         return result;
     } catch (const Xapian::Error &e) {

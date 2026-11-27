@@ -1,0 +1,542 @@
+#include "storage.hpp"
+#include "ipc.hpp"
+#include "worker_pool.hpp"
+#include <event2/event.h>
+#include <event2/buffer.h>
+#include <event2/bufferevent.h>
+#include <event2/listener.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <sys/file.h>
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <spawn.h>
+#include <signal.h>
+#include <map>
+#include <set>
+#include <atomic>
+#include <iostream>
+#include <cstring>
+extern char **environ;
+namespace xs {
+namespace {
+class Imports {
+    Config config_;
+    std::thread thread_;
+    std::mutex mutex_;
+    std::condition_variable wake_;
+    bool stopping_ = false;
+    std::atomic<bool> finished_{false};
+    struct Child {
+        std::string project, db;
+        std::int64_t epoch;
+    };
+    std::map<pid_t, Child> children_;
+    std::map<std::pair<std::string, std::string>,
+             std::pair<std::int64_t, std::chrono::steady_clock::time_point>>
+        backoff_;
+    void mark_failed(const Child &child, const std::string &message) {
+        report_import(config_.root, child.project, child.db, "failed", 0, child.epoch, message);
+    }
+    void reap() {
+        for (auto it = children_.begin(); it != children_.end();) {
+            int status = 0;
+            pid_t pid = waitpid(it->first, &status, WNOHANG);
+            if (pid == 0) {
+                ++it;
+                continue;
+            }
+            if (pid < 0 && errno == EINTR) {
+                ++it;
+                continue;
+            }
+            if (pid > 0 && (!WIFEXITED(status) || WEXITSTATUS(status) != 0)) {
+                auto child = it->second;
+                backoff_[{child.project, child.db}] = {
+                    child.epoch, std::chrono::steady_clock::now() + std::chrono::seconds(5)};
+                try {
+                    mark_failed(child, "Importer exited abnormally; retry after inspecting logs");
+                } catch (const std::exception &e) {
+                    std::cerr << "cannot persist importer failure: " << e.what() << '\n';
+                }
+            } else
+                backoff_.erase({it->second.project, it->second.db});
+            it = children_.erase(it);
+        }
+    }
+    void cleanup() {
+        // Queries pin actual paths and release this gate before performing the match.
+        GenerationGate lock(config_.root, true);
+        std::vector<fs::path> trash;
+        Store store(config_.root, false, true);
+        store.begin(false);
+        struct Entry {
+            std::string project, db;
+            std::set<int> keep;
+        };
+        std::vector<Entry> entries;
+        auto s = store.sql(
+            "SELECT project,name,active_generation,write_generation FROM databases WHERE error=''");
+        while (s.step()) {
+            Entry e{s.text(0),
+                    s.text(1),
+                    {static_cast<int>(s.number(2)), static_cast<int>(s.number(3))}};
+            auto q = store.sql("SELECT DISTINCT generation FROM queue WHERE project=? AND db=?");
+            q.bind(1, e.project).bind(2, e.db);
+            while (q.step())
+                e.keep.insert(static_cast<int>(q.number(0)));
+            entries.push_back(std::move(e));
+        }
+        store.commit();
+        for (const auto &e : entries) {
+            auto dir = config_.root / "projects" / e.project / e.db;
+            if (!fs::exists(dir))
+                continue;
+            std::vector<fs::path> children;
+            for (const auto &item : fs::directory_iterator(dir))
+                if (item.is_directory() && !item.is_symlink())
+                    children.push_back(item.path());
+            for (const auto &path : children) {
+                auto name = path.filename().string();
+                const bool retired = name.rfind("retired-g", 0) == 0;
+                const auto numeric =
+                    retired ? name.substr(8)
+                            : (name.size() > 1 && name[0] == 'g' ? name.substr(1) : std::string());
+                if (numeric.empty())
+                    continue;
+                if (!std::all_of(numeric.begin(), numeric.end(),
+                                 [](char c) { return c >= '0' && c <= '9'; }))
+                    continue;
+                if (retired) {
+                    trash.push_back(path);
+                    continue;
+                }
+                int generation = std::stoi(numeric);
+                if (!e.keep.count(generation) && !index_in_use(path)) {
+                    auto retired_path = dir / ("retired-" + name);
+                    fs::rename(path, retired_path);
+                    trash.push_back(std::move(retired_path));
+                }
+            }
+        }
+        lock.unlock();
+        for (const auto &path : trash)
+            fs::remove_all(path);
+    }
+    void run() {
+        unsigned tick = 0;
+        while (true) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (stopping_)
+                    break;
+            }
+            try {
+                reap();
+                if (children_.size() < static_cast<std::size_t>(config_.importers)) {
+                    Store store(config_.root, false, true);
+                    auto s = store.sql("SELECT q.project,q.db,d.retry_epoch FROM queue q JOIN "
+                                       "databases d ON d.project=q.project AND d.name=q.db WHERE "
+                                       "d.error='' GROUP BY q.project,q.db ORDER BY min(q.id)");
+                    while (children_.size() < static_cast<std::size_t>(config_.importers) &&
+                           s.step()) {
+                        Child child{s.text(0), s.text(1), s.number(2)};
+                        bool running = false;
+                        auto delayed = backoff_.find({child.project, child.db});
+                        if (delayed != backoff_.end() && delayed->second.first == child.epoch &&
+                            delayed->second.second > std::chrono::steady_clock::now())
+                            continue;
+                        for (const auto &pair : children_)
+                            if (pair.second.project == child.project && pair.second.db == child.db)
+                                running = true;
+                        if (running)
+                            continue;
+                        std::string root = config_.root.string(),
+                                    epoch = std::to_string(child.epoch);
+                        std::vector<char *> args = {config_.executable.data(),
+                                                    const_cast<char *>("--import"),
+                                                    root.data(),
+                                                    child.project.data(),
+                                                    child.db.data(),
+                                                    epoch.data(),
+                                                    nullptr};
+                        pid_t pid;
+                        int code = posix_spawn(&pid, config_.executable.c_str(), nullptr, nullptr,
+                                               args.data(), environ);
+                        if (code) {
+                            backoff_[{child.project, child.db}] = {
+                                child.epoch,
+                                std::chrono::steady_clock::now() + std::chrono::seconds(5)};
+                            mark_failed(child, "Cannot spawn importer: " + std::to_string(code));
+                        } else
+                            children_[pid] = std::move(child);
+                    }
+                }
+                if (++tick % 10 == 0)
+                    cleanup();
+            } catch (const std::exception &e) {
+                std::cerr << "scheduler: " << e.what() << '\n';
+            }
+            std::unique_lock<std::mutex> lock(mutex_);
+            wake_.wait_for(lock, std::chrono::milliseconds(100), [this] { return stopping_; });
+        }
+        // Persisted queue remains recoverable. Allow current bounded batches to finish, then
+        // terminate.
+        auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!children_.empty() && std::chrono::steady_clock::now() < until) {
+            try {
+                reap();
+            } catch (const std::exception &e) {
+                std::cerr << "reap: " << e.what() << '\n';
+            }
+            std::unique_lock<std::mutex> lock(mutex_);
+            wake_.wait_for(lock, std::chrono::milliseconds(50));
+        }
+        for (const auto &child : children_)
+            kill(child.first, SIGTERM);
+        for (const auto &child : children_) {
+            int status;
+            while (waitpid(child.first, &status, 0) < 0 && errno == EINTR) {
+            }
+        }
+        finished_ = true;
+    }
+
+  public:
+    void request_stop() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stopping_ = true;
+        }
+        wake_.notify_all();
+    }
+    bool finished() const { return finished_.load(); }
+    explicit Imports(const Config &c) : config_(c) {
+        thread_ = std::thread([this] { run(); });
+    }
+    ~Imports() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stopping_ = true;
+        }
+        wake_.notify_all();
+        thread_.join();
+    }
+};
+json apply_message(const Config &config, const json &message) {
+    const auto type = str(message, "type");
+    if (type == "http") {
+        Request request{str(message, "method"), str(message, "path"), str(message, "body")};
+        require(!is_query_request(request), "Queries belong to HTTP workers");
+        auto reply = execute(config, request);
+        return {
+            {"status", reply.status}, {"body", reply.body}, {"content_type", reply.content_type}};
+    }
+    require(type == "applied" || type == "publish" || type == "cancel" || type == "failed",
+            "Unknown IPC operation");
+    auto project = str(message, "project"), name = str(message, "database");
+    valid_name(project);
+    valid_name(name);
+    auto id = message.at("sequence").get<std::int64_t>(),
+         epoch = message.at("epoch").get<std::int64_t>();
+    GenerationGate gate(config.root, false);
+    if (type != "publish" && type != "cancel")
+        gate.unlock();
+    Store store(config.root);
+    store.begin();
+    store.database(project, name);
+    if (type == "failed") {
+        auto s = store.sql("UPDATE databases SET error=? WHERE project=? AND name=? AND error='' "
+                           "AND retry_epoch=?");
+        s.bind(1, str(message, "error")).bind(2, project).bind(3, name).bind(4, epoch).step();
+    } else if (type == "applied") {
+        require(id <= store.database(project, name)["accepted"].get<std::int64_t>(),
+                "Progress exceeds accepted sequence");
+        auto barrier = store.sql("SELECT 1 FROM queue WHERE project=? AND db=? AND id<=? AND kind "
+                                 "IN ('publish','cancel') LIMIT 1");
+        barrier.bind(1, project).bind(2, name).bind(3, id);
+        require(!barrier.step(), "Progress cannot skip a control operation");
+        auto s = store.sql("DELETE FROM queue WHERE project=? AND db=? AND id<=? AND kind NOT IN "
+                           "('publish','cancel')");
+        s.bind(1, project).bind(2, name).bind(3, id).step();
+        auto progress =
+            store.sql("UPDATE databases SET applied=max(applied,?) WHERE project=? AND name=?");
+        progress.bind(1, id).bind(2, project).bind(3, name).step();
+    } else {
+        auto q = store.sql("SELECT generation,kind FROM queue WHERE id=? AND project=? AND db=?");
+        q.bind(1, id).bind(2, project).bind(3, name);
+        if (q.step()) {
+            require(q.text(1) == type, "Control operation mismatch");
+            auto first = store.sql("SELECT min(id) FROM queue WHERE project=? AND db=?");
+            first.bind(1, project).bind(2, name);
+            first.step();
+            require(first.number(0) == id, "Earlier operations are not committed");
+            auto s = store.sql(type == "publish"
+                                   ? "UPDATE databases SET "
+                                     "active_generation=?,mode='normal',applied=max(applied,?) "
+                                     "WHERE project=? AND name=?"
+                                   : "UPDATE databases SET mode='normal',applied=max(applied,?) "
+                                     "WHERE project=? AND name=?");
+            if (type == "publish")
+                s.bind(1, q.number(0)).bind(2, id).bind(3, project).bind(4, name).step();
+            else
+                s.bind(1, id).bind(2, project).bind(3, name).step();
+            auto del = store.sql("DELETE FROM queue WHERE id=?");
+            del.bind(1, id).step();
+        }
+    }
+    store.commit();
+    return {{"status", 200}};
+}
+struct IpcServer;
+struct Connection {
+    IpcServer *server;
+    bufferevent *bev;
+    bool busy = false;
+};
+struct Completed {
+    std::shared_ptr<Connection> connection;
+    std::string reply;
+};
+struct IpcServer {
+    Config config;
+    Pool writer;
+    Imports imports;
+    event_base *base = nullptr;
+    evconnlistener *listener = nullptr;
+    event *notify_event = nullptr, *timer = nullptr, *term_event = nullptr, *int_event = nullptr;
+    int sockets[2] = {-1, -1};
+    bool stopping = false;
+    std::mutex mutex;
+    std::deque<Completed> completed;
+    std::map<bufferevent *, std::shared_ptr<Connection>> connections;
+    explicit IpcServer(const Config &c) : config(c), writer(1, c.capacity), imports(c) {}
+    ~IpcServer() {
+        writer.join();
+        if (listener)
+            evconnlistener_free(listener);
+        for (auto &pair : connections)
+            bufferevent_free(pair.first);
+        if (notify_event)
+            event_free(notify_event);
+        if (timer)
+            event_free(timer);
+        if (term_event)
+            event_free(term_event);
+        if (int_event)
+            event_free(int_event);
+        if (base)
+            event_base_free(base);
+        for (int fd : sockets)
+            if (fd >= 0)
+                close(fd);
+    }
+    static void disconnected(bufferevent *bev, short events, void *arg) {
+        if (!(events & (BEV_EVENT_EOF | BEV_EVENT_ERROR | BEV_EVENT_TIMEOUT)))
+            return;
+        auto *raw = static_cast<Connection *>(arg);
+        auto &server = *raw->server;
+        auto it = server.connections.find(bev);
+        if (it == server.connections.end())
+            return;
+        auto owner = it->second;
+        owner->bev = nullptr;
+        bufferevent_free(bev);
+        server.connections.erase(it);
+    }
+    static void send_reply(Connection &c, const std::string &body) {
+        if (!c.bev)
+            return;
+        std::uint32_t size = htonl(static_cast<std::uint32_t>(body.size()));
+        bufferevent_write(c.bev, &size, sizeof(size));
+        bufferevent_write(c.bev, body.data(), body.size());
+        c.busy = false;
+        bufferevent_enable(c.bev, EV_READ);
+        if (evbuffer_get_length(bufferevent_get_input(c.bev)))
+            bufferevent_trigger(c.bev, EV_READ, BEV_TRIG_DEFER_CALLBACKS);
+    }
+    static void input(bufferevent *bev, void *arg) {
+        auto *c = static_cast<Connection *>(arg);
+        auto &server = *c->server;
+        if (c->busy)
+            return;
+        auto *input = bufferevent_get_input(bev);
+        if (evbuffer_get_length(input) < 4)
+            return;
+        std::uint32_t size;
+        evbuffer_copyout(input, &size, 4);
+        size = ntohl(size);
+        if (size > max_ipc_frame || size == 0) {
+            disconnected(bev, BEV_EVENT_ERROR, arg);
+            return;
+        }
+        if (evbuffer_get_length(input) < size + 4)
+            return;
+        evbuffer_drain(input, 4);
+        std::string body(size, '\0');
+        evbuffer_remove(input, body.data(), size);
+        json message;
+        std::string id;
+        try {
+            message = json::parse(body, [](int depth, json::parse_event_t, json &) {
+                require(depth <= 64, "IPC nesting too deep");
+                return true;
+            });
+            id = str(message, "rpc_id");
+        } catch (const std::exception &) {
+            disconnected(bev, BEV_EVENT_ERROR, arg);
+            return;
+        }
+        auto connection = server.connections.at(bev);
+        if (server.stopping && message.value("type", std::string()) == "http") {
+            auto error = failure(Error(503, "coordinator_stopping", "Coordinator is stopping"));
+            send_reply(*c, json({{"rpc_id", id},
+                                 {"status", 503},
+                                 {"body", error.body},
+                                 {"content_type", error.content_type}})
+                               .dump());
+            return;
+        }
+        auto task = [&server, connection, message = std::move(message), id] {
+            json reply;
+            try {
+                reply = apply_message(server.config, message);
+            } catch (const std::exception &e) {
+                auto error = failure(e);
+                reply = {{"status", error.status},
+                         {"body", error.body},
+                         {"content_type", error.content_type}};
+            } catch (...) {
+                reply = {{"status", 500}};
+            }
+            reply["rpc_id"] = id;
+            {
+                std::lock_guard<std::mutex> lock(server.mutex);
+                server.completed.push_back({connection, reply.dump()});
+            }
+            char byte = 1;
+            while (write(server.sockets[1], &byte, 1) < 0 && errno == EINTR) {
+            }
+        };
+        c->busy = true;
+        bufferevent_disable(bev, EV_READ);
+        if (!server.writer.submit(std::move(task), body.size())) {
+            auto error =
+                failure(Error(503, "coordinator_busy", "Coordinator queue full; retry later"));
+            send_reply(*c, json({{"rpc_id", id},
+                                 {"status", 503},
+                                 {"body", error.body},
+                                 {"content_type", error.content_type}})
+                               .dump());
+        }
+    }
+    static void accept(evconnlistener *, evutil_socket_t fd, sockaddr *, int, void *arg) {
+        auto &server = *static_cast<IpcServer *>(arg);
+        if (server.connections.size() >= 1024) {
+            close(fd);
+            return;
+        }
+        evutil_make_socket_closeonexec(fd);
+        auto *bev = bufferevent_socket_new(server.base, fd,
+                                           BEV_OPT_CLOSE_ON_FREE | BEV_OPT_DEFER_CALLBACKS);
+        if (!bev) {
+            close(fd);
+            return;
+        }
+        auto c = std::make_shared<Connection>();
+        c->server = &server;
+        c->bev = bev;
+        server.connections[bev] = c;
+        bufferevent_setcb(bev, input, nullptr, disconnected, c.get());
+        bufferevent_setwatermark(bev, EV_READ, 0, max_ipc_frame + 4);
+        timeval timeout{30, 0};
+        bufferevent_set_timeouts(bev, &timeout, &timeout);
+        bufferevent_enable(bev, EV_READ | EV_WRITE);
+    }
+    void finish() {
+        std::deque<Completed> ready;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            ready.swap(completed);
+        }
+        for (auto &reply : ready)
+            if (reply.connection->bev)
+                send_reply(*reply.connection, reply.reply);
+        if (stopping && imports.finished() && writer.idle()) {
+            bool pending = false;
+            for (const auto &pair : connections)
+                if (pair.second->busy || evbuffer_get_length(bufferevent_get_output(pair.first)))
+                    pending = true;
+            if (!pending)
+                event_base_loopbreak(base);
+        }
+    }
+    static void notify(evutil_socket_t fd, short, void *arg) {
+        char buffer[512];
+        while (read(fd, buffer, sizeof(buffer)) > 0) {
+        }
+        static_cast<IpcServer *>(arg)->finish();
+    }
+    static void stop(evutil_socket_t, short, void *arg) {
+        auto &s = *static_cast<IpcServer *>(arg);
+        s.stopping = true;
+        s.imports.request_stop();
+    }
+    static void tick(evutil_socket_t, short, void *arg) {
+        auto &s = *static_cast<IpcServer *>(arg);
+        if (s.config.supervisor_pid && getppid() != s.config.supervisor_pid)
+            stop(0, 0, arg);
+        s.finish();
+    }
+};
+} // namespace
+int run_coordinator(const Config &config, int listener, int ready_fd) {
+    int lock = open((config.root / "coordinator.lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (lock < 0)
+        throw std::runtime_error("Cannot open coordinator lock");
+    struct LockOwner {
+        int fd;
+        ~LockOwner() { close(fd); }
+    } owner{lock};
+    while (flock(lock, LOCK_EX | LOCK_NB) < 0) {
+        if (errno != EWOULDBLOCK && errno != EAGAIN)
+            throw std::runtime_error("Cannot lock coordinator");
+        if (config.supervisor_pid && getppid() != config.supervisor_pid)
+            throw std::runtime_error("Supervisor exited during startup");
+        usleep(50000);
+    }
+    fs::create_directories(config.root / "leases");
+    {
+        GenerationGate gate(config.root, true);
+    }
+    Store anchor(config.root, true);
+    IpcServer server(config);
+    server.base = event_base_new();
+    if (!server.base)
+        throw std::runtime_error("Cannot create IPC event base");
+    server.listener = evconnlistener_new(server.base, IpcServer::accept, &server,
+                                         LEV_OPT_CLOSE_ON_FREE, 128, listener);
+    if (!server.listener)
+        throw std::runtime_error("Cannot accept IPC connections");
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, server.sockets) < 0)
+        throw std::runtime_error("Cannot create IPC notifications");
+    for (int fd : server.sockets) {
+        evutil_make_socket_nonblocking(fd);
+        evutil_make_socket_closeonexec(fd);
+    }
+    server.notify_event =
+        event_new(server.base, server.sockets[0], EV_READ | EV_PERSIST, IpcServer::notify, &server);
+    event_add(server.notify_event, nullptr);
+    server.timer = event_new(server.base, -1, EV_PERSIST, IpcServer::tick, &server);
+    timeval interval{0, 100000};
+    event_add(server.timer, &interval);
+    server.term_event = evsignal_new(server.base, SIGTERM, IpcServer::stop, &server);
+    event_add(server.term_event, nullptr);
+    server.int_event = evsignal_new(server.base, SIGINT, IpcServer::stop, &server);
+    event_add(server.int_event, nullptr);
+    mark_ready(ready_fd);
+    int result = event_base_dispatch(server.base);
+    return result < 0 ? 1 : 0;
+}
+} // namespace xs

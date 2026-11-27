@@ -56,7 +56,7 @@ struct Request {
 };
 // A query pins only the generations it actually reads, not every database in the service.
 class IndexLease {
-    std::vector<fs::path> paths_;
+    std::vector<int> locks_;
 
   public:
     explicit IndexLease(std::vector<fs::path> paths);
@@ -64,17 +64,33 @@ class IndexLease {
     IndexLease(const IndexLease &) = delete;
     IndexLease &operator=(const IndexLease &) = delete;
 };
-std::vector<fs::path> leased_indexes();
+class GenerationGate {
+    int fd_ = -1;
+
+  public:
+    GenerationGate(const fs::path &root, bool exclusive);
+    ~GenerationGate();
+    void unlock();
+    GenerationGate(const GenerationGate &) = delete;
+    GenerationGate &operator=(const GenerationGate &) = delete;
+};
+bool index_in_use(const fs::path &path);
 struct Config {
     fs::path root = "./data";
     std::string host = "127.0.0.1";
-    int port = 8384, query_threads = 4, control_threads = 2, capacity = 256, importers = 4;
+    int port = 8384, workers = 2, query_threads = 4, control_threads = 2, capacity = 256,
+        importers = 4;
+    bool coordinator = false;
+    int supervisor_pid = 0;
     std::string executable;
     std::string auth_user, auth_password;
 };
 Reply execute(const Config &config, const Request &request);
+bool is_query_request(const Request &request);
 Reply failure(const std::exception &e);
-int run_http(const Config &config);
+int run_http(const Config &config, int listener, int ready_fd);
+int run_master(const Config &config, int root_lock);
+int run_coordinator(const Config &config, int listener, int ready_fd);
 int run_importer(const fs::path &root, const std::string &project, const std::string &db,
                  std::int64_t epoch);
 json search(const fs::path &root, const std::string &project, const json &schema,

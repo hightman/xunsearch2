@@ -1,5 +1,6 @@
 #include "storage.hpp"
 #include "scws_context.hpp"
+#include "ipc.hpp"
 #include <xapian.h>
 #include <sys/file.h>
 #include <fcntl.h>
@@ -64,16 +65,6 @@ void index_document(Xapian::WritableDatabase &db, Xapian::TermGenerator &tg, con
     doc.set_data(json({{"id", id}, {"database", database}, {"values", stored}}).dump());
     db.replace_document("Q" + id, doc);
 }
-void acknowledge(Store &store, const std::string &project, const std::string &name,
-                 std::int64_t id) {
-    store.begin();
-    auto del = store.sql("DELETE FROM queue WHERE project=? AND db=? AND id<=?");
-    del.bind(1, project).bind(2, name).bind(3, id).step();
-    auto state =
-        store.sql("UPDATE databases SET applied=max(applied,?) WHERE project=? AND name=?");
-    state.bind(1, id).bind(2, project).bind(3, name).step();
-    store.commit();
-}
 } // namespace
 int run_importer(const fs::path &root, const std::string &project, const std::string &name,
                  std::int64_t epoch) {
@@ -89,7 +80,7 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
         return 0;
     }
     try {
-        Store store(root);
+        Store store(root, false, true);
         Xapian::TermGenerator indexer;
         configure_scws2(indexer);
         // Bound each process run so a busy database cannot permanently occupy an importer slot.
@@ -119,24 +110,7 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
             auto id = jobs[0]["id"].get<std::int64_t>();
             if (kind == "publish" || kind == "cancel") {
                 // The control job is ordered after all prior changes for this database.
-                store.begin();
-                auto state = store.sql(
-                    kind == "publish"
-                        ? "UPDATE databases SET active_generation=?,mode='normal' WHERE project=? "
-                          "AND name=?"
-                        : "UPDATE databases SET mode='normal' WHERE project=? AND name=?");
-                if (kind == "publish")
-                    state.bind(1, generation).bind(2, project).bind(3, name).step();
-                else
-                    state.bind(1, project).bind(2, name).step();
-                auto del = store.sql("DELETE FROM queue WHERE id=?");
-                del.bind(1, id).step();
-                auto progress = store.sql(
-                    "UPDATE databases SET applied=max(applied,?) WHERE project=? AND name=?");
-                progress.bind(1, id).bind(2, project).bind(3, name).step();
-                store.commit();
-                // Retired generations are reclaimed by the HTTP process under its query/switch
-                // lock.
+                report_import(root, project, name, kind, id, epoch);
                 continue;
             }
             auto path = database_path(root, project, name, generation);
@@ -165,26 +139,20 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
             db.set_metadata("xs.applied", std::to_string(last));
             db.commit_transaction();
             // Index commit and checkpoint are atomic; SQL acknowledgement can safely be retried.
-            acknowledge(store, project, name, last);
+            report_import(root, project, name, "applied", last, epoch);
         }
         close(lock);
         return 0;
     } catch (const Xapian::Error &e) {
         std::cerr << "importer xapian: " << e.get_description() << '\n';
         try {
-            Store store(root);
-            auto s = store.sql(
-                "UPDATE databases SET error=? WHERE project=? AND name=? AND retry_epoch=?");
-            s.bind(1, e.get_description()).bind(2, project).bind(3, name).bind(4, epoch).step();
+            report_import(root, project, name, "failed", 0, epoch, e.get_description());
         } catch (...) {
         }
     } catch (const std::exception &e) {
         std::cerr << "importer: " << e.what() << '\n';
         try {
-            Store store(root);
-            auto s = store.sql(
-                "UPDATE databases SET error=? WHERE project=? AND name=? AND retry_epoch=?");
-            s.bind(1, e.what()).bind(2, project).bind(3, name).bind(4, epoch).step();
+            report_import(root, project, name, "failed", 0, epoch, e.what());
         } catch (...) {
         }
     }

@@ -1,0 +1,31 @@
+{
+  "document_bytes": 1024,
+  "durability": "WAL + synchronous FULL + fullfsync",
+  "excludes": "HTTP, IPC, Xapian and concurrent readers; grouping is experimental, not implemented for separate HTTP requests",
+  "includes": "queue inserts, schema snapshots, usage triggers and accepted counter updates; one persistent connection",
+  "kind": "isolated_queue_transaction_microbenchmark",
+  "results": [
+    {
+      "records": 1024,
+      "records_per_second": 2238.512731441695,
+      "records_per_transaction": 1,
+      "seconds": 0.457446583,
+      "transactions": 1024
+    },
+    {
+      "records": 1024,
+      "records_per_second": 44921.55660914543,
+      "records_per_transaction": 16,
+      "seconds": 0.022795292,
+      "transactions": 64
+    },
+    {
+      "records": 1024,
+      "records_per_second": 90738.57746190198,
+      "records_per_transaction": 128,
+      "seconds": 0.011285167,
+      "transactions": 8
+    }
+  ],
+  "sqlite_runtime": "3.54.0"
+}

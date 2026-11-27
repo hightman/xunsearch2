@@ -1,6 +1,6 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>xunsearch2 HTTP 帮助</title>
 <style>body{max-width:960px;margin:3rem auto;padding:0 1rem;font:16px/1.7 system-ui;color:#243247}pre{padding:1rem;background:#f1f4f8;overflow:auto}code{font-family:monospace}table{border-collapse:collapse}td,th{border:1px solid #ddd;padding:.5rem;text-align:left}</style>
-<h1>xunsearch2 开发预览</h1><p>单一 HTTP 服务、服务端字段配置、单库单 importer、多库并行。<a href="/openapi.json">OpenAPI 规范</a>随二进制提供，无需外网。</p>
+<h1>xunsearch2 开发预览</h1><p>单一 HTTP 入口、多个 HTTP worker、独立写入协调进程、单库单 importer、多库并行。<a href="/openapi.json">OpenAPI 规范</a>随二进制提供，无需外网。</p>
 <p>当前包含项目/库创建、字段新增与改名、文档整篇 upsert/delete/get、原子批量入队、中文检索、联合检索、精确/范围过滤、单字段排序和同结构重建。尚未完整移植旧版功能。</p>
 <h2>快速开始</h2><pre>curl -X PUT localhost:8384/api/v1/projects/demo -H 'Content-Type: application/json' -d '{"fields":[{"name":"title","type":"text","weight":5},{"name":"category","type":"keyword"},{"name":"price","type":"integer"}]}'
 curl -X PUT localhost:8384/api/v1/projects/demo/databases/default/documents/1 -H 'Content-Type: application/json' -d '{"title":"南京市长江大桥","category":"travel","price":100}'
@@ -32,6 +32,6 @@ POST /api/v1/projects/demo/databases/default/rebuild
 # 或取消未发布的新库：{"action":"cancel"}</pre>
 <p>批量请求先全部校验、整批持久化，并在单次索引事务中应用；每批最多 500 条。开始重建前的写入不会被丢弃。finish 异步返回，导入完成后切换；cancel 不发布重建写入。取消过渡期间拒绝新写入。全量与增量的顺序由调用方协调，不自动合并数据源快照。</p>
 <p>当前只支持字段结构不变的重建。字段类型变更/删除、待生效 schema 与跨库结构升级尚未实现，接口会拒绝，不会静默修改索引。</p>
-<h2>并发与运行边界</h2><p>事件线程只处理 HTTP；查询与控制/持久化使用独立有界线程池。进程内只加载一份默认分词词典模板，各查询用 scws2_clone 共享只读词典数据，上下文独立；克隆模板时加锁，分词阶段不持锁。importer 复用同一个 TermGenerator。满载返回 503 和 Retry-After。请求体最多 1 MiB、请求头 16 KiB、响应命中数据 4 MiB、分页 limit≤100、offset≤10000。两个线程池各有 16 MiB 排队输入预算；大响应另有全局 32 MiB 在途内容预算，慢客户端触发 503，小型写入确认保留真实接收状态；这些是逻辑内容预算，不是进程 RSS 上限。持久队列最多 10000 操作/64 MiB 逻辑内容。SQLite WAL FULL 同步，并启用平台支持的 fullfsync；索引提交与恢复检查点同事务，已提交队列回收。</p>
-<p>HTTP I/O 超时为 30 秒；这不是 Xapian 计算硬时限。尚无独立查询进程隔离、完整复杂查询成本控制或生产容量结论。本预览默认仅监听 127.0.0.1；可通过 XS_ADMIN_USER、XS_ADMIN_PASSWORD 启用全局 Basic，项目级权限待实现。Basic 本身不加密链路。</p>
+<h2>并发与运行边界</h2><p>master 仅管理监听端口和进程生命周期。默认 2 个 HTTP worker，每个有独立事件循环、4 查询线程和 2 IPC 转发线程；查询在本 worker 执行，变更经 Unix socket 转交单一协调进程，SQLite 事务由协调进程的单个写线程执行。HTTP 事件线程不等待内部通信。importer 只读队列并报告提交进度，所有 SQLite 变更集中到协调进程。进程内只加载一份默认分词词典模板，各查询用 scws2_clone 共享只读词典数据，上下文独立；克隆模板时加锁，分词阶段不持锁。importer 复用同一个 TermGenerator。满载返回 503 和 Retry-After。请求体最多 1 MiB、请求头 16 KiB、响应命中数据 4 MiB、分页 limit≤100、offset≤10000。两个线程池各有 16 MiB 排队输入预算；大响应另有全局 32 MiB 在途内容预算，慢客户端触发 503，小型写入确认保留真实接收状态；这些是逻辑内容预算，不是进程 RSS 上限。持久队列最多 10000 操作/64 MiB 逻辑内容。SQLite WAL FULL 同步，并启用平台支持的 fullfsync；独立 HTTP 请求尚未实现组提交；索引提交与恢复检查点同事务，已提交队列回收。</p>
+<p>HTTP I/O 超时为 30 秒；这不是 Xapian 计算硬时限。查询按 HTTP worker 进程隔离，master 会补充退出的 worker/协调进程。尚无每查询独立进程、完整复杂查询成本控制或生产容量结论。本预览默认仅监听 127.0.0.1；可通过 XS_ADMIN_USER、XS_ADMIN_PASSWORD 启用全局 Basic，项目级权限待实现。Basic 本身不加密链路。内部通信失败或超时后的写入结果可能未知，不自动重放请求，尚未实现持久请求幂等键。重建回收使用跨进程读锁，worker 退出时锁自动释放。</p>
 </html>

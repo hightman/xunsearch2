@@ -1,12 +1,12 @@
 #include "storage.hpp"
 #include "resources.hpp"
+#include "ipc.hpp"
 #include <event2/http.h>
 #include <xapian.h>
 #include <shared_mutex>
 #include <set>
 #include <iostream>
 namespace xs {
-std::shared_mutex generation_mutex;
 namespace {
 std::vector<std::string> split_path(const std::string &path) {
     require(path.size() <= 2048, "URI too long");
@@ -53,10 +53,34 @@ void writable(const json &db) {
         throw Error(409, "canceling", "Database rebuild is being canceled");
 }
 } // namespace
-Reply execute(const Config &config, const Request &request) {
-    std::shared_lock<std::shared_mutex> guard(generation_mutex);
+bool is_query_request(const Request &request) {
+    if (request.method == "GET")
+        return true;
+    if (request.method != "POST")
+        return false;
     try {
         auto path = split_path(request.path);
+        return path.size() == 5 && path[0] == "api" && path[1] == "v1" && path[2] == "projects" &&
+               path[4] == "search";
+    } catch (const std::exception &) {
+        return false;
+    }
+}
+Reply execute(const Config &config, const Request &request) {
+    const bool query = is_query_request(request);
+    if (!config.coordinator && !query) {
+        try {
+            return forward_request(config, request);
+        } catch (const std::exception &e) {
+            return failure(e);
+        }
+    }
+    GenerationGate guard(config.root, false);
+    try {
+        auto path = split_path(request.path);
+        if (config.coordinator && !query &&
+            !(path.size() == 7 && path[4] == "databases" && path[6] == "rebuild"))
+            guard.unlock();
         const auto &method = request.method;
         if (method == "GET" && path.empty())
             return {200, http_help, "text/html; charset=utf-8"};
@@ -66,7 +90,7 @@ Reply execute(const Config &config, const Request &request) {
             return {200, openapi_json, "application/json; charset=utf-8"};
         if (method == "GET" && path == std::vector<std::string>{"health", "live"})
             return Reply::data(200, {{"status", "live"}});
-        Store store(config.root);
+        Store store(config.root, false, !config.coordinator);
         if (method == "GET" && path == std::vector<std::string>{"health", "ready"}) {
             auto s = store.sql("SELECT count(*) FROM databases WHERE error!=''");
             s.step();

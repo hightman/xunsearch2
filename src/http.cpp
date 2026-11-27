@@ -1,4 +1,6 @@
 #include "storage.hpp"
+#include "worker_pool.hpp"
+#include "ipc.hpp"
 #include <event2/event.h>
 #include <event2/http.h>
 #include <event2/buffer.h>
@@ -22,268 +24,7 @@
 #include <iostream>
 extern char **environ;
 namespace xs {
-extern std::shared_mutex generation_mutex;
 namespace {
-class Pool {
-    std::mutex mutex_;
-    std::condition_variable changed_;
-    struct Task {
-        std::function<void()> call;
-        std::size_t bytes;
-    };
-    std::deque<Task> tasks_;
-    std::vector<std::thread> threads_;
-    std::size_t bytes_ = 0, capacity_;
-    bool stopping_ = false;
-
-  public:
-    Pool(int threads, int capacity) : capacity_(capacity) {
-        try {
-            for (int i = 0; i < threads; ++i)
-                threads_.emplace_back([this] {
-                    while (true) {
-                        Task task;
-                        {
-                            std::unique_lock<std::mutex> lock(mutex_);
-                            changed_.wait(lock, [this] { return stopping_ || !tasks_.empty(); });
-                            if (tasks_.empty())
-                                return;
-                            task = std::move(tasks_.front());
-                            tasks_.pop_front();
-                            bytes_ -= task.bytes;
-                        }
-                        task.call();
-                    }
-                });
-        } catch (...) {
-            stop();
-            for (auto &t : threads_)
-                t.join();
-            throw;
-        }
-    }
-    ~Pool() { join(); }
-    void join() {
-        stop();
-        for (auto &t : threads_)
-            if (t.joinable())
-                t.join();
-    }
-    bool submit(std::function<void()> call, std::size_t bytes) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (stopping_ || tasks_.size() >= capacity_ || bytes_ + bytes > 16 * 1024 * 1024)
-            return false;
-        tasks_.push_back({std::move(call), bytes});
-        bytes_ += bytes;
-        changed_.notify_one();
-        return true;
-    }
-    void stop() {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            stopping_ = true;
-        }
-        changed_.notify_all();
-    }
-};
-class Imports {
-    Config config_;
-    std::thread thread_;
-    std::mutex mutex_;
-    std::condition_variable wake_;
-    bool stopping_ = false;
-    struct Child {
-        std::string project, db;
-        std::int64_t epoch;
-    };
-    std::map<pid_t, Child> children_;
-    std::map<std::pair<std::string, std::string>,
-             std::pair<std::int64_t, std::chrono::steady_clock::time_point>>
-        backoff_;
-    void mark_failed(const Child &child, const std::string &message) {
-        Store store(config_.root);
-        auto s = store.sql("UPDATE databases SET error=? WHERE project=? AND name=? AND error='' "
-                           "AND retry_epoch=?");
-        s.bind(1, message).bind(2, child.project).bind(3, child.db).bind(4, child.epoch).step();
-    }
-    void reap() {
-        for (auto it = children_.begin(); it != children_.end();) {
-            int status = 0;
-            pid_t pid = waitpid(it->first, &status, WNOHANG);
-            if (pid == 0) {
-                ++it;
-                continue;
-            }
-            if (pid < 0 && errno == EINTR) {
-                ++it;
-                continue;
-            }
-            if (pid > 0 && (!WIFEXITED(status) || WEXITSTATUS(status) != 0)) {
-                auto child = it->second;
-                backoff_[{child.project, child.db}] = {
-                    child.epoch, std::chrono::steady_clock::now() + std::chrono::seconds(5)};
-                try {
-                    mark_failed(child, "Importer exited abnormally; retry after inspecting logs");
-                } catch (const std::exception &e) {
-                    std::cerr << "cannot persist importer failure: " << e.what() << '\n';
-                }
-            } else
-                backoff_.erase({it->second.project, it->second.db});
-            it = children_.erase(it);
-        }
-    }
-    void cleanup() {
-        // Queries pin actual paths and release this gate before performing the match.
-        std::unique_lock<std::shared_mutex> lock(generation_mutex);
-        const auto pinned_list = leased_indexes();
-        const std::set<fs::path> pinned(pinned_list.begin(), pinned_list.end());
-        std::vector<fs::path> trash;
-        Store store(config_.root);
-        store.begin(false);
-        struct Entry {
-            std::string project, db;
-            std::set<int> keep;
-        };
-        std::vector<Entry> entries;
-        auto s = store.sql(
-            "SELECT project,name,active_generation,write_generation FROM databases WHERE error=''");
-        while (s.step()) {
-            Entry e{s.text(0),
-                    s.text(1),
-                    {static_cast<int>(s.number(2)), static_cast<int>(s.number(3))}};
-            auto q = store.sql("SELECT DISTINCT generation FROM queue WHERE project=? AND db=?");
-            q.bind(1, e.project).bind(2, e.db);
-            while (q.step())
-                e.keep.insert(static_cast<int>(q.number(0)));
-            entries.push_back(std::move(e));
-        }
-        store.commit();
-        for (const auto &e : entries) {
-            auto dir = config_.root / "projects" / e.project / e.db;
-            if (!fs::exists(dir))
-                continue;
-            std::vector<fs::path> children;
-            for (const auto &item : fs::directory_iterator(dir))
-                if (item.is_directory() && !item.is_symlink())
-                    children.push_back(item.path());
-            for (const auto &path : children) {
-                auto name = path.filename().string();
-                const bool retired = name.rfind("retired-g", 0) == 0;
-                const auto numeric =
-                    retired ? name.substr(8)
-                            : (name.size() > 1 && name[0] == 'g' ? name.substr(1) : std::string());
-                if (numeric.empty())
-                    continue;
-                if (!std::all_of(numeric.begin(), numeric.end(),
-                                 [](char c) { return c >= '0' && c <= '9'; }))
-                    continue;
-                if (retired) {
-                    trash.push_back(path);
-                    continue;
-                }
-                int generation = std::stoi(numeric);
-                if (!e.keep.count(generation) && !pinned.count(path)) {
-                    auto retired_path = dir / ("retired-" + name);
-                    fs::rename(path, retired_path);
-                    trash.push_back(std::move(retired_path));
-                }
-            }
-        }
-        lock.unlock();
-        for (const auto &path : trash)
-            fs::remove_all(path);
-    }
-    void run() {
-        unsigned tick = 0;
-        while (true) {
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                if (stopping_)
-                    break;
-            }
-            try {
-                reap();
-                if (children_.size() < static_cast<std::size_t>(config_.importers)) {
-                    Store store(config_.root);
-                    auto s = store.sql("SELECT q.project,q.db,d.retry_epoch FROM queue q JOIN "
-                                       "databases d ON d.project=q.project AND d.name=q.db WHERE "
-                                       "d.error='' GROUP BY q.project,q.db ORDER BY min(q.id)");
-                    while (children_.size() < static_cast<std::size_t>(config_.importers) &&
-                           s.step()) {
-                        Child child{s.text(0), s.text(1), s.number(2)};
-                        bool running = false;
-                        auto delayed = backoff_.find({child.project, child.db});
-                        if (delayed != backoff_.end() && delayed->second.first == child.epoch &&
-                            delayed->second.second > std::chrono::steady_clock::now())
-                            continue;
-                        for (const auto &pair : children_)
-                            if (pair.second.project == child.project && pair.second.db == child.db)
-                                running = true;
-                        if (running)
-                            continue;
-                        std::string root = config_.root.string(),
-                                    epoch = std::to_string(child.epoch);
-                        std::vector<char *> args = {config_.executable.data(),
-                                                    const_cast<char *>("--import"),
-                                                    root.data(),
-                                                    child.project.data(),
-                                                    child.db.data(),
-                                                    epoch.data(),
-                                                    nullptr};
-                        pid_t pid;
-                        int code = posix_spawn(&pid, config_.executable.c_str(), nullptr, nullptr,
-                                               args.data(), environ);
-                        if (code) {
-                            backoff_[{child.project, child.db}] = {
-                                child.epoch,
-                                std::chrono::steady_clock::now() + std::chrono::seconds(5)};
-                            mark_failed(child, "Cannot spawn importer: " + std::to_string(code));
-                        } else
-                            children_[pid] = std::move(child);
-                    }
-                }
-                if (++tick % 10 == 0)
-                    cleanup();
-            } catch (const std::exception &e) {
-                std::cerr << "scheduler: " << e.what() << '\n';
-            }
-            std::unique_lock<std::mutex> lock(mutex_);
-            wake_.wait_for(lock, std::chrono::milliseconds(100), [this] { return stopping_; });
-        }
-        // Persisted queue remains recoverable. Allow current bounded batches to finish, then
-        // terminate.
-        auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (!children_.empty() && std::chrono::steady_clock::now() < until) {
-            try {
-                reap();
-            } catch (const std::exception &e) {
-                std::cerr << "reap: " << e.what() << '\n';
-            }
-            std::unique_lock<std::mutex> lock(mutex_);
-            wake_.wait_for(lock, std::chrono::milliseconds(50));
-        }
-        for (const auto &child : children_)
-            kill(child.first, SIGTERM);
-        for (const auto &child : children_) {
-            int status;
-            while (waitpid(child.first, &status, 0) < 0 && errno == EINTR) {
-            }
-        }
-    }
-
-  public:
-    explicit Imports(const Config &c) : config_(c) {
-        thread_ = std::thread([this] { run(); });
-    }
-    ~Imports() {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            stopping_ = true;
-        }
-        wake_.notify_all();
-        thread_.join();
-    }
-};
 std::string base64(const std::string &value) {
     const char *alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::string result;
@@ -372,6 +113,8 @@ struct Server {
         auto *headers = evhttp_request_get_output_headers(req);
         evhttp_add_header(headers, "Content-Type", reply.content_type.c_str());
         evhttp_add_header(headers, "X-Content-Type-Options", "nosniff");
+        const auto worker = std::to_string(getpid());
+        evhttp_add_header(headers, "X-Xunsearch-Worker", worker.c_str());
         if (reply.status == 503)
             evhttp_add_header(headers, "Retry-After", "1");
         if (reply.status == 401)
@@ -436,7 +179,12 @@ struct Server {
         }
         static_cast<Server *>(arg)->finish();
     }
-    static void tick(evutil_socket_t, short, void *arg) { static_cast<Server *>(arg)->finish(); }
+    static void tick(evutil_socket_t, short, void *arg) {
+        auto &s = *static_cast<Server *>(arg);
+        if (s.config.supervisor_pid && getppid() != s.config.supervisor_pid)
+            _exit(0);
+        s.finish();
+    }
     static void signal(evutil_socket_t, short, void *arg) {
         auto &server = *static_cast<Server *>(arg);
         if (server.stopping)
@@ -510,9 +258,7 @@ struct Server {
             task->request = req;
             auto *raw = task.get();
             server.pending[id] = std::move(task);
-            bool query = request.method == "GET" ||
-                         (request.method == "POST" && request.path.size() >= 7 &&
-                          request.path.compare(request.path.size() - 7, 7, "/search") == 0);
+            bool query = is_query_request(request);
             std::size_t bytes = request.body.size() + request.path.size();
             auto work = [&server, id, request = std::move(request)] {
                 Reply reply;
@@ -564,7 +310,7 @@ struct Server {
     }
 };
 } // namespace
-int run_http(const Config &config) {
+int run_http(const Config &config, int listener, int ready_fd) {
     Server server(config);
     server.base = event_base_new();
     if (!server.base)
@@ -594,7 +340,7 @@ int run_http(const Config &config) {
     event_add(server.sigint_event, nullptr);
     server.sigterm_event = evsignal_new(server.base, SIGTERM, Server::signal, &server);
     event_add(server.sigterm_event, nullptr);
-    server.listener = evhttp_bind_socket_with_handle(server.http, config.host.c_str(), config.port);
+    server.listener = evhttp_accept_socket_with_handle(server.http, listener);
     if (!server.listener)
         throw std::runtime_error("Cannot bind HTTP listener");
     int fd = evhttp_bound_socket_get_fd(server.listener);
@@ -602,8 +348,7 @@ int run_http(const Config &config) {
     sockaddr_in address{};
     socklen_t length = sizeof(address);
     getsockname(fd, reinterpret_cast<sockaddr *>(&address), &length);
-    Imports imports(config);
-    std::cout << "LISTEN " << config.host << ":" << ntohs(address.sin_port) << std::endl;
+    mark_ready(ready_fd);
     int result = event_base_dispatch(server.base);
     return result < 0 ? 1 : 0;
 }

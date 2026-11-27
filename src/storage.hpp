@@ -21,7 +21,7 @@ class Store {
     bool transaction_ = false;
 
   public:
-    explicit Store(const fs::path &root, bool initialize = false);
+    explicit Store(const fs::path &root, bool initialize = false, bool readonly = false);
     ~Store();
     Store(const Store &) = delete;
     Store &operator=(const Store &) = delete;

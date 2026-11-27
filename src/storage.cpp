@@ -2,10 +2,32 @@
 #include <cctype>
 #include <mutex>
 #include <map>
+#include <sys/file.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <cerrno>
 namespace xs {
 namespace {
-std::mutex lease_mutex;
-std::map<fs::path, std::size_t> leases;
+int lock_file(const fs::path &path, int operation) {
+    int fd = open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (fd < 0)
+        throw std::runtime_error("Cannot open generation lock");
+    while (flock(fd, operation) < 0) {
+        if (errno == EINTR)
+            continue;
+        close(fd);
+        throw std::runtime_error("Cannot acquire generation lock");
+    }
+    return fd;
+}
+fs::path reader_lock(const fs::path &path) {
+    auto db = path.parent_path();
+    auto project = db.parent_path();
+    auto root = project.parent_path().parent_path();
+    return root / "leases" /
+           (project.filename().string() + "." + db.filename().string() + "." +
+            path.filename().string() + ".lock");
+}
 [[noreturn]] void sql_error(sqlite3 *db) {
     int code = sqlite3_errcode(db);
     if (code == SQLITE_BUSY || code == SQLITE_LOCKED)
@@ -17,25 +39,47 @@ std::map<fs::path, std::size_t> leases;
     throw std::runtime_error(std::string("SQLite: ") + sqlite3_errmsg(db));
 }
 } // namespace
-IndexLease::IndexLease(std::vector<fs::path> paths) : paths_(std::move(paths)) {
-    std::lock_guard<std::mutex> lock(lease_mutex);
-    for (const auto &path : paths_)
-        ++leases[path];
+GenerationGate::GenerationGate(const fs::path &root, bool exclusive)
+    : fd_(lock_file(root / "generation.lock", exclusive ? LOCK_EX : LOCK_SH)) {
 }
-IndexLease::~IndexLease() {
-    std::lock_guard<std::mutex> lock(lease_mutex);
-    for (const auto &path : paths_) {
-        auto it = leases.find(path);
-        if (it != leases.end() && --it->second == 0)
-            leases.erase(it);
+GenerationGate::~GenerationGate() {
+    unlock();
+}
+void GenerationGate::unlock() {
+    if (fd_ >= 0) {
+        close(fd_);
+        fd_ = -1;
     }
 }
-std::vector<fs::path> leased_indexes() {
-    std::lock_guard<std::mutex> lock(lease_mutex);
-    std::vector<fs::path> result;
-    for (const auto &pair : leases)
-        result.push_back(pair.first);
-    return result;
+IndexLease::IndexLease(std::vector<fs::path> paths) {
+    try {
+        for (const auto &path : paths)
+            locks_.push_back(lock_file(reader_lock(path), LOCK_SH));
+    } catch (...) {
+        for (int fd : locks_)
+            close(fd);
+        throw;
+    }
+}
+IndexLease::~IndexLease() {
+    for (int fd : locks_)
+        close(fd);
+}
+bool index_in_use(const fs::path &path) {
+    int fd = open(reader_lock(path).c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (fd < 0)
+        throw std::runtime_error("Cannot inspect index readers");
+    int result;
+    do {
+        result = flock(fd, LOCK_EX | LOCK_NB);
+    } while (result < 0 && errno == EINTR);
+    int saved = errno;
+    close(fd);
+    if (result < 0 && saved != EWOULDBLOCK && saved != EAGAIN)
+        throw std::runtime_error("Cannot inspect index readers");
+    if (result == 0)
+        fs::remove(reader_lock(path)); // Caller holds the exclusive generation gate.
+    return result != 0;
 }
 Statement::Statement(sqlite3 *db, const char *sql) {
     if (sqlite3_prepare_v2(db, sql, -1, &stmt_, nullptr) != SQLITE_OK)
@@ -71,10 +115,10 @@ std::string Statement::text(int i) const {
 std::int64_t Statement::number(int i) const {
     return sqlite3_column_int64(stmt_, i);
 }
-Store::Store(const fs::path &root, bool initialize) {
+Store::Store(const fs::path &root, bool initialize, bool readonly) {
     if (sqlite3_open_v2((root / "metadata.sqlite3").c_str(), &db_,
-                        SQLITE_OPEN_READWRITE | (initialize ? SQLITE_OPEN_CREATE : 0) |
-                            SQLITE_OPEN_NOMUTEX,
+                        (readonly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) |
+                            (initialize ? SQLITE_OPEN_CREATE : 0) | SQLITE_OPEN_NOMUTEX,
                         nullptr) != SQLITE_OK) {
         std::string message = db_ ? sqlite3_errmsg(db_) : "allocation failed";
         sqlite3_close(db_);
@@ -84,8 +128,11 @@ Store::Store(const fs::path &root, bool initialize) {
     try {
         sqlite3_extended_result_codes(db_, 0);
         sqlite3_busy_timeout(db_, 1500);
-        exec("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA fullfsync=ON; PRAGMA "
-             "checkpoint_fullfsync=ON;");
+        if (readonly)
+            exec("PRAGMA query_only=ON;");
+        else
+            exec("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA fullfsync=ON; PRAGMA "
+                 "checkpoint_fullfsync=ON;");
         if (initialize) {
             exec("PRAGMA journal_mode=WAL;");
             exec(R"SQL(
