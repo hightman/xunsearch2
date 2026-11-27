@@ -2,7 +2,7 @@
 
 基于 xapian-scws2 和 libevent2 的内网 HTTP 全文检索服务。
 
-当前处于设计讨论阶段，尚未实现可运行服务。
+当前为 `0.1.0` 开发预览：已有可运行的索引/检索闭环，尚未完成旧版全部功能迁移。
 
 ## 已确定的方向
 
@@ -27,3 +27,48 @@
 - [架构建议与待协商事项](docs/design-discussion.md)
 
 文档中的“建议”均为讨论提案，不能作为已经确认的 API 或实现契约。后续确认结果应更新到同一份讨论文档，避免相互冲突的设计记录。
+
+## 构建与运行
+
+需要 C++17、CMake 3.20+、pkg-config、libevent 2.1+、SQLite3，以及启用 scws2 的 Xapian。nlohmann/json 已固定版本随源码提供，正常构建无需联网。不引入 Autotools/Libtool；后续可按发行需要接入 Autoconf。
+
+```sh
+cmake -S . -B build -DXAPIAN_ROOT=/usr/local/xapian2 -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j4
+ctest --test-dir build --output-on-failure
+./build/xunsearch2 --data ./data --host 127.0.0.1 --port 8384
+```
+
+`XAPIAN_ROOT` 指向安装前缀，不是补丁源码目录；不指定时从 PATH 查找 `xapian-config`。配置阶段检查补丁 API，运行时检查默认 scws2 词典可加载。服务启动后访问 [本机帮助](http://127.0.0.1:8384/docs/) 和 [OpenAPI](http://127.0.0.1:8384/openapi.json)，资源内嵌在二进制中。
+
+默认不启用鉴权，监听 IPv4 回环地址。设置 `XS_ADMIN_USER` 与 `XS_ADMIN_PASSWORD` 可启用全局 Basic；项目级权限尚未实现。`--help` 列出线程、队列容量和 importer 数量选项；SIGTERM/SIGINT 停止接收请求、排空工作线程并等待/停止 importer，未完成队列在重启后继续处理。
+
+## 已实现范围
+
+- 服务端项目与字段定义；字段新增、改名保持 slot/prefix 不变。当前类型为 text、keyword、integer、float、boolean，默认 stored=true，null 视为缺失，拒绝未知字段和数组。
+- 一项目多库、库内唯一文档 ID；整篇 upsert、幂等 delete、读取已提交的存储字段及整批校验/事务写入。
+- 中文查询、基本布尔/短语语法、字段全文查询、多库联合查询、精确/范围过滤、非文本单字段排序和分页。默认 AND，未选库时只查 default，结果包含库名与计数估计上下界。
+- SQLite WAL/FULL 持久队列；每库一个独立 importer、不同库并行。Xapian 提交与内部检查点同事务，已提交队列回收；失败阻塞该库后续写入，支持状态查看与显式重试。
+- 沿用旧版写入路由的同结构重建；查询一直读旧库，finish 后切换，cancel 不发布新库，旧目录使用结束后清理。
+- libevent 事件线程与查询/控制线程池分离；有界排队、字节预算、503 背压、断连清理、数据目录单实例锁。
+
+详细请求示例、限制与实现契约见 [HTTP 帮助源码](docs/http-help.html) 和 [OpenAPI](docs/openapi.json)。
+
+## 当前限制与下一步
+
+尚未实现类型变更/字段删除所需的待生效 schema 与跨库升级；当前接口明确拒绝这些修改。同义词、项目词典管理、高亮、facets/collapse、地理排序、拼音/热搜/建议、项目/库删除和项目级权限仍待迁移，不代表取消。
+
+SQLite 负责配置和短队列事务，HTTP 事件线程不执行磁盘操作。当前仍有全局 SQLite 写锁，尚未做写入组提交或大规模项目公平调度。库与查询句柄暂按请求打开，无共享可变 QueryParser。查询没有进程隔离与硬计算超时；HTTP I/O 超时不能代替计算取消。尚未验证 Linux、真实断电、长时间持续负载、大库容量或文件系统故障。
+
+## 验证
+
+集成测试覆盖字段映射、中文索引、精确 int64、联合检索、批量原子性、并发顺序、连接复用与提前断开、过载背压、多库独立写入、崩溃后队列恢复、导入失败/重试及重建切换/取消。可用以下方式启用本项目代码的 AddressSanitizer/UndefinedBehaviorSanitizer：
+
+```sh
+cmake -S . -B build-asan -DXAPIAN_ROOT=/usr/local/xapian2 -DXS_SANITIZE=ON -DCMAKE_BUILD_TYPE=Debug
+cmake --build build-asan -j4
+ctest --test-dir build-asan --output-on-failure
+python3 tests/load_smoke.py build/xunsearch2 --concurrency 64 --requests 1200
+```
+
+并发冒烟的环境、请求量与结果见 [本机验证记录](docs/validation.md)，不作为生产容量承诺。

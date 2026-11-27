@@ -1,0 +1,442 @@
+#!/usr/bin/env python3
+"""Black-box HTTP, concurrency and recovery checks using temporary data only."""
+import base64
+import concurrent.futures
+import fcntl
+import http.client
+import json
+import os
+from pathlib import Path
+import select
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
+import threading
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+
+BINARY = str(Path(sys.argv.pop(1)).resolve()) if len(sys.argv) > 1 else "./build/xunsearch2"
+FIELDS = [
+    {"name": "title", "type": "text", "weight": 5},
+    {"name": "body", "type": "text"},
+    {"name": "tag", "type": "keyword"},
+    {"name": "price", "type": "integer"},
+    {"name": "rating", "type": "float"},
+    {"name": "enabled", "type": "boolean"},
+]
+
+
+class Service:
+    def __init__(self, root, *options, auth=None):
+        self.root = Path(root)
+        self.log = open(self.root / "server.log", "ab", buffering=0)
+        env = dict(os.environ)
+        for name in ("XS_ADMIN_USER", "XS_ADMIN_PASSWORD"):
+            env.pop(name, None)
+        if auth:
+            env.update(XS_ADMIN_USER=auth[0], XS_ADMIN_PASSWORD=auth[1])
+        self.process = subprocess.Popen(
+            [BINARY, "--data", str(root), "--port", "0", *options],
+            stdout=subprocess.PIPE, stderr=self.log, env=env, start_new_session=True,
+        )
+        self.port = None
+        until = time.monotonic() + 15
+        while time.monotonic() < until:
+            if self.process.poll() is not None:
+                message = (self.root / "server.log").read_text()
+                self.process.stdout.close()
+                self.log.close()
+                raise AssertionError(message)
+            if select.select([self.process.stdout], [], [], 0.1)[0]:
+                line = self.process.stdout.readline().decode().strip()
+                if line.startswith("LISTEN "):
+                    self.port = int(line.rsplit(":", 1)[1])
+                    break
+        if self.port is None:
+            self.stop(kill=True)
+            raise AssertionError("Server did not become ready")
+
+    def request(self, method, path, body=None, expected=200, headers=None):
+        payload = None if body is None else json.dumps(body, ensure_ascii=False).encode()
+        hdr = {"Content-Type": "application/json", **(headers or {})}
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=payload, headers=hdr, method=method)
+        try:
+            response = urllib.request.urlopen(req, timeout=20)
+        except urllib.error.HTTPError as error:
+            response = error
+        with response:
+            raw = response.read()
+            if response.status != expected:
+                raise AssertionError(f"{method} {path}: {response.status}, expected {expected}: {raw[:1000]!r}")
+            if "json" in response.headers.get("Content-Type", ""):
+                return json.loads(raw)
+            return raw.decode()
+
+    def stop(self, kill=False):
+        if self.process.poll() is None:
+            self.process.kill() if kill else self.process.terminate()
+        try:
+            self.process.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+            raise AssertionError("Graceful shutdown timed out")
+        self.process.stdout.close()
+        self.log.close()
+        if not kill and self.process.returncode != 0:
+            raise AssertionError((self.root / "server.log").read_text())
+
+
+class Integration(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="xs2-test-")
+        self.service = Service(self.temp.name)
+        self.base = "/api/v1/projects/demo"
+        self.service.request("PUT", self.base, {"fields": FIELDS}, 201)
+        self.wait()
+
+    def tearDown(self):
+        try:
+            self.service.stop()
+        finally:
+            self.temp.cleanup()
+
+    def status(self, db="default"):
+        return self.service.request("GET", self.base + "/databases/" + db)
+
+    def wait(self, db="default", mode=None):
+        until = time.monotonic() + 20
+        while time.monotonic() < until:
+            state = self.status(db)
+            if state["error"]:
+                self.fail(str(state))
+            if state["applied"] >= state["accepted"] and (mode is None or state["mode"] == mode):
+                return state
+            time.sleep(0.03)
+        self.fail("Importer did not drain: " + str(self.status(db)))
+
+    def put(self, id, fields, db="default"):
+        return self.service.request("PUT", f"{self.base}/databases/{db}/documents/{urllib.parse.quote(id, safe='')}", fields, 202)
+
+    def query(self, query="", **options):
+        return self.service.request("POST", self.base + "/search", {"query": query, **options})
+
+    def test_chinese_fields_rename_and_storage(self):
+        self.put("1", {"title": "南京市长江大桥", "body": "中文全文检索", "tag": "Travel", "price": 20})
+        self.wait()
+        self.assertEqual([h["id"] for h in self.query("南京大桥")["hits"]], ["1"])
+        self.assertEqual(len(self.query('"南京大桥"')["hits"]), 1)
+        self.assertEqual(len(self.query("title:南京大桥")["hits"]), 1)
+        before = self.service.request("GET", self.base + "/schema")
+        after = self.service.request("PATCH", self.base + "/schema", {"rename": {"title": "subject"}, "add": [{"name": "extra", "type": "text"}]})
+        self.assertEqual(before["fields"][0]["slot"], after["fields"][0]["slot"])
+        self.assertEqual(len(self.query("subject:南京大桥")["hits"]), 1)
+        doc = self.service.request("GET", self.base + "/databases/default/documents/1")
+        self.assertEqual(doc["fields"]["subject"], "南京市长江大桥")
+        self.assertNotIn("title", doc["fields"])
+        self.assertNotIn("extra", doc["fields"])
+        self.assertEqual(self.query("extra:新字段")["hits"], [])
+        self.put("2", {"subject": "新数据", "extra": "新字段"})
+        self.wait()
+        self.assertEqual(len(self.query("extra:新字段")["hits"]), 1)
+
+    def test_multiple_databases_and_filters(self):
+        self.service.request("PUT", self.base + "/databases/archive", {}, 201)
+        self.put("same", {"title": "共同关键词", "tag": "MiXeD", "price": 9007199254740993, "rating": 1, "enabled": True})
+        self.put("same", {"title": "共同关键词", "tag": "mixed", "price": 9007199254740992, "rating": 1.0, "enabled": False}, "archive")
+        self.put("empty", {"title": "共同关键词", "tag": "", "price": -9223372036854775808})
+        self.put("missing", {"title": "共同关键词"})
+        self.wait(); self.wait("archive")
+        result = self.query("共同", databases=["default", "archive"], filters=[{"field": "tag", "value": "mixed"}], sort={"field": "price", "order": "asc"})
+        self.assertEqual([h["database"] for h in result["hits"]], ["archive", "default"])
+        result = self.query(filters=[{"field": "price", "from": 9007199254740993}])
+        self.assertEqual([h["id"] for h in result["hits"]], ["same"])
+        self.assertEqual([h["id"] for h in self.query(filters=[{"field": "tag", "value": ""}])["hits"]], ["empty"])
+        self.assertEqual(len(self.query(databases=["default", "archive"], filters=[{"field": "rating", "value": 1.0}])["hits"]), 2)
+        self.assertEqual(len(self.query(filters=[{"field": "enabled", "value": True}])["hits"]), 1)
+
+    def test_batch_validation_is_atomic_and_delete_idempotent(self):
+        path = self.base + "/databases/default/documents:batch"
+        self.service.request("POST", path, {"documents": [{"id": "a", "fields": {"title": "first"}}, {"id": "b", "fields": {"unknown": "bad"}}]}, 400)
+        self.wait()
+        self.assertEqual(self.query()["hits"], [])
+        self.service.request("POST", path, {"documents": [{"id": "a", "fields": {"title": "first"}}, {"id": "b", "fields": {"title": "second"}}]}, 202)
+        self.wait()
+        self.assertEqual(len(self.query()["hits"]), 2)
+        self.service.request("DELETE", self.base + "/databases/default/documents/a", expected=202)
+        self.service.request("DELETE", self.base + "/databases/default/documents/a", expected=202)
+        self.wait()
+        self.assertEqual([h["id"] for h in self.query()["hits"]], ["b"])
+        self.put("b", {"price": 1})
+        self.wait()
+        self.assertEqual(self.query("second")["hits"], [])
+
+    def test_rebuild_keeps_old_searches_and_switches(self):
+        route = self.base + "/databases/default/rebuild"
+        # Begin must not discard an already accepted but not yet imported write.
+        with open(Path(self.temp.name) / "projects/demo/default/import.lock", "a+b") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.put("old", {"title": "旧文档"})
+            self.service.request("POST", route, {"action": "begin"}, 202)
+            self.put("new", {"title": "新文档"})
+        state = self.wait(mode="rebuilding")
+        self.assertNotEqual(state["active_generation"], state["write_generation"])
+        self.assertEqual([h["id"] for h in self.query()["hits"]], ["old"])
+        self.service.request("POST", route, {"action": "finish"}, 202)
+        self.wait(mode="normal")
+        self.assertEqual([h["id"] for h in self.query()["hits"]], ["new"])
+        until = time.monotonic() + 5
+        retired = Path(self.temp.name) / "projects/demo/default/g1"
+        while retired.exists() and time.monotonic() < until:
+            time.sleep(0.05)
+        self.assertFalse(retired.exists(), "Retired index was kept as history")
+
+    def test_rebuild_cancel_retains_online_database(self):
+        self.put("old", {"title": "旧文档"}); self.wait()
+        route = self.base + "/databases/default/rebuild"
+        self.service.request("POST", route, {"action": "begin"}, 202)
+        self.put("new", {"title": "新文档"})
+        self.service.request("POST", route, {"action": "cancel"}, 202)
+        self.wait(mode="normal")
+        self.assertEqual([h["id"] for h in self.query()["hits"]], ["old"])
+        self.put("after", {"title": "取消之后"}); self.wait()
+        self.assertEqual({h["id"] for h in self.query()["hits"]}, {"old", "after"})
+
+    def test_rebuild_switch_during_continuous_queries(self):
+        path = self.base + "/databases/default/documents:batch"
+        self.service.request("POST", path, {"documents": [{"id": f"old-{i}", "fields": {"title": "旧数据"}} for i in range(30)]}, 202)
+        self.wait()
+        route = self.base + "/databases/default/rebuild"
+        stop = threading.Event()
+
+        def reader():
+            samples = 0
+            while not stop.is_set():
+                hits = self.query()["hits"]
+                self.assertEqual(len(hits), 10)
+                # Each query sees one complete generation, never a mixture or an empty rebuild target.
+                prefixes = {hit["id"].split("-")[0] for hit in hits}
+                self.assertEqual(len(prefixes), 1)
+                self.assertTrue(prefixes <= {"old", "new"})
+                samples += 1
+            return samples
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            readers = [pool.submit(reader) for _ in range(8)]
+            try:
+                self.service.request("POST", route, {"action": "begin"}, 202)
+                self.service.request("POST", path, {"documents": [{"id": f"new-{i}", "fields": {"title": "新数据"}} for i in range(30)]}, 202)
+                self.service.request("POST", route, {"action": "finish"}, 202)
+                self.wait(mode="normal")
+                retired = Path(self.temp.name) / "projects/demo/default/g1"
+                until = time.monotonic() + 6
+                while retired.exists() and time.monotonic() < until:
+                    time.sleep(0.05)
+                self.assertFalse(retired.exists(), "New queries kept an unused old generation alive")
+            finally:
+                stop.set()
+            self.assertTrue(all(future.result() > 0 for future in readers))
+
+    def test_pending_writes_survive_server_crash(self):
+        lockpath = Path(self.temp.name) / "projects/demo/default/import.lock"
+        with open(lockpath, "a+b") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            sequence = self.put("pending", {"title": "重启恢复"})["sequence"]
+            self.assertEqual(self.query("重启恢复")["hits"], [])
+            self.service.stop(kill=True)
+            self.service = Service(self.temp.name)
+            self.assertLess(self.status()["applied"], sequence)
+        self.wait()
+        self.assertEqual([h["id"] for h in self.query("重启恢复")["hits"]], ["pending"])
+        with sqlite3.connect(Path(self.temp.name) / "metadata.sqlite3") as db:
+            self.assertEqual(db.execute("select count(*) from queue").fetchone()[0], 0)
+            self.assertEqual(db.execute("select count,bytes from queue_usage").fetchone(), (0, 0))
+
+    def test_concurrent_writes_searches_and_order(self):
+        def call(i):
+            if i % 3 == 0:
+                self.query("并发")
+                return None
+            response = self.put("same", {"title": "并发检索", "price": i})
+            return response["sequence"], i
+        with concurrent.futures.ThreadPoolExecutor(max_workers=24) as pool:
+            writes = [result for result in pool.map(call, range(180)) if result]
+        self.assertEqual(len({seq for seq, _ in writes}), len(writes))
+        self.wait()
+        document = self.service.request("GET", self.base + "/databases/default/documents/same")
+        self.assertEqual(document["fields"]["price"], max(writes)[1])
+        self.assertEqual(len(self.query("并发")["hits"]), 1)
+
+    def test_keepalive_and_disconnected_clients(self):
+        connection = http.client.HTTPConnection("127.0.0.1", self.service.port, timeout=10)
+        for _ in range(30):
+            connection.request("GET", "/health/live")
+            response = connection.getresponse()
+            self.assertEqual(response.status, 200)
+            response.read()
+        connection.close()
+        def disconnect(i):
+            sock = socket.create_connection(("127.0.0.1", self.service.port))
+            data = json.dumps({"query": "中文"}).encode()
+            sock.sendall(f"POST {self.base}/search HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {len(data)}\r\n\r\n".encode() + data)
+            sock.close()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=24) as pool:
+            list(pool.map(disconnect, range(120)))
+        time.sleep(0.3)
+        self.assertEqual(self.service.request("GET", "/health/ready")["status"], "ready")
+
+    def test_blocked_database_does_not_block_other_importers(self):
+        self.service.request("PUT", self.base + "/databases/archive", {}, 201)
+        self.wait("archive")
+        with open(Path(self.temp.name) / "projects/demo/default/import.lock", "a+b") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            seq = self.put("pending", {"title": "等待写入"})["sequence"]
+            self.put("independent", {"title": "另一个库"}, "archive")
+            self.wait("archive")
+            self.assertLess(self.status()["applied"], seq)
+            self.assertEqual(len(self.query("另一个", databases=["archive"])["hits"]), 1)
+        self.wait()
+
+    def test_slow_large_responses_apply_backpressure_and_recover(self):
+        for batch in range(3):
+            self.service.request("POST", self.base + "/databases/default/documents:batch", {
+                "documents": [{"id": f"large-{batch}-{i}", "fields": {"body": "x" * 100000}} for i in range(8)]
+            }, 202)
+        self.wait()
+        sockets = []
+        try:
+            data = json.dumps({"query": "", "limit": 20}).encode()
+            request = f"POST {self.base}/search HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {len(data)}\r\n\r\n".encode() + data
+            for _ in range(28):
+                sock = socket.socket()
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
+                sock.settimeout(15)
+                sock.connect(("127.0.0.1", self.service.port))
+                sock.sendall(request)
+                sockets.append(sock)
+            time.sleep(0.5)
+            statuses = []
+            for sock in sockets:
+                statuses.append(int(sock.recv(4096).split(b" ", 2)[1]))
+            self.assertIn(200, statuses)
+            self.assertIn(503, statuses)
+            self.assertTrue(set(statuses) <= {200, 503}, statuses)
+        finally:
+            for sock in sockets:
+                sock.close()
+        time.sleep(0.3)
+        self.assertEqual(len(self.query(limit=20)["hits"]), 20)
+
+    def test_bad_inputs_and_embedded_docs(self):
+        self.assertIn("xunsearch2", self.service.request("GET", "/docs/"))
+        spec = self.service.request("GET", "/openapi.json")
+        self.assertEqual(spec["openapi"], "3.0.3")
+        self.assertTrue(spec["paths"])
+        self.service.request("PATCH", self.base + "/schema", {"rename": {"title": "body"}}, 400)
+        self.assertEqual(self.service.request("GET", self.base + "/schema")["revision"], 1)
+        self.service.request("PUT", self.base + "/schema", {"fields": []}, 409)
+        self.service.request("POST", self.base + "/search", {"limit": 101}, 400)
+        self.service.request("POST", self.base + "/search", {"databases": ["missing"]}, 404)
+        self.service.request("POST", self.base + "/search", {"filters": [{"field": "tag", "value": None}]}, 400)
+        self.service.request("PUT", self.base + "/databases/default/documents/1", {"price": 9223372036854775808}, 400)
+        # Send headers only: libevent rejects an oversized Content-Length before reading its body.
+        with socket.create_connection(("127.0.0.1", self.service.port), timeout=10) as sock:
+            sock.sendall(f"PUT {self.base}/databases/default/documents/1 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 1048577\r\n\r\n".encode())
+            self.assertIn(b" 413 ", sock.recv(4096))
+        req = urllib.request.Request(f"http://127.0.0.1:{self.service.port}{self.base}/search", b"{bad", {"Content-Type": "application/json"})
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(req)
+        self.assertEqual(caught.exception.code, 400)
+        caught.exception.close()
+
+    def test_single_instance_data_lock(self):
+        result = subprocess.run([BINARY, "--data", self.temp.name, "--port", "0"], capture_output=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"already in use", result.stderr)
+
+    def test_import_failure_stops_and_retry(self):
+        self.service.stop()
+        generation = Path(self.temp.name) / "projects/demo/default/g1"
+        # A malformed backend marker makes the importer fail without dropping its queue.
+        broken = generation / "iamglass"
+        original = broken.read_bytes()
+        broken.write_bytes(b"not a xapian database\n")
+        self.service = Service(self.temp.name)
+        self.put("a", {"title": "失败后重试"})
+        until = time.monotonic() + 10
+        while not self.status()["error"] and time.monotonic() < until:
+            time.sleep(0.05)
+        self.assertTrue(self.status()["error"])
+        self.service.request("PUT", self.base + "/databases/default/documents/b", {"title": "must not skip"}, 503)
+        broken.write_bytes(original)
+        self.service.request("POST", self.base + "/databases/default/retry", {}, 202)
+        self.wait()
+        self.assertEqual(len(self.query("失败后重试")["hits"]), 1)
+
+
+class Authorization(unittest.TestCase):
+    def test_global_basic(self):
+        with tempfile.TemporaryDirectory(prefix="xs2-auth-") as root:
+            service = Service(root, auth=("admin", "test-secret"))
+            try:
+                service.request("GET", "/health/live", expected=401)
+                value = base64.b64encode(b"admin:test-secret").decode()
+                self.assertEqual(service.request("GET", "/health/live", headers={"Authorization": "Basic " + value})["status"], "live")
+            finally:
+                service.stop()
+
+
+class Capacity(unittest.TestCase):
+    def test_bounded_control_queue_and_query_isolation(self):
+        with tempfile.TemporaryDirectory(prefix="xs2-capacity-") as root:
+            service = Service(root, "--control-threads", "1", "--query-threads", "1", "--queue-capacity", "1")
+            try:
+                service.request("PUT", "/api/v1/projects/demo", {"fields": FIELDS}, 201)
+                until = time.monotonic() + 5
+                while time.monotonic() < until:
+                    state = service.request("GET", "/api/v1/projects/demo/databases/default")
+                    if state["applied"] == state["accepted"]:
+                        break
+                    time.sleep(0.03)
+                barrier = threading.Barrier(12)
+                rejected = threading.Event()
+
+                def write(i):
+                    barrier.wait(timeout=5)
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{service.port}/api/v1/projects/demo/databases/default/documents/{i}",
+                        json.dumps({"title": "bounded"}).encode(), {"Content-Type": "application/json"}, method="PUT")
+                    try:
+                        response = urllib.request.urlopen(req, timeout=10)
+                    except urllib.error.HTTPError as error:
+                        response = error
+                    with response:
+                        response.read()
+                        if response.status == 503:
+                            self.assertEqual(response.headers["Retry-After"], "1")
+                            rejected.set()
+                        return response.status
+
+                with sqlite3.connect(Path(root) / "metadata.sqlite3") as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+                        futures = [pool.submit(write, i) for i in range(12)]
+                        self.assertTrue(rejected.wait(timeout=3), "Queue did not apply backpressure")
+                        self.assertEqual(service.request("GET", "/health/live")["status"], "live")
+                        db.rollback()
+                        statuses = [future.result() for future in futures]
+                self.assertIn(202, statuses)
+                self.assertIn(503, statuses)
+                self.assertTrue(set(statuses) <= {202, 503}, statuses)
+            finally:
+                service.stop()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

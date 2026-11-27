@@ -1,0 +1,3 @@
+#pragma once
+inline constexpr const char* http_help = R"XS_RESOURCE(@HTTP_HELP@)XS_RESOURCE";
+inline constexpr const char* openapi_json = R"XS_RESOURCE(@OPENAPI_JSON@)XS_RESOURCE";

@@ -1,0 +1,82 @@
+#pragma once
+#include <nlohmann/json.hpp>
+#include <filesystem>
+#include <stdexcept>
+#include <string>
+#include <vector>
+#include <cstdint>
+#include <algorithm>
+#include <cmath>
+namespace xs {
+using json = nlohmann::json;
+namespace fs = std::filesystem;
+struct Error : std::runtime_error {
+    int status;
+    std::string code;
+    Error(int s, std::string c, std::string m)
+        : runtime_error(std::move(m)), status(s), code(std::move(c)) {}
+};
+inline void require(bool condition, const std::string &message) {
+    if (!condition)
+        throw Error(400, "invalid_request", message);
+}
+inline void object(const json &j) {
+    require(j.is_object(), "Expected a JSON object");
+}
+inline std::string str(const json &j, const std::string &key) {
+    require(j.contains(key) && j.at(key).is_string(), "Expected string: " + key);
+    return j.at(key).get<std::string>();
+}
+inline void keys(const json &j, std::initializer_list<const char *> allowed) {
+    object(j);
+    for (auto it = j.begin(); it != j.end(); ++it) {
+        bool found = false;
+        for (const auto *name : allowed)
+            if (it.key() == name)
+                found = true;
+        require(found, "Unknown property: " + it.key());
+    }
+}
+void valid_name(const std::string &s);
+std::string prefix(unsigned slot);
+json make_fields(const json &fields);
+json encode_document(const std::string &id, const json &values, const json &schema);
+fs::path database_path(const fs::path &root, const std::string &project, const std::string &db,
+                       int generation);
+struct Reply {
+    int status = 200;
+    std::string body;
+    std::string content_type = "application/json; charset=utf-8";
+    static Reply data(int status, const json &j) {
+        return {status, j.dump(), "application/json; charset=utf-8"};
+    }
+};
+struct Request {
+    std::string method, path, body;
+};
+// A query pins only the generations it actually reads, not every database in the service.
+class IndexLease {
+    std::vector<fs::path> paths_;
+
+  public:
+    explicit IndexLease(std::vector<fs::path> paths);
+    ~IndexLease();
+    IndexLease(const IndexLease &) = delete;
+    IndexLease &operator=(const IndexLease &) = delete;
+};
+std::vector<fs::path> leased_indexes();
+struct Config {
+    fs::path root = "./data";
+    std::string host = "127.0.0.1";
+    int port = 8384, query_threads = 4, control_threads = 2, capacity = 256, importers = 4;
+    std::string executable;
+    std::string auth_user, auth_password;
+};
+Reply execute(const Config &config, const Request &request);
+Reply failure(const std::exception &e);
+int run_http(const Config &config);
+int run_importer(const fs::path &root, const std::string &project, const std::string &db,
+                 std::int64_t epoch);
+json search(const fs::path &root, const std::string &project, const json &schema,
+            const json &databases, const json &query);
+} // namespace xs

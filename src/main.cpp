@@ -1,0 +1,117 @@
+#include "storage.hpp"
+#include <sys/file.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <iostream>
+#include <cstdlib>
+#include <climits>
+#include <xapian.h>
+#include <arpa/inet.h>
+namespace {
+int option_number(const std::string &value, int low, int high) {
+    std::size_t used = 0;
+    long n = std::stol(value, &used);
+    if (used != value.size() || n < low || n > high)
+        throw std::runtime_error("Numeric option out of range");
+    return static_cast<int>(n);
+}
+} // namespace
+int main(int argc, char **argv) {
+    try {
+        if (argc == 6 && std::string(argv[1]) == "--import")
+            return xs::run_importer(argv[2], argv[3], argv[4], std::stoll(argv[5]));
+        xs::Config config;
+        std::string executable = argv[0];
+        if (executable.find('/') == std::string::npos) {
+            std::string paths = std::getenv("PATH") ? std::getenv("PATH") : "";
+            std::size_t start = 0;
+            while (start <= paths.size()) {
+                auto end = paths.find(':', start);
+                if (end == std::string::npos)
+                    end = paths.size();
+                auto candidate = xs::fs::path(paths.substr(start, end - start)) / executable;
+                if (access(candidate.c_str(), X_OK) == 0) {
+                    executable = candidate.string();
+                    break;
+                }
+                start = end + 1;
+            }
+        }
+        config.executable = xs::fs::canonical(executable).string();
+        for (int i = 1; i < argc; ++i) {
+            std::string arg = argv[i];
+            if (arg == "--help") {
+                std::cout
+                    << "xunsearch2 [--data DIR] [--host IPv4] [--port PORT] [--query-threads N] "
+                       "[--control-threads N] [--queue-capacity N] [--importers N]\nOptional "
+                       "environment: XS_ADMIN_USER and XS_ADMIN_PASSWORD (both required)\n";
+                return 0;
+            }
+            if (arg == "--version") {
+                std::cout << "xunsearch2 0.1.0\n";
+                return 0;
+            }
+            if (i + 1 >= argc)
+                throw std::runtime_error("Missing value for " + arg);
+            std::string value = argv[++i];
+            if (arg == "--data")
+                config.root = value;
+            else if (arg == "--host")
+                config.host = value;
+            else if (arg == "--port")
+                config.port = option_number(value, 0, 65535);
+            else if (arg == "--query-threads")
+                config.query_threads = option_number(value, 1, 64);
+            else if (arg == "--control-threads")
+                config.control_threads = option_number(value, 1, 16);
+            else if (arg == "--queue-capacity")
+                config.capacity = option_number(value, 1, 4096);
+            else if (arg == "--importers")
+                config.importers = option_number(value, 1, 32);
+            else
+                throw std::runtime_error("Unknown option: " + arg);
+        }
+        const char *user = std::getenv("XS_ADMIN_USER"),
+                   *password = std::getenv("XS_ADMIN_PASSWORD");
+        if ((user == nullptr) != (password == nullptr))
+            throw std::runtime_error("Set both XS_ADMIN_USER and XS_ADMIN_PASSWORD");
+        if (user) {
+            config.auth_user = user;
+            config.auth_password = password;
+            if (config.auth_user.empty() || config.auth_password.empty() ||
+                config.auth_user.find(':') != std::string::npos)
+                throw std::runtime_error("Invalid Basic credentials");
+        }
+        in_addr parsed{};
+        if (inet_pton(AF_INET, config.host.c_str(), &parsed) != 1)
+            throw std::runtime_error("--host currently requires an IPv4 address literal");
+        umask(0077);
+        xs::fs::create_directories(config.root);
+        config.root = xs::fs::canonical(config.root);
+        int lock = open((config.root / "server.lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+        if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB) != 0)
+            throw std::runtime_error("Data directory is already in use or cannot be locked");
+        // Keep a metadata connection open: avoid a last-connection WAL checkpoint on every request.
+        int result;
+        {
+            xs::Store store(config.root, true);
+            Xapian::TermGenerator probe;
+            probe.load_scws2();
+            signal(SIGPIPE, SIG_IGN);
+            result = xs::run_http(config);
+        }
+        close(lock);
+        return result;
+    } catch (const Xapian::Error &e) {
+        std::cerr << "xunsearch2: " << e.get_description() << '\n';
+        return 1;
+    } catch (const std::exception &e) {
+        std::cerr << "xunsearch2: " << e.what() << '\n';
+        return 1;
+    } catch (...) {
+        std::cerr << "xunsearch2: unexpected failure\n";
+        return 1;
+    }
+}
