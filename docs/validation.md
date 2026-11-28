@@ -122,3 +122,9 @@ Release 构建通过，本地 8380 样例重启后返回的手册与源码字节
 本机 Darwin arm64、500 篇种子文档，64 并发、1200 请求（80% 中文检索、20% 持久写入）：960 个 200、240 个 202，全部写入处理完成；报告见 [字段模型冒烟](load-smoke-field-model-v2.json)。该短时冒烟不代表生产容量。未重复真实断电或生产规模验证。
 
 新格式不重解释旧 schema/索引。原本地样例数据保留，新服务根目录为 data/field-model-v2，端口仍 8380，demo 使用 article_id 主键；同结构重建仍可用，改变有效字段行为的目标 schema 重建尚未实现，明确返回 rebuild_required。所有相关手册与 OpenAPI 已同步。
+
+## 进程职责标题（2026-11-28）
+
+- Release 与 ASan/UBSan 构建均通过全部 27 项 HTTP 集成测试及 scws_context 检查。集成测试核对 master、write coordinator、HTTP worker 的 `ps` 标题，并验证 worker 重启后保留原编号。
+- 临时项目实际观察到 `xunsearch2: importer titles/db`，并确认标题变更后正常完成 200 篇文档导入。现有鉴权、批量写入及恢复测试同时通过。
+- 本机 8380 样例服务已加载新二进制；实际核对四个常驻进程的标题、就绪状态及内嵌文档。以上进程标题实测平台为 macOS，Linux 的 argv 标题及 prctl 短名称分支尚未实机验证。

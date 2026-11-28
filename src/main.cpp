@@ -1,5 +1,6 @@
 #include "storage.hpp"
 #include "scws_context.hpp"
+#include "process_title.hpp"
 #include <sys/file.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -21,9 +22,14 @@ int option_number(const std::string &value, int low, int high) {
 } // namespace
 int main(int argc, char **argv) {
     try {
+        xs::initialize_process_title(argc, argv);
         signal(SIGPIPE, SIG_IGN);
-        if (argc == 6 && std::string(argv[1]) == "--import")
-            return xs::run_importer(argv[2], argv[3], argv[4], std::stoll(argv[5]));
+        if (argc == 6 && std::string(argv[1]) == "--import") {
+            const std::string root = argv[2], project = argv[3], database = argv[4];
+            const auto epoch = std::stoll(argv[5]);
+            xs::set_process_title("importer " + project + "/" + database);
+            return xs::run_importer(root, project, database, epoch);
+        }
         xs::Config config;
         std::string executable = argv[0];
         if (executable.find('/') == std::string::npos) {

@@ -1,6 +1,7 @@
 #include "core.hpp"
 #include "ipc.hpp"
 #include "scws_context.hpp"
+#include "process_title.hpp"
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -134,6 +135,9 @@ struct Master {
             child.supervisor_pid = parent;
             int result = 1;
             try {
+                set_process_title(role.coordinator
+                                      ? "write coordinator"
+                                      : "http worker " + std::to_string(role.slot + 1));
                 if (role.coordinator) {
                     close(tcp);
                     result = run_coordinator(child, ipc, ready[1]);
@@ -224,6 +228,7 @@ struct Master {
     }
     int run() {
         bind();
+        set_process_title("master " + config.host + ":" + std::to_string(config.port));
         start({true, 0});
         for (int i = 0; i < config.workers; ++i)
             start({false, i});

@@ -589,6 +589,18 @@ class Integration(unittest.TestCase):
         self.assertEqual(before["master"], self.service.process.pid)
         self.assertEqual(len(before["workers"]), 2)
 
+        def title(pid):
+            return subprocess.check_output(
+                ["ps", "-ww", "-p", str(pid), "-o", "args="], text=True,
+            ).strip()
+
+        self.assertEqual(title(before["master"]),
+                         f"xunsearch2: master 127.0.0.1:{self.service.port}")
+        self.assertEqual(title(before["coordinator"]), "xunsearch2: write coordinator")
+        worker_titles = {pid: title(pid) for pid in before["workers"]}
+        self.assertEqual(set(worker_titles.values()),
+                         {"xunsearch2: http worker 1", "xunsearch2: http worker 2"})
+
         def get_worker(_):
             with urllib.request.urlopen(f"http://127.0.0.1:{self.service.port}/health/live", timeout=10) as response:
                 response.read()
@@ -610,6 +622,8 @@ class Integration(unittest.TestCase):
             self.fail("Master did not replace the exited HTTP worker")
         self.assertEqual(after["master"], before["master"])
         self.assertEqual(after["coordinator"], before["coordinator"])
+        replacement = (set(after["workers"]) - set(before["workers"])).pop()
+        self.assertEqual(title(replacement), worker_titles[victim])
         self.assertEqual(self.service.request("GET", "/health/ready")["status"], "ready")
 
     def test_coordinator_restart_preserves_queue_and_queries(self):

@@ -299,6 +299,14 @@ cmake --build build -j4
 <p>需要 C++17、CMake 3.20+、pkg-config、libevent 2.1+、SQLite3、xapian-scws2 和提供 scws2_clone 的 scws2 核心。XAPIAN_ROOT 指向安装前缀，不是源码目录；需要时使用 <code>-DSCWS2_ROOT=/path/to/scws2</code>。运行时 Xapian 和本服务必须加载相同的 scws2 库。</p>
 <p>默认监听 127.0.0.1:8380；可用 <code>--host</code>、<code>--port</code> 更改。<code>--workers</code>、<code>--query-threads</code>、<code>--control-threads</code>、<code>--queue-capacity</code>、<code>--importers</code> 调整并发资源，完整参数见 <code>--help</code>。提高线程数不代表吞吐必然线性提高，应结合 CPU、内存和磁盘实际负载调整。</p>
 <p>帮助、Swagger UI、JS/CSS 与 OpenAPI 都随二进制内嵌，构建和部署不需要从 CDN 下载文档资源。SIGTERM/SIGINT 会先排空 HTTP worker，再停止协调进程和 importer。</p>
+<h3>识别服务进程</h3>
+<p>使用 <code>ps -axww -o pid,ppid,command</code> 查看完整标题。进程标题表示当前职责，HTTP worker 的编号在退出替换后保持不变。</p>
+<pre><code>xunsearch2: master 127.0.0.1:8380  # 监督和资源管理
+xunsearch2: write coordinator            # 变更协调和 importer 调度
+xunsearch2: http worker 1          # HTTP 请求与查询
+xunsearch2: http worker 2
+xunsearch2: importer catalog/db    # 指定项目、内部库的索引写入</code></pre>
+<p>importer 仅在有待处理写入时出现，完成后退出；同一内部库最多一个，不同库可并行。<code>processes.json</code> 记录 master、协调进程和 HTTP worker 的 PID，importer 可通过父子进程关系及标题识别。</p>
 <h3>数据目录</h3>
 <pre><code>data/
   metadata.sqlite3          # 配置、内部状态、持久写入队列
