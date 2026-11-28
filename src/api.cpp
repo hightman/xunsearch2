@@ -216,7 +216,7 @@ Reply execute(const Config &config, const Request &request) {
             if (method == "PUT" || method == "DELETE")
                 throw Error(409, "rebuild_required",
                             "Type changes and field removal require schema-aware rebuilds, not "
-                            "implemented in this preview");
+                            "implemented yet");
         }
         if (path.size() == 5 && path[4] == "search" && method == "POST") {
             auto body = body_json(request);
@@ -352,7 +352,7 @@ Reply execute(const Config &config, const Request &request) {
             guard.unlock();
             return Reply::data(200, read_document(config.root, project, schema, indexes, path[5]));
         }
-        throw Error(404, "route_not_found", "Route or method not available in this preview");
+        throw Error(404, "route_not_found", "Route or method not found");
     } catch (const json::exception &e) {
         return failure(Error(400, "invalid_json", e.what()));
     } catch (const Xapian::QueryParserError &e) {

@@ -65,7 +65,7 @@ HTTP 事件线程只处理连接、路由和响应；查询和 IPC 转发分别�
 
 ### Schema 与数据（本轮已落实）
 
-字段模型 format=2，公开 type 为 id/string/numeric/title/body。id 是首位且唯一的字符串主键，业务名可任意合法命名；title/body 是 string 的默认值别名，保留声明标签，显式属性优先。title 默认 both/default/weight=5/index_pos=true，body 默认 mixed/default/weight=1/index_pos=true；不限制标题、正文数量，不绑定特殊存储位置。
+字段模型，公开 type 为 id/string/numeric/title/body。id 是首位且唯一的字符串主键，业务名可任意合法命名；title/body 是 string 的默认值别名，保留声明标签，显式属性优先。title 默认 both/default/weight=5/index_pos=true，body 默认 mixed/default/weight=1/index_pos=true；不限制标题、正文数量，不绑定特殊存储位置。
 
 业务字段禁止 `_` 开头，保留 `_index` 等协议空间。所有非 null 业务原值保存到 set_data 并返回；缺失/null 不保存，没有 stored 开关。`_index.field.terms` 添加确定词，`texts` 使用目标字段定义的 tokenizer/index/weight/index_pos；不把它们当原值返回。目录层级由调用方分割后作为补充词提交，不新增目录分词器。
 
@@ -74,8 +74,6 @@ string 的 index 为 none/self/mixed/both，默认 none；numeric 禁止 index/t
 tokenizer 只采用 default/full/none/split(...)/xlen(...)/xstep(步长,起始长度)，不保留 chunks/prefixes 或冒号参数别名；split 保留完整分隔串，不做正则；xlen/xstep 按 Unicode 码点，保留末段。index_pos 与评分独立，weight=0 不会自动关闭位置。解析后的只读字段计划按 schema 缓存，有界保存，不共享可变 Xapian 查询对象。
 
 vno 创建时分配并持久化；新增追加，改名保持，不复用已用身份。PATCH 支持 rename/update/add，update 保持未提供的现有有效配置；只改变 title/body/string 标签且有效行为不变可免重建，行为改变返回 rebuild_required。新增不自动回填，整篇 upsert 同时替换原值和补充索引。类型/索引/分词/位置/权重/有序编码变更、删字段、更换主键，需要目标 schema 与新索引原子发布的结构感知重建，当前尚未实现；本轮不伪装成支持。
-
-本模型与旧预览不兼容；旧 schema 明确返回 schema_upgrade_required，使用新数据目录从业务源重建。不得静默转 double 重解释旧 int64 编码或修改旧索引。
 
 ### 在线重建
 
@@ -170,4 +168,4 @@ Basic 不提供传输加密；部署文档需如实说明其边界，可由内�
 4. 加入在线重建、批量、高级搜索和权限，验证其与恢复机制的组合。
 5. 按约定负载验证生产平台、压测、备份恢复和发布包。
 
-每阶段保持可运行、可评审。当前已完成首个可运行预览，已实现能力与未实现部分见 README；不以预览替代完整旧版功能迁移目标。
+每阶段保持可运行、可评审。当前已实现能力与未实现部分见 README；继续逐项推进已确认的功能。

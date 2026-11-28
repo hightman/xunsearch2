@@ -3,7 +3,7 @@
   "info": {
     "title": "xunsearch2 HTTP API",
     "version": "0.1.0",
-    "description": "字段模型 format=2：id/string/numeric，title/body 为可覆盖默认值别名。index、tokenizer、index_pos、weight、sortable 分离；所有非 null 业务原值保存返回，补充索引使用 _index。写入返回 202 表示持久入队，检索不等待。完整说明见 /docs/。"
+    "description": "字段模型：id/string/numeric，title/body 为可覆盖默认值别名。index、tokenizer、index_pos、weight、sortable 分离；所有非 null 业务原值保存返回，补充索引使用 _index。写入返回 202 表示持久入队，检索不等待。完整说明见 /docs/。"
   },
   "security": [
     {
@@ -999,7 +999,7 @@
           "fields"
         ],
         "additionalProperties": false,
-        "description": "fields 按声明顺序分配固定 vno，首字段必须且仅能有一个 type=id。旧预览字段格式不兼容，需新数据目录并从源数据重建。"
+        "description": "fields 按声明顺序分配固定 vno，首字段必须且仅能有一个 type=id。"
       },
       "SchemaPatch": {
         "type": "object",

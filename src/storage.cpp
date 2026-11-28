@@ -209,9 +209,7 @@ json Store::project(const std::string &name) {
         throw Error(404, "project_not_found", "Project not found");
     auto schema = json::parse(s.text(0));
     if (schema.value("format", 0) != 2)
-        throw Error(409, "schema_upgrade_required",
-                    "This preview schema uses the previous field model; use a fresh data directory "
-                    "and resubmit source documents");
+        throw Error(500, "invalid_schema", "Invalid project schema format");
     return schema;
 }
 json Store::database(const std::string &project, const std::string &name) {

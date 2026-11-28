@@ -2,7 +2,7 @@
 
 基于 xapian-scws2 和 libevent2 的内网 HTTP 全文检索服务。
 
-当前为 `0.1.0` 开发预览：已有可运行的索引/检索闭环，尚未完成旧版全部功能迁移。
+当前版本为 `0.1.0`，支持项目管理、异步写入、全文检索和在线重建。
 
 ## 已确定的方向
 
@@ -40,7 +40,7 @@ ctest --test-dir build --output-on-failure
 ./build/xunsearch2 --data ./data --host 127.0.0.1 --port 8380
 ```
 
-`XAPIAN_ROOT` 指向安装前缀，不是补丁源码目录；不指定时从 PATH 查找 `xapian-config`。可用 `-DSCWS2_ROOT=/path/to/scws2` 显式指定核心库安装前缀；Xapian 与本服务必须加载同一份 scws2 动态库，不能混用不一致的核心实例。配置阶段检查补丁 API 及 `scws2_clone` 的声明/链接，运行时检查默认词典加载与克隆。服务启动后访问 [本机帮助](http://127.0.0.1:8380/docs/) 、[Swagger UI 调试台](http://127.0.0.1:8380/docs/api/) 和 [OpenAPI](http://127.0.0.1:8380/openapi.json)，资源内嵌在二进制中。本轮运行中的本地 demo 使用 `data/field-model-v2`，此前预览数据保留在 `data` 根目录。
+`XAPIAN_ROOT` 指向安装前缀，不是补丁源码目录；不指定时从 PATH 查找 `xapian-config`。可用 `-DSCWS2_ROOT=/path/to/scws2` 显式指定核心库安装前缀；Xapian 与本服务必须加载同一份 scws2 动态库，不能混用不一致的核心实例。配置阶段检查补丁 API 及 `scws2_clone` 的声明/链接，运行时检查默认词典加载与克隆。服务启动后访问 [本机帮助](http://127.0.0.1:8380/docs/) 、[Swagger UI 调试台](http://127.0.0.1:8380/docs/api/) 和 [OpenAPI](http://127.0.0.1:8380/openapi.json)，资源内嵌在二进制中。当前本地 demo 使用 `data`。
 
 默认监听 `127.0.0.1:8380`。默认启动 2 个 HTTP worker，每个 worker 为 4 查询线程、2 IPC 转发线程；协调进程有 1 个串行写线程，最多同时运行 4 个 importer。可用 `--workers` 等参数调整。默认不启用鉴权。设置 `XS_ADMIN_USER` 与 `XS_ADMIN_PASSWORD` 可启用全局 Basic；项目级权限尚未实现。`--help` 列出线程、队列容量和 importer 数量选项；SIGTERM/SIGINT 先排空 HTTP worker，再停止协调进程/importer，未完成队列在重启后继续处理。master 自动补充退出的 worker/协调进程，替换启动失败时退避重试并保留健康进程；worker 与协调进程监测父进程退出，防止 master 异常退出后继续驻留。
 
@@ -48,7 +48,7 @@ ctest --test-dir build --output-on-failure
 
 ## 已实现范围
 
-- 服务端字段模型 format=2：id/string/numeric，title/body 为可显式覆盖的 string 默认值别名；固定 vno 与字段改名。index、tokenizer、index_pos、weight、sortable 独立，禁止业务字段以 `_` 开头。所有非 null 原值保存返回，没有 stored 配置。
+- 服务端字段模型：id/string/numeric，title/body 为可显式覆盖的 string 默认值别名；固定 vno 与字段改名。index、tokenizer、index_pos、weight、sortable 独立，禁止业务字段以 `_` 开头。所有非 null 原值保存返回，没有 stored 配置。
 - 内部多库、项目内唯一的字符串主键（1～180 UTF-8 字节，无控制字符）；首字段必须 type=id，业务名称任意。POST /documents 接受包含业务主键的单个对象或数组，PUT 正文主键可省略，提供时必须与 URL 一致。整篇 upsert、幂等 delete、读取已提交的存储字段及整批校验/事务写入。
 - default/full/none/split(...)/xlen(...)/xstep(...) 字段分词、码点长度；`_index.terms/texts` 补充索引，texts 按字段 tokenizer 处理。中文布尔/位置查询、字段查询、词项过滤、有序值等值/范围过滤、单字段排序和分页。默认 AND，自动联合项目有效索引并排除内部日志，结果提供计数估计上下界，不暴露库名。
 - SQLite WAL/FULL 持久队列；SQLite 写事务集中在协调进程，HTTP worker 与 importer 只读元数据。每库一个独立 importer、不同库并行；Xapian 提交与内部检查点同事务，importer 报告提交进度后由协调进程回收队列。失败阻塞该库后续写入，支持状态查看与显式重试。
@@ -60,8 +60,6 @@ ctest --test-dir build --output-on-failure
 [使用手册](http://127.0.0.1:8380/docs/) 按目录说明项目与内部数据库、字段设计、类型和属性、分词器差异、完整操作步骤、重建、服务架构及排障；各 API 链接直接定位 Swagger UI 对应接口。源码见 [HTTP 帮助](docs/http-help.html) 和 [OpenAPI](docs/openapi.json)。
 
 ## 当前限制与下一步
-
-当前字段模型与此前预览 schema/索引编码不兼容；旧项目返回 `409 schema_upgrade_required`。请使用新的 `--data` 目录创建项目并从源数据重新提交，不要直接编辑 SQLite 或让旧索引按新配置解释。历史验证记录中的旧接口/精度契约不代表当前实现。
 
 尚未实现类型变更/字段删除所需的待生效 schema 与跨库升级；当前接口明确拒绝这些修改。正则/任意自定义 tokenizer、同义词、项目词典管理、高亮、facets/collapse、地理排序、拼音/热搜/建议、项目删除和项目级权限仍待迁移，不代表取消。
 

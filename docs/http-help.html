@@ -17,7 +17,7 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 </head>
 <body>
 <a class="skip" href="#main">跳到正文</a>
-<header class="top"><div class="top-inner"><a class="brand" href="/docs/">xunsearch2<span>使用手册 · 0.1.0 预览</span></a><nav aria-label="文档导航"><a href="/docs/" aria-current="page">使用手册</a><a href="/docs/api/">接口调试</a><a href="/openapi.json">OpenAPI JSON</a></nav></div></header>
+<header class="top"><div class="top-inner"><a class="brand" href="/docs/">xunsearch2<span>使用手册 · 0.1.0</span></a><nav aria-label="文档导航"><a href="/docs/" aria-current="page">使用手册</a><a href="/docs/api/">接口调试</a><a href="/openapi.json">OpenAPI JSON</a></nav></div></header>
 <div class="layout">
 <aside class="toc"><details open><summary>文档目录</summary><nav aria-label="章节目录">
 <a href="#overview"><b>01</b>服务能做什么</a><a href="#projects"><b>02</b>项目与内部数据库</a><a href="#quickstart"><b>03</b>从零开始操作</a><a href="#field-design"><b>04</b>如何设计字段</a><a href="#field-types"><b>05</b>五种字段类型</a><a href="#field-properties"><b>06</b>字段属性详解</a><a href="#tokenizers"><b>07</b>分词器与旧版差异</a><a href="#schema-changes"><b>08</b>新增与改名字段</a><a href="#writes"><b>09</b>写入、读取与删除</a><a href="#queries"><b>10</b>查询、过滤与排序</a><a href="#rebuild"><b>11</b>全量重建</a><a href="#architecture"><b>12</b>服务端架构</a><a href="#operations"><b>13</b>运行与排障</a><a href="#limits"><b>14</b>限制与迁移进度</a>
@@ -28,8 +28,8 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <div class="callout"><p><strong>已有本地样例？</strong>在 <a href="/docs/api/">Swagger UI</a> 中使用项目 <code>demo</code>，展开“检索项目”，点击 <strong>Try it out → Execute</strong>。本手册的从零示例使用另一个项目 <code>catalog</code>，避免覆盖已有样例。</p></div>
 <section id="overview"><h2><small>01</small>服务与字段模型</h2>
 <p>xunsearch2 是面向内网的 HTTP 全文检索服务，默认监听 <code>127.0.0.1:8380</code>，请求/响应为 UTF-8 JSON。调用方整理业务数据为文档，服务端保存项目配置、完成索引和检索，不执行业务 SQL JOIN，也不代替完整业务主库。</p>
-<p>当前字段模型为 <strong>format=2</strong>。只有 id/string/numeric 三种基础类型，title/body 是 string 的默认值别名。词项索引、有序值、评分与位置独立配置；所有非 null 业务原值自动保存并可返回，<strong>没有 stored 开关</strong>。通过 <code>_index</code> 可以建立不返回原值的补充索引。</p>
-<div class="callout pending"><p>此模型与此前预览版 text/keyword/integer/float/boolean 的 schema 和索引编码不兼容。旧项目会返回 <code>409 schema_upgrade_required</code>；请使用新的数据目录创建项目并从业务源重新提交。服务不会静默重解释旧索引。相同 schema 的在线重建可用，目标 schema 结构升级仍未实现。</p></div>
+<p>字段支持 id/string/numeric 三种基础类型，title/body 是 string 的默认值别名。词项索引、有序值、评分与位置独立配置；所有非 null 业务原值自动保存并可返回，<strong>没有 stored 开关</strong>。通过 <code>_index</code> 可以建立不返回原值的补充索引。</p>
+<div class="callout pending"><p>相同字段结构的在线重建可用；更改字段类型、删除字段或更换主键所需的目标字段结构重建尚未实现。</p></div>
 <p>API 链接显示省略公共前缀 <code>/api/v1</code>，点击后直达 Swagger 对应操作。代码中的 curl 使用完整 URL。当前样例 demo 使用 article_id 主键；下文从零示例使用 catalog，避免覆盖已有样例。</p></section>
 <section id="projects"><h2><small>02</small>项目与内部数据库</h2>
 <h3>项目是对外完整的检索范围</h3>
@@ -317,7 +317,7 @@ xunsearch2: importer catalog/db    # 指定项目、内部库的索引写入</co
   leases/                  # 查询读者锁
   projects/catalog/db/g1/  # 示例：物理 Xapian 索引代次
 </code></pre>
-<p>文件布局属于内部实现，不是 API；不要只复制 SQLite 或只复制索引就认为已经获得一致备份。完整在线备份协议尚未实现。若要备份当前预览，应先优雅停止服务，再保存完整数据目录；恢复后核对配置、索引和队列进度。</p>
+<p>文件布局属于内部实现，不是 API；不要只复制 SQLite 或只复制索引就认为已经获得一致备份。完整在线备份协议尚未实现。备份时应先优雅停止服务，再保存完整数据目录；恢复后核对配置、索引和队列进度。</p>
 <h3>鉴权</h3>
 <pre><code>export XS_ADMIN_USER=admin
 export XS_ADMIN_PASSWORD='替换为你的口令'
@@ -334,7 +334,7 @@ export XS_ADMIN_PASSWORD='替换为你的口令'
 <tr><td>503 或 importer_failed</td><td>检查<a href="/docs/api/#/%E6%9C%8D%E5%8A%A1/healthReady">就绪状态</a>和服务端日志。磁盘满、索引损坏、权限问题等需先修复，再<a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/retryProject">重试保留的队列</a>。不要反复重试掩盖根因。</td></tr>
 <tr><td>503 与 Retry-After</td><td>也可能是线程池、响应或持久队列达到预算。区分背压和导入故障，客户端应限流退避；不自动重放结果未知的写操作。</td></tr>
 </tbody></table></div>
-<p>运行日志写向标准输出/标准错误，启动时可自行重定向。当前本地样例的日志位于 data/field-model-v2/server.log（旧预览数据保留在 data 根目录）。响应头 <code>X-Xunsearch-Worker</code> 可识别处理请求的 worker。</p>
+<p>运行日志写向标准输出/标准错误，启动时可自行重定向。当前本地样例的日志位于 data/server.log。响应头 <code>X-Xunsearch-Worker</code> 可识别处理请求的 worker。</p>
 <p class="api-row"><a class="api-link" href="/docs/api/#/%E6%9C%8D%E5%8A%A1/healthLive">GET /health/live</a><a class="api-link" href="/docs/api/#/%E6%9C%8D%E5%8A%A1/healthReady">GET /health/ready</a><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">GET /projects/{project}/status</a><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/retryProject">POST /projects/{project}/retry</a></p>
 <p>live 表示可响应存活请求；ready 会检查元数据中的项目导入错误，出现错误时返回 503。它们不是每次遍历磁盘、验证全部索引文件的完整健康审计。</p>
 </section>

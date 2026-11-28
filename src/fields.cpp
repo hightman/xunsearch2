@@ -263,8 +263,7 @@ const Field &FieldPlan::at(const std::string &name) const {
     return fields[found->second];
 }
 std::shared_ptr<const FieldPlan> field_plan(const json &schema) {
-    require(schema.value("format", 0) == 2,
-            "Unsupported preview schema; recreate the project in a fresh data directory");
+    require(schema.value("format", 0) == 2, "Invalid project schema format");
     static std::mutex mutex;
     static std::map<std::string, std::shared_ptr<const FieldPlan>> cache;
     auto key = schema.dump();
