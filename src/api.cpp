@@ -1,6 +1,7 @@
 #include "storage.hpp"
 #include "resources.hpp"
 #include "ipc.hpp"
+#include "fields.hpp"
 #include <event2/http.h>
 #include <xapian.h>
 #include <shared_mutex>
@@ -122,7 +123,8 @@ Reply execute(const Config &config, const Request &request) {
             auto body = body_json(request);
             keys(body, {"fields"});
             require(body.contains("fields"), "fields is required");
-            json schema = {{"revision", 1}, {"fields", make_fields(body["fields"])}};
+            json schema = {{"format", 2}, {"revision", 1}, {"fields", make_fields(body["fields"])}};
+            field_plan(schema);
             store.begin();
             auto exists = store.sql("SELECT 1 FROM projects WHERE name=?");
             exists.bind(1, project);
@@ -149,7 +151,7 @@ Reply execute(const Config &config, const Request &request) {
                 return Reply::data(200, store.project(project));
             if (method == "PATCH") {
                 auto body = body_json(request);
-                keys(body, {"add", "rename"});
+                keys(body, {"add", "rename", "update"});
                 require(!body.empty(), "No schema changes requested");
                 store.begin();
                 auto schema = store.project(project);
@@ -161,7 +163,7 @@ Reply execute(const Config &config, const Request &request) {
                     for (auto it = body["rename"].begin(); it != body["rename"].end(); ++it) {
                         require(old_names.count(it.key()), "Unknown field: " + it.key());
                         require(it.value().is_string(), "New field name must be a string");
-                        valid_name(it.value().get<std::string>());
+                        valid_field_name(it.value().get<std::string>());
                     }
                     for (auto &f : schema["fields"]) {
                         auto name = f["name"].get<std::string>();
@@ -169,24 +171,43 @@ Reply execute(const Config &config, const Request &request) {
                             f["name"] = body["rename"][name];
                     }
                 }
-                if (body.contains("add")) {
-                    auto fields = make_fields(body["add"]);
-                    require(schema["fields"].size() + fields.size() <= 255,
-                            "Field slot limit reached");
-                    for (auto &field : fields) {
-                        field["slot"] = schema["fields"].size();
-                        schema["fields"].push_back(field);
+                if (body.contains("update")) {
+                    object(body["update"]);
+                    for (auto it = body["update"].begin(); it != body["update"].end(); ++it) {
+                        keys(it.value(),
+                             {"type", "sortable", "index", "tokenizer", "weight", "index_pos"});
+                        bool found = false;
+                        for (auto &field : schema["fields"])
+                            if (field["name"] == it.key()) {
+                                auto input = field;
+                                input.erase("vno");
+                                for (auto property = it.value().begin();
+                                     property != it.value().end(); ++property)
+                                    input[property.key()] = property.value();
+                                auto candidate =
+                                    normalize_field(input, field["vno"].get<unsigned>());
+                                if (!same_field_behavior(field, candidate))
+                                    throw Error(409, "rebuild_required",
+                                                "Changing effective field behavior requires a "
+                                                "schema-aware rebuild; not implemented yet");
+                                field = std::move(candidate);
+                                found = true;
+                                break;
+                            }
+                        require(found, "Unknown field in update: " + it.key());
                     }
                 }
+                if (body.contains("add")) {
+                    auto fields = make_fields(body["add"], schema["fields"].size(), false);
+                    for (auto &field : fields)
+                        schema["fields"].push_back(std::move(field));
+                }
                 std::set<std::string> names;
-                for (const auto &field : schema["fields"]) {
+                for (const auto &field : schema["fields"])
                     require(names.insert(field["name"].get<std::string>()).second,
                             "Duplicate field name");
-                    require(field["name"] != "id" || field["type"] == "text" ||
-                                field["type"] == "keyword",
-                            "The id field must have type text or keyword");
-                }
                 schema["revision"] = schema["revision"].get<std::int64_t>() + 1;
+                field_plan(schema);
                 auto update = store.sql("UPDATE projects SET schema=? WHERE name=?");
                 update.bind(1, schema.dump()).bind(2, project).step();
                 store.commit();
@@ -295,7 +316,7 @@ Reply execute(const Config &config, const Request &request) {
             std::string kind = "upsert";
             if (method == "DELETE") {
                 keys(body, {});
-                encode_document(path[5], json::object(), schema);
+                valid_id(path[5]);
                 payload = {{"id", path[5]}};
                 kind = "delete";
             } else if (single)
@@ -307,7 +328,8 @@ Reply execute(const Config &config, const Request &request) {
                         "Expected a document object or an array of 1..500 documents");
                 for (const auto &document : body) {
                     object(document);
-                    payload.push_back(encode_document(str(document, "id"), document, schema));
+                    payload.push_back(encode_document(
+                        str(document, field_plan(schema)->fields.front().name), document, schema));
                 }
             }
             auto seq = store.enqueue(project, name, db["write_generation"].get<int>(), kind,
@@ -320,7 +342,7 @@ Reply execute(const Config &config, const Request &request) {
             auto schema = store.project(project);
             auto indexes = store.search_indexes(project);
             store.commit();
-            encode_document(path[5], json::object(), schema);
+            valid_id(path[5]);
             std::vector<fs::path> paths;
             for (const auto &index : indexes)
                 paths.push_back(database_path(config.root, project,

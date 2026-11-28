@@ -26,17 +26,16 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <p class="eyebrow">HTTP 全文检索服务</p><h1>先设计字段，再写入和检索</h1>
 <p class="lead">这份手册从创建一个搜索项目开始，说明字段如何决定检索方式、写入何时可见，以及项目在服务端怎样运行。API 链接可直接打开 Swagger UI 中的对应接口。</p>
 <div class="callout"><p><strong>已有本地样例？</strong>在 <a href="/docs/api/">Swagger UI</a> 中使用项目 <code>demo</code>，展开“检索项目”，点击 <strong>Try it out → Execute</strong>。本手册的从零示例使用另一个项目 <code>catalog</code>，避免覆盖已有样例。</p></div>
-<section id="overview"><h2><small>01</small>服务能做什么</h2>
-<p>xunsearch2 将业务数据写入 Xapian 索引，通过一个 HTTP 入口提供项目配置、文档写入、中文全文检索、精确过滤、范围过滤和排序。默认地址为 <code>http://127.0.0.1:8380</code>，请求和响应使用 UTF-8 JSON。</p>
-<p>它不负责关联业务表、抓取数据或保存完整的业务主库。调用方从自己的数据源取出需要检索的内容，整理成文档提交。项目及字段配置由服务端持久化，客户端无需计算字段编号和 Xapian prefix。</p>
-<p>目前为开发预览，旧版功能尚未全部移植。<strong>字段级 tokenizer 尚未实现</strong>，详见<a href="#tokenizers">分词器章节</a>；本文将“当前可用”和“尚未实现”分开说明。</p>
-<p class="muted">为方便阅读，API 链接文字省略公共前缀 <code>/api/v1</code>。curl 示例保留完整地址，Swagger UI 会自动使用当前服务地址。</p>
-</section>
+<section id="overview"><h2><small>01</small>服务与字段模型</h2>
+<p>xunsearch2 是面向内网的 HTTP 全文检索服务，默认监听 <code>127.0.0.1:8380</code>，请求/响应为 UTF-8 JSON。调用方整理业务数据为文档，服务端保存项目配置、完成索引和检索，不执行业务 SQL JOIN，也不代替完整业务主库。</p>
+<p>当前字段模型为 <strong>format=2</strong>。只有 id/string/numeric 三种基础类型，title/body 是 string 的默认值别名。词项索引、有序值、评分与位置独立配置；所有非 null 业务原值自动保存并可返回，<strong>没有 stored 开关</strong>。通过 <code>_index</code> 可以建立不返回原值的补充索引。</p>
+<div class="callout pending"><p>此模型与此前预览版 text/keyword/integer/float/boolean 的 schema 和索引编码不兼容。旧项目会返回 <code>409 schema_upgrade_required</code>；请使用新的数据目录创建项目并从业务源重新提交。服务不会静默重解释旧索引。相同 schema 的在线重建可用，目标 schema 结构升级仍未实现。</p></div>
+<p>API 链接显示省略公共前缀 <code>/api/v1</code>，点击后直达 Swagger 对应操作。代码中的 curl 使用完整 URL。当前样例 demo 使用 article_id 主键；下文从零示例使用 catalog，避免覆盖已有样例。</p></section>
 <section id="projects"><h2><small>02</small>项目与内部数据库</h2>
 <h3>项目是对外完整的检索范围</h3>
 <p>一个 project 可以理解为一类业务数据的搜索集合，例如商品 <code>catalog</code> 或文章 <code>articles</code>。同一个项目共享一份 schema，文档 ID 在该项目中唯一。不同项目独立定义字段、独立检索，同一 ID 可以分别出现在不同项目。</p>
 <p>如果商品数据来自多张业务表，先在调用方整理成一篇商品文档；服务端不执行 SQL JOIN。字段结构或检索对象不同的业务通常应分别建项目，而不是把各种数据硬塞进同一份 schema。</p>
-<p class="api-row">项目操作：<a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/get_api_v1_projects">GET /projects</a><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/put_api_v1_projects__project_">PUT /projects/{project}</a><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/get_api_v1_projects__project_">GET /projects/{project}</a></p>
+<p class="api-row">项目操作：<a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/listProjects">GET /projects</a><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/createProject">PUT /projects/{project}</a><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/listProjects__project_">GET /projects/{project}</a></p>
 <h3>内部可以有多个 Xapian 数据库</h3>
 <p>对外始终按项目检索。服务内部可以把可写主索引、归档索引和日志索引分开保存，调用方不需要选择 <code>db</code>、<code>db-a</code> 或 <code>log</code>，也不存在需要填写 <code>default</code> 的数据库路径。</p>
 <div class="table-wrap"><table><thead><tr><th>内部组成</th><th>用途</th><th>是否参与项目搜索</th></tr></thead><tbody>
@@ -47,203 +46,209 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 </tbody></table></div>
 <p><strong>当前已支持内部联合检索与角色区分，尚未提供自动归档、日志写入/聚合或对外库管理 API。</strong>不要手工修改内部 SQLite 表来创建业务库，也不要直接移动运行中的索引目录。</p>
 <h3>SQLite 和 Xapian 分别保存什么</h3>
-<p><code>metadata.sqlite3</code> 保存项目 schema、内部索引状态和待处理写入队列；Xapian 数据库保存检索词、用于排序/过滤的值和配置为 <code>stored=true</code> 的字段。SQLite 不是对外查询接口，写入队列提交后会回收，不是永久保存的原文仓库。</p>
+<p><code>metadata.sqlite3</code> 保存项目 schema、内部索引状态和待处理写入队列；Xapian 数据库保存检索词、用于排序/过滤的值和非 null 业务原值。SQLite 不是对外查询接口，写入队列提交后会回收，不是永久保存的原文仓库。</p>
 </section>
-<section id="quickstart"><h2><small>03</small>从零开始操作</h2>
-<p>下面的命令假定服务已在本机 8380 端口运行，未启用鉴权。也可以点击每步的接口链接，在 Swagger UI 中将 <code>project</code> 改成 <code>catalog</code> 后执行相同请求。</p>
-<div class="step"><h3>第一步：创建项目并定义字段</h3>
-<a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/put_api_v1_projects__project_">PUT /projects/{project}</a>
+<section id="quickstart"><h2><small>03</small>从零开始：创建、写入、检索</h2>
+<p>假定服务已在本机 8380 端口运行且未启用鉴权。也可点击每步链接，在 Swagger 中将 project 改为 catalog，按下面的 JSON 执行；使用手册中的 schema 时，主键名为 <code>article_id</code>，不是固定的 id。</p>
+<div class="step"><h3>第一步：创建项目与字段</h3><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/createProject">PUT /projects/{project}</a>
 <pre><code>curl -X PUT http://127.0.0.1:8380/api/v1/projects/catalog \
   -H 'Content-Type: application/json' \
   -d '{"fields":[
-    {"name":"id","type":"keyword"},
-    {"name":"title","type":"text","weight":5},
-    {"name":"body","type":"text"},
-    {"name":"category","type":"keyword"},
-    {"name":"price","type":"integer"},
-    {"name":"available","type":"boolean"}
+    {"name":"article_id","type":"id"},
+    {"name":"title","type":"title"},
+    {"name":"body","type":"body"},
+    {"name":"category","index":"self","tokenizer":"full","weight":0},
+    {"name":"price","type":"numeric"},
+    {"name":"published","index":"self","tokenizer":"xstep(2,4)","sortable":true,"weight":0}
   ]}'</code></pre>
-<p>预期返回 <code>201 Created</code>，包含项目名和补齐默认属性的 schema。这里 <code>price</code> 用整数保存“分”，避免金额的小数误差；<code>id</code> 同时作为文档标识和可过滤的业务字段。</p>
-<p>创建项目不是修改配置的方式。同名项目已存在时返回 <code>409</code>；先<a href="/docs/api/#/%E9%A1%B9%E7%9B%AE/get_api_v1_projects__project_">查看项目</a>，需要调整字段则使用<a href="/docs/api/#/%E5%AD%97%E6%AE%B5/patch_api_v1_projects__project__schema">字段变更接口</a>。</p></div>
-<div class="step"><h3>第二步：提交两篇文档</h3>
-<a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/post_api_v1_projects__project__documents">POST /projects/{project}/documents</a>
+<p>预期 201，返回 name 与 schema。schema 保留 title/body 别名，同时补齐 index、tokenizer、weight、index_pos、sortable 和只读 vno。首字段必须为唯一的 type=id。重复创建返回 409；已有项目用字段变更接口调整，不能靠再次 PUT 覆盖。</p></div>
+<div class="step"><h3>第二步：提交两篇文档</h3><a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/postDocuments">POST /projects/{project}/documents</a>
 <pre><code>curl -X POST http://127.0.0.1:8380/api/v1/projects/catalog/documents \
   -H 'Content-Type: application/json' \
   -d '[
-    {"id":"p1","title":"南京市长江大桥导览","body":"南京旅行与大桥参观指南","category":"travel","price":10000,"available":true},
-    {"id":"p2","title":"杭州西湖导览","body":"杭州西湖游览路线","category":"travel","price":8000,"available":true}
+    {"article_id":"p1","title":"南京市长江大桥导览","body":"南京旅行与大桥参观指南","category":"travel","price":10000,"published":"20261128"},
+    {"article_id":"p2","title":"杭州西湖导览","body":"杭州西湖游览路线","category":"travel","price":8000,"published":"20260101"}
   ]'</code></pre>
-<p>顶层对象表示单篇，数组表示多篇；每篇直接带 <code>id</code> 和业务字段，不包裹 <code>fields</code>。预期返回 <code>202 Accepted</code>，响应包含 <code>accepted=true</code> 和操作序号 <code>sequence</code>，表示请求已经持久化入队。</p></div>
-<div class="step"><h3>第三步：查看写入进度</h3>
-<a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/get_api_v1_projects__project__status">GET /projects/{project}/status</a>
+<p>预期 202，返回 <code>{"accepted":true,"sequence":…}</code>。顶层对象表示单篇，数组表示批量，每篇直接带业务字段，不包裹 fields。price 在本例约定为分。</p></div>
+<div class="step"><h3>第三步：查看进度</h3><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">GET /projects/{project}/status</a>
 <pre><code>curl http://127.0.0.1:8380/api/v1/projects/catalog/status</code></pre>
-<p>返回 <code>mode</code>、<code>accepted</code>、<code>applied</code>、<code>error</code>。当 <code>error</code> 为空且 <code>accepted == applied</code> 时，当前项目已接受的主索引操作已处理完。数字是操作序号，不是文档数量，不保证从 1 连续递增。</p>
-<p>这是观察进度的方法，不是查询的前置条件。仍有待处理写入时，查询照常读取已经提交的索引，新文档暂时搜不到是正常的。</p></div>
-<div class="step"><h3>第四步：检索文档</h3>
-<a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/post_api_v1_projects__project__search">POST /projects/{project}/search</a>
+<p>error 为空且 accepted==applied 表示当前已接受的主索引操作已处理完。它们是操作序号，不是文档数。202 不保证已经可检索；待处理期间查询照常读取已提交内容，允许暂时搜不到新文档。</p></div>
+<div class="step"><h3>第四步：全文检索与词项过滤</h3><a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a>
 <pre><code>curl -X POST http://127.0.0.1:8380/api/v1/projects/catalog/search \
   -H 'Content-Type: application/json' \
-  -d '{"query":"南京大桥","filters":[{"field":"available","value":true}],"limit":10}'</code></pre>
-<p>导入完成后应命中 <code>p1</code>。结果包含 <code>hits</code>、<code>total</code>、<code>limit</code>、<code>offset</code>；每条命中包含顶层 <code>id</code>、相关性 <code>weight</code> 和已存储的 <code>fields</code>，不暴露内部库名。</p></div>
-<div class="step"><h3>第五步：读取一篇完整的已存储文档</h3>
-<a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/get_api_v1_projects__project__documents__id_">GET /projects/{project}/documents/{id}</a>
+  -d '{"query":"南京大桥","filters":[{"field":"category","term":"travel"}],"limit":10}'</code></pre>
+<p>导入完成后应命中 p1。hits 中返回 id、weight、fields；这里顶层 id 是统一响应元信息，fields.article_id 才是项目声明的业务主键名。写入不要求重复提供 id。</p></div>
+<div class="step"><h3>第五步：读取文档与字段配置</h3><a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/getDocument">GET /projects/{project}/documents/{id}</a><a class="api-link" href="/docs/api/#/%E5%AD%97%E6%AE%B5/getSchema">GET /projects/{project}/schema</a>
 <pre><code>curl http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code></pre>
-<p>这里只能读取已提交且设置为存储的字段。文档还没导入、已经删除或 ID 不存在时返回 <code>404</code>。</p></div>
-</section>
-<section id="field-design"><h2><small>04</small>如何设计字段</h2>
-<p>设计字段时，分别考虑“怎样匹配”“是否参与默认搜索”“是否返回原值”“是否过滤或排序”。这些是不同的需求，不能只凭字段在业务数据库中的类型决定。</p>
-<div class="table-wrap"><table><thead><tr><th>业务需求</th><th>当前建议配置</th><th>说明</th></tr></thead><tbody>
-<tr><td>商品名称、文章标题</td><td><code>text</code>，<code>search=true</code>，<code>weight=5</code></td><td>用 scws2 分词；可默认全文检索，也可指定字段查询。</td></tr>
-<tr><td>正文、描述</td><td><code>text</code>，<code>weight=1</code></td><td>参与全文检索。长正文若只在源系统展示，可设置 stored=false。</td></tr>
-<tr><td>分类、状态、完整编码</td><td><code>keyword</code></td><td>整值过滤，不分词。例如分类 travel 不需要中文分词。</td></tr>
-<tr><td>价格、数量、Unix 时间戳</td><td><code>integer</code></td><td>适合精确整数、范围过滤和排序。金额建议约定单位，例如分。</td></tr>
-<tr><td>连续评分、测量值</td><td><code>float</code></td><td>适合小数范围与排序；不用于要求十进制绝对精确的金额。</td></tr>
-<tr><td>是否上架、是否公开</td><td><code>boolean</code></td><td>提交 JSON true/false，用结构化过滤条件筛选。</td></tr>
-<tr><td>仅在指定字段搜索的文本</td><td><code>text</code>，<code>search=false</code></td><td>仍可用 field:词 搜索，只是不加入无字段默认检索。</td></tr>
-<tr><td>标签串、层级编码、规则拆分</td><td>当前不能通过 tokenizer 配置表达</td><td>数组和规则切词尚未实现；不要用 keyword 假装已经按标签拆分。</td></tr>
+<p>返回已提交的非 null 业务原值。不从排序编码反解字段，也不把 _index 的内容当原值返回。不存在、已删除或尚未导入的文档返回 404。</p></div></section>
+<section id="field-design"><h2><small>04</small>先明确每个字段做什么</h2>
+<div class="table-wrap"><table><thead><tr><th>业务用途</th><th>推荐声明</th><th>效果</th></tr></thead><tbody>
+<tr><td>业务主键</td><td>type=id</td><td>名称自定、首字段、唯一、整值字段检索，不进入默认全文区。</td></tr>
+<tr><td>标题 / 名称</td><td>type=title</td><td>默认 both、default 分词、weight=5、index_pos=true。</td></tr>
+<tr><td>摘要 / 正文</td><td>type=body</td><td>默认 mixed、default 分词、weight=1、index_pos=true。</td></tr>
+<tr><td>分类 / 状态</td><td>string + self + full + weight=0</td><td>整值字段匹配，不评分；可以使用 filters.term。</td></tr>
+<tr><td>标签串</td><td>string + self + split(,)</td><td>按指定分隔串取词，查询时使用同样规则。</td></tr>
+<tr><td>价格 / 数量 / 时间戳</td><td>numeric</td><td>默认 sortable=true，支持数值等值、范围和排序；不进入词项索引。</td></tr>
+<tr><td>日期字符串</td><td>string + sortable=true</td><td>统一 YYYYMMDD 格式即可按日期顺序比较；需要年/月词项可增加 self + xstep(2,4)。</td></tr>
+<tr><td>详情链接 / 纯展示字段</td><td>string（默认 index=none）</td><td>只保存返回，不建立词项或有序值。</td></tr>
+<tr><td>只索引而不返回原值</td><td>原值省略或 null，使用 _index</td><td>补充文本走目标 tokenizer；非 null 原值则始终保存返回。</td></tr>
 </tbody></table></div>
-<p>先只建立搜索需要的字段。当前不支持“只存储、完全不建立任何索引”的字段开关；<code>stored</code> 也不是索引开关。如果只需要业务详情，可以通过返回的 ID 回源读取。</p>
-<p>配置入口：<a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/put_api_v1_projects__project_">PUT /projects/{project}</a><a class="api-link" href="/docs/api/#/%E5%AD%97%E6%AE%B5/get_api_v1_projects__project__schema">GET /projects/{project}/schema</a></p>
-</section>
-<section id="field-types"><h2><small>05</small>五种字段类型</h2>
-<div class="table-wrap"><table><thead><tr><th>type</th><th>接受的 JSON 值</th><th>索引与查询行为</th><th>过滤 / 排序</th></tr></thead><tbody>
-<tr><td><code>text</code></td><td>字符串，例如 "南京市长江大桥"。</td><td>scws2 分词，有字段全文索引；search=true 时还加入默认全文区。参与相关性评分。</td><td>不支持结构化精确/范围过滤及字段值排序。</td></tr>
-<tr><td><code>keyword</code></td><td>字符串，例如 "travel"。</td><td>整个值作为一个精确条件，不按空格、逗号或中文词语拆分；比较时做 Unicode 小写归一化，不自动去掉空白。</td><td>支持整值、范围过滤和字典序排序。数字字符串不是按数值大小排序。</td></tr>
-<tr><td><code>integer</code></td><td>有符号 64 位 JSON 整数。</td><td>精确保存范围 -9223372036854775808～9223372036854775807。字符串 "100" 或小数 1.0 都不是该类型。</td><td>精确匹配、数值范围、数值排序。</td></tr>
-<tr><td><code>float</code></td><td>有限 JSON 数值，例如 4.5，也接受整数。</td><td>按双精度浮点数处理，不接受 NaN 或无穷大。</td><td>精确值、数值范围和排序；小数精度受浮点表示限制。</td></tr>
-<tr><td><code>boolean</code></td><td>JSON true 或 false。</td><td>不把字符串 "true"、数字 1 自动转换成 true。</td><td>支持布尔值过滤，也可排序（false 在 true 前）。</td></tr>
+<p>没有自动布尔转换：状态可以约定为字符串 Y/N 或 on/off。不要给 numeric 发送 true、"100" 等非数值。数组、多值字段和嵌套业务对象尚未支持。</p>
+<p><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/createProject">PUT /projects/{project}</a><a class="api-link" href="/docs/api/#/%E5%AD%97%E6%AE%B5/getSchema">GET /projects/{project}/schema</a></p></section>
+<section id="field-types"><h2><small>05</small>基础类型与默认值别名</h2>
+<div class="table-wrap"><table><thead><tr><th>type</th><th>接受的业务值</th><th>默认行为</th></tr></thead><tbody>
+<tr><td>id</td><td>非空 UTF-8 字符串，1～180 字节，无控制字符。</td><td>必须首位且唯一；self/full、weight=0、index_pos=false；sortable=false，可单独开启 sortable。</td></tr>
+<tr><td>string</td><td>字符串；省略 type 时使用此类型。</td><td>index=none、tokenizer=default、weight=1、sortable=false。default 分词默认 index_pos=true，规则分词默认 false。</td></tr>
+<tr><td>numeric</td><td>有限 JSON 数值。</td><td>sortable=true；不接受 index/tokenizer/weight/index_pos。</td></tr>
+<tr><td>title</td><td>与 string 相同。</td><td>string 的默认值别名：both、default、weight=5、index_pos=true。</td></tr>
+<tr><td>body</td><td>与 string 相同。</td><td>string 的默认值别名：mixed、default、weight=1、index_pos=true。</td></tr>
 </tbody></table></div>
-<h3>空值、大小写和长值</h3>
-<ul><li>字段缺失或值为 <code>null</code> 都按“没有这个字段值”处理；不会建立过滤值，也不会返回该字段。未知字段即使传 null 也会被拒绝。</li><li>空字符串不是 null：keyword 的空字符串可以精确过滤；空 text 不会产生可检索词，但 stored=true 时仍返回空字符串。</li><li>stored=true 返回原始值，keyword 的小写归一化只影响匹配和排序。例如提交 <code>"Travel"</code>，返回原值仍是 <code>"Travel"</code>。</li><li>text 单值最多 256 KiB，keyword 单值最多 180 字节，都不能包含 NUL。JSON 字段数组、嵌套对象和多值字段尚未支持。</li><li>integer 服务端按 int64 处理；JavaScript 客户端生成大于 2<sup>53</sup>−1 的数字时，需先解决客户端数值精度，标识类大整数宜用字符串 ID。</li></ul>
-<p><strong>日期没有独立类型。</strong>需要时间排序时，建议用 integer 并约定秒或毫秒单位；仅做展示的文本日期不能因此获得日期范围语义。</p>
-</section>
-<section id="field-properties"><h2><small>06</small>字段属性详解</h2>
-<p>创建字段需要填写 <code>name</code> 和 <code>type</code>；其余可配置属性只有 <code>stored</code>、<code>search</code>、<code>weight</code>。<code>slot</code> 由服务端生成，不能由客户端填写。</p>
-<div class="table-wrap"><table><thead><tr><th>属性</th><th>必填 / 默认值</th><th>作用及注意点</th></tr></thead><tbody>
-<tr><td><code>name</code></td><td>必填</td><td>1～64 个 ASCII 字符，只能用 a-z、0-9、-、_；项目内不可重复。大小写字母中的大写不接受。</td></tr>
-<tr><td><code>type</code></td><td>必填</td><td>text、keyword、integer、float、boolean。决定值校验、索引编码和可用查询方式。</td></tr>
-<tr><td><code>stored</code></td><td>true</td><td>是否在 Xapian 文档数据中保存原值并返回。false 不会关闭索引、过滤或排序。</td></tr>
-<tr><td><code>search</code></td><td>text 为 true；其他为 false</td><td>是否加入<strong>无字段的默认全文搜索</strong>。只允许 text 设置为 true。false 不会关闭 text 自身的字段检索。</td></tr>
-<tr><td><code>weight</code></td><td>1；范围 1～63</td><td>text 索引时的词频权重，影响默认全文区和该字段全文查询的相关性；不是最终分数的固定乘法。非 text 当前不使用该属性评分。</td></tr>
-<tr><td><code>slot</code></td><td>服务端分配，0～254</td><td>稳定内部字段编号，项目 schema 持久化在 SQLite。最多 255 个字段；不能通过请求指定。</td></tr>
+<h3>别名先展开默认值，再应用显式属性</h3>
+<pre><code>{"name":"subject","type":"title","weight":3,"index_pos":false}
+{"name":"summary","type":"body","index":"self"}
+{"name":"code","type":"title","tokenizer":"full"}</code></pre>
+<p>第一项实际使用权重 3 且不保存位置；第二项只建立字段检索；第三项保持 title 的 index_pos=true，虽然显式换成了 full。title/body 不限各一个，不绑定字段名字、特殊 vno、专属存储位置或摘要截取。</p>
+<h3>numeric 的存储原值与有序编码</h3>
+<p>所有非 null 数值按 JSON 原值保存到 get_data。排序/比较使用统一 double 可排序编码，不反解它来返回结果；返回原值正确不等于大整数范围比较仍具有完整 int64 精度。超过安全精度的相邻大整数可能比较相等。大整数标识请用字符串主键；金额可约定以分为单位，时间戳明确秒/毫秒单位。NaN、无穷、布尔值和数值字符串拒绝。</p>
+<h3>缺失、null、空字符串</h3>
+<p>缺失或 null：不保存原值、不生成原值词项和有序值，但仍允许通过 _index 添加词项。空字符串：保存并返回；规则分词忽略空 token，sortable=true 时可按空字符串等值过滤，且与缺失字段区分。未知字段即使传 null 仍会拒绝。</p></section>
+<section id="field-properties"><h2><small>06</small>字段属性、适用范围与存储</h2>
+<div class="table-wrap"><table><thead><tr><th>属性</th><th>用途 / 默认值</th><th>限制</th></tr></thead><tbody>
+<tr><td>name</td><td>业务字段名；必填。</td><td>1～64 个 a-z、0-9、-、_；<strong>禁止以 _ 开头</strong>，项目内唯一。</td></tr>
+<tr><td>type</td><td>默认 string；title/body 是可覆盖预设。</td><td>首字段必须且只能有一个 id；不接受旧 text/keyword/integer/float/boolean。</td></tr>
+<tr><td>index</td><td>none/self/mixed/both。</td><td>普通 string 默认 none；title 为 both，body 为 mixed；id 固定 self，numeric 禁止配置。</td></tr>
+<tr><td>tokenizer</td><td>字符串定义，默认 default。</td><td>id 固定 full，numeric 禁止配置；规则详见下一章。</td></tr>
+<tr><td>weight</td><td>0～63。通常 1，title 默认 5。</td><td>id 固定 0；numeric 禁止配置。0 不评分，不会自动改变 index_pos。</td></tr>
+<tr><td>index_pos</td><td>是否保存词位置。</td><td>title/body 默认 true，允许显式覆盖；普通 default 分词默认 true，规则分词默认 false。id 固定 false，numeric 禁止配置。</td></tr>
+<tr><td>sortable</td><td>是否建立有序值，供等值、范围和排序。</td><td>numeric 默认 true，其余默认 false。与词项索引、原值返回独立。</td></tr>
+<tr><td>vno</td><td>服务端固定分配的内部字段序号。</td><td>只读，创建/更新不能提供。首字段为 0，后续追加；当前最多 1024 字段；mixed 区最多 16 种不同的 tokenizer 配置。</td></tr>
 </tbody></table></div>
-<h3 id="stored-search">stored 与 search 的四种组合</h3>
-<div class="table-wrap"><table><thead><tr><th>text 配置</th><th>默认全文搜索</th><th>field:词 字段搜索</th><th>返回原值</th></tr></thead><tbody>
-<tr><td>stored=true, search=true</td><td>参与</td><td>可以</td><td>返回</td></tr><tr><td>stored=false, search=true</td><td>参与</td><td>可以</td><td>不返回</td></tr><tr><td>stored=true, search=false</td><td>不参与</td><td>可以</td><td>返回</td></tr><tr><td>stored=false, search=false</td><td>不参与</td><td>可以</td><td>不返回</td></tr>
+<h3 id="stored-search">不再提供 stored 配置</h3>
+<p><strong>所有已提交且非 null 的业务值都保存并返回。</strong>原值放在 Xapian 的文档数据 set_data；sortable 开启时另写有序编码，不用于还原返回原值。以下三项可以独立组合：</p>
+<div class="table-wrap"><table><thead><tr><th>原值与配置</th><th>结果返回</th><th>可用能力</th></tr></thead><tbody>
+<tr><td>非 null，index=none，sortable=false</td><td>返回原值</td><td>纯存储展示。</td></tr>
+<tr><td>非 null，index=self/both</td><td>返回原值</td><td>字段词项查询；both 还参与默认全文。</td></tr>
+<tr><td>非 null，sortable=true</td><td>返回原值</td><td>有序值等值/范围过滤及排序。</td></tr>
+<tr><td>原值 null/省略，_index 提供 texts/terms</td><td>不返回该字段原值</td><td>仅建立补充词项；不会因此生成该字段有序值。</td></tr>
 </tbody></table></div>
-<p>例如正文参与检索但不在结果中传输，可以用 <code>{"name":"body","type":"text","stored":false}</code>；内部备注只希望被定向查询，可以加 <code>"search":false</code>。这两个属性都不提供字段级访问权限。</p>
-<h3 id="slot">slot、prefix 和改名的关系</h3>
-<p>服务端按字段编号生成 term prefix，例如 <code>0 → A</code>、<code>1 → B</code>、<code>16 → AB</code>。非 text 字段同时以 slot 作为 Xapian value 编号，用于过滤和排序；存储原文也按 slot 记录，再按当前字段名返回。</p>
-<p>编号与 schema 一起保存在 SQLite 的 <code>projects.schema</code> JSON 中，不会在每次请求时按字段名重新计算。字段改名只改变外部名字，不改变 slot；新增字段使用新的 slot。客户端读取到的 slot 用于理解诊断，无需自己维护，也不要把包含 slot 的字段响应原样当作创建请求发送。</p>
-<h3 id="id-field">id 既是标识，也可以是业务字段</h3>
-<p>文档标识固定使用字符串 <code>id</code>，1～180 字节且不能包含 NUL。它在项目内唯一，<strong>区分大小写</strong>，可以是 "1001"、UUID 或业务编码，不能提交 JSON 数字 1001。</p>
-<p>未声明同名字段时，id 只用于文档定位和顶层返回。如果 schema 声明 <code>{"name":"id","type":"keyword"}</code>，同一个值还会按该字段配置存储、过滤和排序；也允许定义为 text。不能定义为 integer、float 或 boolean。</p>
-<p>对于 <a href="/docs/api/#/%E6%96%87%E6%A1%A3/put_api_v1_projects__project__documents__id_">PUT /projects/{project}/documents/{id}</a>，正文可以省略 id；声明了业务 id 字段时，服务端自动使用 URL 的值。正文带 id 时必须与 URL 完全一致。POST 单篇或数组中的每篇文档都必须自己带 id。</p>
-<div class="callout"><p><strong>标识唯一性与 keyword 比较规则不同：</strong>文档 ID "P1" 与 "p1" 是两篇文档，但将 id 声明为 keyword 后，用小写归一化的过滤条件可能同时匹配两篇。要按唯一 ID 定位，应使用文档读取接口。</p></div>
-<p class="api-row"><a class="api-link" href="/docs/api/#/%E5%AD%97%E6%AE%B5/get_api_v1_projects__project__schema">GET /projects/{project}/schema</a><a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/get_api_v1_projects__project__documents__id_">GET /projects/{project}/documents/{id}</a><a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/post_api_v1_projects__project__search">POST /projects/{project}/search</a></p>
-</section>
-<section id="tokenizers"><h2><small>07</small>分词器与旧版差异</h2>
-<div class="callout pending"><p><strong>当前状态：</strong>新版没有字段级 <code>tokenizer</code> 配置。text 统一使用 xapian-scws2 的默认分词链路；keyword 为整值匹配。向字段配置提交 tokenizer 会返回 400，不会悄悄忽略。旧版规则分词将在下一步完善。</p></div>
-<h3>旧版确实支持每字段指定 tokenizer</h3>
-<p>旧版默认分词使用 SCWS；此外由 SDK 的 <code>XSTokenizer</code> 接口提供内置或自定义规则。配置可写成 <code>name</code> 或 <code>name(arg)</code>。下表根据旧版 PHP 源码及本地执行核验，描述的是<strong>旧版行为，不是新版已支持的配置</strong>。</p>
-<div class="table-wrap"><table><thead><tr><th>旧版 tokenizer</th><th>实际行为 / 示例</th><th>新版状态</th></tr></thead><tbody>
-<tr><td><code>default</code></td><td>服务端内置 SCWS 分词，适合自然语言标题和正文。</td><td>text 使用 scws2 默认分词；不是照搬旧 SCWS 的字典与参数。</td></tr>
-<tr><td><code>full</code></td><td>整个值作为一个词：ABCDEF → [ABCDEF]。</td><td>keyword 可以完成整值过滤，但不是旧版 tokenizer=full 的完整替代。</td></tr>
-<tr><td><code>none</code></td><td>返回空词列表，不从该字段生成自定义检索词；与是否保存原值是两件事。</td><td>尚无对应 tokenizer；search=false 仍保留字段全文索引，不等价。</td></tr>
-<tr><td><code>split(-)</code></td><td>按指定分隔串切分：red-green-blue → [red, green, blue]。默认分隔符是空格。</td><td>尚未移植。</td></tr>
-<tr><td><code>split(/[,-]/)</code></td><td>参数以 / 开始并以 / 结束时，旧 PHP 使用 preg_split；red,green-blue → [red, green, blue]。</td><td>尚未移植。旧 PHP 正则实现不能直接作为新服务端契约。</td></tr>
-<tr><td><code>xlen(2)</code></td><td>按固定长度不重叠切块：ABCDEF → [AB, CD, EF]；ABCDE → [AB, CD, E]，保留末尾不足长度的一块。</td><td>尚未移植；默认长度 2，旧版参数 1～255。</td></tr>
-<tr><td><code>xstep(2)</code></td><td>从开头逐步增长的前缀：ABCDEF → [AB, ABCD, ABCDEF]；ABCDE → [AB, ABCD, ABCDE]。<strong>不是</strong> AB、BC、CD 这种滑动窗口。</td><td>尚未移植；默认步长 2，旧版参数 1～255。</td></tr>
-<tr><td><code>scws(arg)</code></td><td>SDK 向旧 SCWS 分词服务取词，可用参数设置复合分词等级；返回词列表。</td><td>新版默认 scws2 已可用，但字段级复合参数与诊断接口尚未迁移。</td></tr>
-<tr><td>自定义 XSTokenizer 类</td><td>SDK 可从字段值及当前文档生成任意词列表。</td><td>HTTP 服务不会执行 SDK/PHP 类；内置规则与可控扩展方案留到后续。</td></tr>
+<h3 id="slot">vno、字段 prefix 与有序值</h3>
+<p>vno 创建时分配并持久化在 SQLite 项目 schema 中，名称是对外标识。字段改名保留 vno。只有 self/both 建立带内部字段 prefix 的词项；mixed 使用无字段词项。是否产生 prefix 与原值存储位置无关。</p>
+<p>sortable=true 时用同一 vno 作为内部 value slot。即使 sortable=false 也先分配稳定编号，但不会为该文档写入有序值。prefix 的字节形式属于内部格式，不应由客户端计算或作为补充词内容提交。</p>
+<h3 id="id-field">主键字段可以叫 article_id、sku 等</h3>
+<p>主键是 schema 首个 type=id 业务字段，不要求名为 id。POST 每篇必须提供它；PUT 正文可省略该字段，由 URL 主键值补入，填写则必须完全一致。主键区分大小写，"P1" 与 "p1" 是不同文档。当前结果顶层 id 仍是统一元信息，fields 中按业务名称返回。</p>
+<h3>位置与评分分别控制</h3>
+<p>index_pos=false 失去相应短语/NEAR 条件能力，但仍可评分；weight=0 不评分，但不自动清除位置。有位置的默认分词字段可用引号短语和 NEAR/ADJ 语法；无位置时相应位置条件返回 400，不静默当成普通 AND。规则分词的引号字段输入用于保留完整参数交给 tokenizer，不会把引号自动变成原文短语。</p>
+<p><a class="api-link" href="/docs/api/#/%E5%AD%97%E6%AE%B5/getSchema">GET /projects/{project}/schema</a><a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a></p></section>
+<section id="tokenizers"><h2><small>07</small>字符串 tokenizer：格式、实例与查询</h2>
+<p>名称沿用 default/full/none/split/xlen/xstep，不提供 chunks/prefixes 或冒号参数形式。省略 tokenizer 就是 default，由本机 xapian-scws2 的默认链路处理。参数采用小括号；解析后缓存为只读执行配置，不逐篇重新解析表达式。</p>
+<div class="table-wrap"><table><thead><tr><th>配置</th><th>行为</th><th>示例</th></tr></thead><tbody>
+<tr><td>default</td><td>配置好的 Xapian 默认文本链路，当前 scws2。</td><td>中文自然语言分词；支持配置位置。</td></tr>
+<tr><td>full</td><td>整个非空值作为一个词。</td><td>ABCDEF → ABCDEF。</td></tr>
+<tr><td>none</td><td>不从原值生成词。</td><td>可单独通过 _index.terms 添加指定词，再用 filters.term 匹配。</td></tr>
+<tr><td>split / split( )</td><td>按空格分割。</td><td>red green → red、green。</td></tr>
+<tr><td>split(,)</td><td>按完整分隔串切分，不是正则。</td><td>red,green → red、green。</td></tr>
+<tr><td>split(:)</td><td>按冒号分割。</td><td>a:b:c → a、b、c。</td></tr>
+<tr><td>xlen(2)</td><td>每两个 Unicode 码点不重叠分块。</td><td>ABCDE → AB、CD、E；南京长江大桥 → 南京、长江、大桥。</td></tr>
+<tr><td>xstep(2)</td><td>步长 2，从长度 2 开始生成前缀。</td><td>ABCDE → AB、ABCD、ABCDE；不是 AB、BC、CD。</td></tr>
+<tr><td>xstep(2,4)</td><td>步长 2，从长度 4 开始，保留最终完整前缀。</td><td>20261128 → 2026、202611、20261128。</td></tr>
 </tbody></table></div>
-<h3>迁移时还要处理查询和位置语义</h3>
-<ul><li>旧版非默认 tokenizer 的字段索引由 SDK 发出独立 term，默认作为不参与相关性评分的布尔索引；<code>non_bool</code> 可以改变评分行为。</li><li>旧版混合区会将 token 列表拼成文本，再经过默认分词；不是所有查询都直接使用原始 token。</li><li>字段查询 <code>field:值</code> 会在旧 SDK 中再次调用同一个 tokenizer，转为对应的字段检索词。因此迁移不能只改写入端，还必须让查询端规则一致。</li><li>旧自定义词列表不带位置信息，不能据此保证短语或 NEAR 查询。新版也不能在尚未实现时承诺这些语义。</li><li>旧版 xlen/xstep 使用 PHP strlen/substr，单位是<strong>字节</strong>，不是 Unicode 字符；对 UTF-8 中文可能切断字符。新版实现时需要明确单位，不应未经处理照搬。</li></ul>
-<p><strong>为什么 keyword 不能替代全部规则分词：</strong>keyword 只生成一个整值条件，不拆分标签、不生成定长块或层级前缀，也不会自动进入默认全文区。当前按 keyword 查询应使用 filters，而不是假定可以照搬旧版 field:词 的全部行为。</p>
-<p class="muted">核验来源：旧版 sdk/php/lib/XSTokenizer.class.php、XSFieldScheme.class.php、XSIndex.class.php、XSSearch.class.php，以及 doc/guide/ini.guide.txt、ini.tokenizer.txt。旧版默认为 SCWS，新版后端为 scws2，两者在本文中分别说明。</p>
-</section>
-<section id="schema-changes"><h2><small>08</small>新增与改名字段</h2>
-<p class="api-row"><a class="api-link" href="/docs/api/#/%E5%AD%97%E6%AE%B5/get_api_v1_projects__project__schema">GET /projects/{project}/schema</a><a class="api-link" href="/docs/api/#/%E5%AD%97%E6%AE%B5/patch_api_v1_projects__project__schema">PATCH /projects/{project}/schema</a></p>
-<p>先读取当前配置，再提交需要的变更。当前 PATCH 只接受 <code>add</code> 与 <code>rename</code>，至少提供其中一个；可以在一次请求中同时新增和改名。</p>
+<p>split 将第一个左括号与最后一个右括号之间的全部内容作为分隔串，不 trim，不解析引号或嵌套表达式。split() 空分隔串拒绝；split(,) 中的逗号不是多参数分界。仅遵循 JSON 自身转义，例如制表符要用 JSON 的 \t。连续分隔符产生的空 token 会忽略。</p>
+<p>xlen/xstep 省略参数时长度/步长为 2；xstep 省略起始长度时等于步长。数字参数为 1～4096 的正整数，不接受空格、负数、小数或多余参数。读取 schema 会返回规范形式，如 split( )、xlen(2)、xstep(2,2)。长度按 Unicode 码点，不是 UTF-8 字节，也不是组合字符的视觉宽度。</p>
+<p>普通字符串的词项统一 Unicode 小写，主键除外；业务原值与字符串有序值不改大小写。词项不能包含控制字符，单个规则词/补充词最多 180 UTF-8 字节，每字段每段最多 16384 个规则 token；原值上限 256 KiB。长正文宜用 default，不宜 full。</p>
+<h3>字段查询与默认全文查询</h3>
+<p>字段查询的规则与索引一致，例如 tags:red,blue 会用 split(,) 得到两个词并按 AND 匹配。含冒号、空格、括号的整体输入可写 <code>tags:"a:b"</code>。默认分词字段仍支持其正常布尔和位置语法。</p>
+<p>规则分词字段若进入 mixed/both，无字段查询会为这些分词规则与默认链路构造可匹配的候选条件；不会把规则词强制再过一次 scws2。带引号的无字段短语仍按默认文本查询的位置语义处理，不应把规则词列表当成原始句子。</p>
+<h3>补充索引使用相同 tokenizer</h3>
+<p><code>_index.field.texts</code> 使用目标字段的 tokenizer、index、weight、index_pos；只有目标 tokenizer=default 时才走默认 scws2。<code>_index.field.terms</code> 直接添加词，不再切分，不产生位置；详见写入章节。</p>
+<h3>与旧版的区别</h3>
+<p>旧版 full/none/split/xlen/xstep 来自 SDK，xlen/xstep 按字节截取；新版在服务端执行并改为码点长度。旧 split 可通过 PHP 正则切分，新版 split 当前只支持字面分隔串。旧自定义 PHP 类、字段级 scws 复合参数与正则分词尚未迁移，不是本版本支持的配置。</p></section>
+<section id="schema-changes"><h2><small>08</small>字段变更：新增、改名与别名更新</h2>
+<p><a class="api-link" href="/docs/api/#/%E5%AD%97%E6%AE%B5/getSchema">GET /projects/{project}/schema</a><a class="api-link" href="/docs/api/#/%E5%AD%97%E6%AE%B5/patchSchema">PATCH /projects/{project}/schema</a></p>
+<p>PATCH 接受 rename、update、add，按这个顺序在一次事务中处理；update 引用改名后的名字。任何一项无效，整次变更回滚。客户端不能提供 vno。</p>
 <pre><code>curl -X PATCH http://127.0.0.1:8380/api/v1/projects/catalog/schema \
   -H 'Content-Type: application/json' \
-  -d '{"add":[{"name":"rating","type":"float","stored":false}],
-       "rename":{"title":"subject"}}'</code></pre>
-<p>返回更新后的 schema 与 revision。<code>title</code> 的 slot 不变，已提交的旧文档会按新名字 <code>subject</code> 返回；之后提交文档和查询都使用新名字，旧名字不保留别名。例如 <code>subject:南京</code>，不能继续写 title。</p>
-<div class="table-wrap"><table><thead><tr><th>变更</th><th>当前行为</th><th>如何处理已有文档</th></tr></thead><tbody>
-<tr><td>新增字段</td><td>支持，分配新 slot。</td><td>不自动回填。已有文档没有新值，需要重新提交相应的完整文档，或执行全量重建。</td></tr>
-<tr><td>字段改名</td><td>支持，slot 保持不变。</td><td>无需仅为改名重建，但调用方要切换字段名。</td></tr>
-<tr><td>修改类型 / 删除字段</td><td>接口拒绝，待生效 schema 与结构升级尚未实现。</td><td>设计上需要完整重建；当前不能通过一次普通 PATCH 安全完成。</td></tr>
-<tr><td>修改已有字段 stored/search/weight，或配置 tokenizer</td><td>当前没有对应修改入口。</td><td>不要假定直接修改 SQLite 会重写旧索引；后续需配套明确的 schema 变更和重建流程。</td></tr>
+  -d '{"rename":{"title":"subject"},
+       "add":[{"name":"tags","index":"self","tokenizer":"split(,)","weight":0}]}'</code></pre>
+<p>subject 保留原 title 的 vno，旧文档直接按新名字返回/查询，旧名字不再接受。主键字段也可改名而不改变文档身份。新增字段分配新编号，不自动为旧文档补齐数据。后续示例以创建时的 title 为名；若已经执行改名，请相应替换为 subject。</p>
+<h3>别名修改比较有效行为</h3>
+<pre><code>{"update":{"subject":{"type":"string"}}}</code></pre>
+<p>update 是针对当前有效配置的部分更新，未给出的属性保持现值；因此把 title 别名改成 string 可保留原 weight=5、both、index_pos=true，不会自动套回 string 默认值。仅类型标签变化且有效行为相同可立即更新。不能因为改名为 title/body 就绕过重建。</p>
+<div class="table-wrap"><table><thead><tr><th>变化</th><th>本版本行为</th></tr></thead><tbody>
+<tr><td>新增字段 / 字段改名</td><td>支持。新增无回填，改名不重建。</td></tr>
+<tr><td>只改变 title/body/string 别名标签，有效配置相同</td><td>支持，vno 不变。</td></tr>
+<tr><td>改变有效类型、tokenizer、index、weight、index_pos、sortable</td><td>需要目标 schema 重建，当前返回 409 rebuild_required。非法属性/类型组合先返回 400。</td></tr>
+<tr><td>删除字段 / 更换主键字段身份</td><td>需要结构感知重建，当前不支持。</td></tr>
 </tbody></table></div>
-<p>当前的重建接口只支持<strong>相同 schema</strong> 全量替换，不能用“开始重建后修改类型”绕过上述限制。示例中若需要把 rating 回填到旧文档，请一并提交 subject、body、category 等需要保留的字段。</p>
-</section>
-<section id="writes"><h2><small>09</small>写入、读取与删除</h2>
-<h3>单篇或多篇提交都用 POST</h3>
-<a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/post_api_v1_projects__project__documents">POST /projects/{project}/documents</a>
-<p>单篇请求体：</p>
-<pre><code>{"id":"p3","title":"苏州园林导览","category":"travel","price":9000}</code></pre>
-<p>多篇请求体（1～500 篇）：</p>
-<pre><code>[{"id":"p3","title":"苏州园林导览"},{"id":"p4","title":"北京故宫导览"}]</code></pre>
-<p>所有字段必须符合项目当前 schema。服务端先检查整批文档，再一次性持久化入队；任意一篇不合法，整批拒绝，不会先写入前半部分。同一批在一个 Xapian 事务中应用。</p>
-<h3>指定 URL 的 PUT 也支持整篇覆盖</h3>
-<a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/put_api_v1_projects__project__documents__id_">PUT /projects/{project}/documents/{id}</a>
+<p>当前重建仅支持同一 schema。不能通过编辑 SQLite、普通 PATCH 或 type 别名变更让旧词项自动更新。重新提交文档时仍然是整篇替换，需要带齐应保留的非 null 原值以及补充索引。</p></section>
+<section id="writes"><h2><small>09</small>文档与补充索引</h2>
+<p><a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/postDocuments">POST /projects/{project}/documents</a><a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/putDocument">PUT /projects/{project}/documents/{id}</a></p>
+<p>POST 接受一个平铺对象或 1～500 个对象的数组，每篇必须带项目声明的主键业务字段。PUT 从 URL 取主键，正文可省略；提供时必须完全一致。两者均 upsert，整篇替换；省略字段与 null 都不会保留旧版本原值或旧补充索引。没有局部文档 PATCH。</p>
 <pre><code>curl -X PUT http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1 \
   -H 'Content-Type: application/json' \
-  -d '{"title":"更新后的南京导览","body":"新版行程","category":"travel","price":12000,"available":true}'</code></pre>
-<p>此例假定尚未执行前面的 title→subject 改名；若已改名，应提交 subject。POST 和 PUT 当前都是 <strong>upsert</strong>：不存在则新增，存在则整篇替换，不是仅创建，也不是局部修改。新请求中省略的业务字段会从该文档的新版本中消失。</p>
-<p>同一项目的写入按协调进程接收并持久化的顺序处理，不以客户端发起时间排序。重复 ID 的后续 upsert 覆盖前面的版本；批量数组中的重复 ID 按数组顺序应用。</p>
-<h3>读取与幂等删除</h3>
-<p class="api-row"><a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/get_api_v1_projects__project__documents__id_">GET /projects/{project}/documents/{id}</a><a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/delete_api_v1_projects__project__documents__id_">DELETE /projects/{project}/documents/{id}</a></p>
+  -d '{"title":"南京旅行","body":null,"category":"travel","price":12000,
+       "_index":{
+         "body":{"texts":["六朝古都旅游指南"]},
+         "category":{"terms":["/a","/a/b","/a/b/c"]}
+       }}'</code></pre>
+<p>body 的原值不会返回，但补充正文可以被检索。目录词由调用方预先分割，服务端不会额外提供目录分词器；category 使用 full，可通过 <code>category:"/a/b"</code> 或 filters.term 匹配层级。</p>
+<h3>terms 与 texts 的区别</h3>
+<div class="table-wrap"><table><thead><tr><th>补充项</th><th>处理方式</th><th>是否返回</th></tr></thead><tbody>
+<tr><td>terms</td><td>直接添加词项，不再次分词；统一小写，按 index 路由。字符串或 {term,weight} 对象，词重默认 1，乘以字段 weight；不生成位置。</td><td>不作为原值返回。</td></tr>
+<tr><td>texts</td><td>每段通过目标字段定义的 tokenizer、index、weight、index_pos。split(,) 字段的 texts 也按逗号拆分，不能强制 scws2。</td><td>不作为原值返回。</td></tr>
+</tbody></table></div>
+<pre><code>{"article_id":"p3","title":"原始标题","tags":null,
+ "_index":{"title":{"terms":["金陵",{"term":"nanjing","weight":2}]},
+           "tags":{"texts":["red,blue"]}}}</code></pre>
+<p>tags 示例须先创建对应的 self + split(,) 字段。补充目标必须是已声明、index 非 none 的普通 string/title/body 字段，不能是 id/numeric。terms 最多 1024 项，texts 最多 64 段；仍受整个请求体 1 MiB 限制。_index 及其内容不返回，其他未知 _ 属性报错，业务字段禁止以 _ 开头。</p>
+<h3>原子批量、可见性与恢复</h3>
+<p>整批先校验再一次性入队，任一条无效则整批拒绝；原值和补充索引在同一 Xapian 事务中应用。202 表示持久接收，未保证立即可检索。多个独立请求无跨请求原子性，尚未做独立请求组提交。顺序以协调进程接受的序号为准，重复主键后写覆盖前写；批内按数组顺序。</p>
+<p>队列会回收，不是永久原文。全量重建时调用方必须重传业务原值和补充索引。传输超时/中断后的写入结果可能未知，服务端不自动重放，也尚无持久幂等键。</p>
+<h3>读取与删除</h3>
+<p><a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/getDocument">GET /projects/{project}/documents/{id}</a><a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/deleteDocument">DELETE /projects/{project}/documents/{id}</a></p>
 <pre><code>curl http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1
 curl -X DELETE http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code></pre>
-<p>DELETE 也异步返回 202；重复删除或删除不存在的 ID 仍可入队。真正处理后，读取返回 404，搜索不再命中；内部归档索引中的同 ID 旧版本也不会重新出现。</p>
-<h3>202、事务与结果未知</h3>
-<p>202 表示<strong>持久队列接收成功</strong>，不表示 importer 已提交索引，也不表示已经可检索。一个 POST 请求中的多篇文档是原子批次；多个独立 HTTP 请求之间没有跨请求原子性，也尚未做独立请求的 SQLite 组提交。</p>
-<p>内部通信超时或连接中断时，写入结果可能未知：请求可能已经入队但未收到响应。服务端不自动重放，也尚无持久请求幂等键。调用方应结合文档 ID、项目进度和自己的业务版本确认，而不是把所有错误都当成“肯定没有写入”。</p>
-</section>
-<section id="queries"><h2><small>10</small>查询、过滤与排序</h2>
-<a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/post_api_v1_projects__project__search">POST /projects/{project}/search</a>
-<h3>全文查询：query</h3>
-<p>下面每一行都是一个独立请求体，选择其中一个提交即可：</p>
+<p>读取只返回已提交的业务值；删除异步且幂等，提交后文档不再命中，归档中的同主键旧版本也不会重新出现。</p></section>
+<section id="queries"><h2><small>10</small>词项查询、有序值条件与排序</h2>
+<a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a>
+<h3>query：默认全文或字段词项</h3>
 <pre><code>{"query":"南京大桥"}
 {"query":"title:南京"}
 {"query":"南京 OR 杭州"}
-{"query":"\"南京大桥\""}
+{"query":"title:\"南京大桥\""}
+{"query":"published:2026"}
 {"query":""}</code></pre>
-<p>默认对未指明字段的词使用 AND。没有 query 或空字符串时匹配项目全部可见文档。仅 text 字段注册 field:词 的全文前缀；keyword、integer、float、boolean 应使用 filters。</p>
-<p>短语使用引号并依据分词结果和词位置匹配，不是对原文做任意子串查找。字段名使用当前 schema；完成字段改名后，这里的 title:南京 也要改成 subject:南京。</p>
-<h3>结构化条件：filters</h3>
-<pre><code>{
-  "query":"南京",
-  "filters":[
-    {"field":"category","value":"travel"},
-    {"field":"price","from":5000,"to":15000},
-    {"field":"available","value":true}
-  ]
-}</code></pre>
-<p>多个条件按 AND 组合，且要与全文 query 同时满足。<code>value</code> 表示精确条件；<code>from</code>、<code>to</code> 表示包含边界的范围，可只传一端。一个条件不能同时传 value 和范围；过滤值不能为 null。</p>
-<p>过滤只支持非 text 字段，使用该字段的真实类型。缺失字段不会匹配该字段的过滤条件。keyword 做整值小写归一化比较，不是包含匹配；范围按字典序而不是自然语言含义。当前不支持过滤条件的任意 OR/嵌套组合。</p>
-<h3>排序、分页和计数</h3>
+<p>每行是独立请求体。默认 AND；空/省略 query 匹配全部可见文档。字段查询要求 self/both，mixed/none 或 numeric 的字段前缀返回 400，而非悄悄当成默认全文。主键字段使用精确原值，其他词项统一 Unicode 小写。</p>
+<p>规则字段的完整参数可用引号包裹，例如 <code>tags:"red,blue"</code>；按目标 tokenizer 拆分后 AND 匹配。default 字段的引号是位置短语语义，需 index_pos=true；NEAR/ADJ 也依赖位置。短语不是任意原文子串搜索。</p>
+<h3>filters：每项选择 term、value 或范围</h3>
+<pre><code>{"query":"南京","filters":[
+  {"field":"category","term":"travel"},
+  {"field":"price","from":5000,"to":15000},
+  {"field":"published","value":"20261128"}
+]}</code></pre>
+<div class="table-wrap"><table><thead><tr><th>条件</th><th>含义与依赖</th></tr></thead><tbody>
+<tr><td>term</td><td>单个确定词项，不再次分词，要求 self/both。常用于分类、标签、目录层级与补充词。</td></tr>
+<tr><td>value</td><td>整字段有序值等值比较，要求 sortable=true。不从分词后的 token 猜原值。</td></tr>
+<tr><td>from / to</td><td>有序值范围，包含边界，可仅传一端；要求 sortable=true。</td></tr>
+</tbody></table></div>
+<p>同一项不能混用上述方式；项与项按 AND 组合且不贡献相关性评分。缺失/null 原值不匹配 value/range，即使 _index 有词也不改变这一点。空字符串与缺失区别处理。</p>
+<p>字符串有序值保留原始大小写，按 UTF-8 字节序比较，不走 tokenizer、不自动去空白；词项匹配则统一小写。numeric 条件使用 double。YYYYMMDD 固定格式能按时间顺序比较；YYMMDD 跨世纪不可靠，服务端不会自动校验字符串是否是合法日期。</p>
+<h3>排序、分页与计数</h3>
 <pre><code>{"query":"","sort":{"field":"price","order":"asc"},"limit":10,"offset":0}</code></pre>
-<p>未指定 sort 时按相关性排序。指定非 text 字段后按字段值排序，同值再按相关性；order 可为 asc 或 desc，默认 asc。缺失值没有业务专用的“总在最后”规则，若需要稳定业务顺序，应让参与排序的文档都提供可比较的字段值。</p>
-<p>limit 默认 10，范围 0～100；offset 默认 0，范围 0～10000。total 返回 estimated、lower_bound、upper_bound，不应把 estimated 当作任何查询下都绝对精确的总数。深分页和精确聚合需结合后续能力规划。</p>
-<p>查询自动读取主索引和有效归档索引，不接受 databases 参数；内部日志与未发布的新索引不参与。待处理写入不阻塞查询，也不提供“等待某次写入可检索”的强制屏障。</p>
-</section>
+<p>sort 要求 sortable=true。默认按相关性，指定字段后按有序值排序、同值再按相关性；order 默认 asc，可用 desc。缺失值没有业务专用的“总在最后”规则。limit 默认 10，范围 0～100；offset 默认 0，范围 0～10000。total 提供 estimated/lower_bound/upper_bound，不承诺估计值总是精确计数。</p>
+<p>检索自动联合项目主索引和有效归档，排除内部日志与未发布的重建索引，不接受 databases 选库参数。待处理写入不会阻塞查询。</p></section>
 <section id="rebuild"><h2><small>11</small>全量重建</h2>
 <p>重建用于从调用方的数据源重新构造项目的完整索引。没有历史提交回滚，也不从持久队列自动恢复整份原文。<strong>调用方必须重新提交全量数据。</strong></p>
-<p class="api-row"><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/post_api_v1_projects__project__rebuild">POST /projects/{project}/rebuild</a><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/get_api_v1_projects__project__status">GET /projects/{project}/status</a></p>
-<ol><li>提交 <code>{"action":"begin"}</code>。之后整个项目的所有文档写入转向临时新索引；在线查询仍读取旧项目索引，旧内容不会立即被清空。</li><li>通过<a href="/docs/api/#/%E6%96%87%E6%A1%A3/post_api_v1_projects__project__documents">文档 POST 接口</a>提交全部数据。重建期间其他客户端的增量写入也进入新索引；全量与增量的先后、避免旧快照覆盖新版本，由调用方协调。</li><li>全部数据请求被接受后，提交 <code>{"action":"finish"}</code>。finish 本身也是异步操作；前面的导入提交完成后发布新索引。</li><li>查看状态，等待 mode 回到 normal 且 error 为空；需要确认当前主索引所有已接受操作完成时，再比较 accepted 与 applied。</li></ol>
+<p class="api-row"><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/rebuildProject">POST /projects/{project}/rebuild</a><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">GET /projects/{project}/status</a></p>
+<ol><li>提交 <code>{"action":"begin"}</code>。之后整个项目的所有文档写入转向临时新索引；在线查询仍读取旧项目索引，旧内容不会立即被清空。</li><li>通过<a href="/docs/api/#/%E6%96%87%E6%A1%A3/postDocuments">文档 POST 接口</a>提交全部数据。重建期间其他客户端的增量写入也进入新索引；全量与增量的先后、避免旧快照覆盖新版本，由调用方协调。</li><li>全部数据请求被接受后，提交 <code>{"action":"finish"}</code>。finish 本身也是异步操作；前面的导入提交完成后发布新索引。</li><li>查看状态，等待 mode 回到 normal 且 error 为空；需要确认当前主索引所有已接受操作完成时，再比较 accepted 与 applied。</li></ol>
 <pre><code>curl -X POST http://127.0.0.1:8380/api/v1/projects/catalog/rebuild \
-  -H 'Content-Type: application/json' -d '{"action":"begin"}'
-
-# 在这里提交项目的完整文档集合，再结束重建。
-curl -X POST http://127.0.0.1:8380/api/v1/projects/catalog/rebuild \
+  -H 'Content-Type: application/json' -d '{"action":"begin"}'</code></pre>
+<p>开始后先通过文档接口提交项目的完整数据集，确认所有写入请求已被接受；<strong>不要在未提交全量数据时直接结束，否则新项目内容可能为空</strong>。提交完成后再执行：</p>
+<pre><code>curl -X POST http://127.0.0.1:8380/api/v1/projects/catalog/rebuild \
   -H 'Content-Type: application/json' -d '{"action":"finish"}'</code></pre>
 <p>发布后新数据替换整个项目检索集合，原有归档索引退出在线视图。旧文件在所有查询读者释放后回收，不提供用户可选的索引历史。</p>
 <h3>取消与失败</h3>
 <p>尚处于 rebuilding 时可提交 <code>{"action":"cancel"}</code>，丢弃本次未发布的新索引，继续使用旧项目内容。进入 finishing 后不再接受 cancel；取消过渡阶段会拒绝新文档写入，直到 mode 回到 normal。开始前已接受的旧索引写入按顺序处理，不会因为 begin 被直接清空。</p>
-<p>导入错误时先查服务端日志并修复原因，再<a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/post_api_v1_projects__project__retry">提交重试</a>。当前重建要求字段结构不变，不支持通过它激活类型变更、字段删除或新 tokenizer 配置。</p>
+<p>导入错误时先查服务端日志并修复原因，再<a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/retryProject">提交重试</a>。当前重建要求字段结构不变，不支持通过它激活类型变更、字段删除或新 tokenizer 配置。</p>
 </section>
 <section id="architecture"><h2><small>12</small>服务端架构</h2>
 <p>服务采用多进程 HTTP 入口与单一写入协调者。master 管理进程和监听资源；业务请求由 HTTP worker 解析、查询或转交协调进程处理。</p>
@@ -312,28 +317,28 @@ export XS_ADMIN_PASSWORD='替换为你的口令'
 <p>不设置时默认不启用鉴权；启用需要同时提供用户与口令。当前只实现全局 Basic，项目级权限尚未实现。在 Swagger UI 点击 Authorize 可填写凭据，页面不持久保存授权。Basic 不加密网络链路，跨不可信网络时需另行提供加密入口。</p>
 <h3>常见问题怎么查</h3>
 <div class="table-wrap"><table><thead><tr><th>现象</th><th>检查与处理</th></tr></thead><tbody>
-<tr><td>写入 202，但搜不到</td><td>先<a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/get_api_v1_projects__project__status">查项目状态</a>，确认 error 为空、导入进度追上；再检查目标字段是否为 text、是否参与默认搜索，以及查询是否应改用 filters。</td></tr>
-<tr><td>返回结果少了某字段</td><td><a href="/docs/api/#/%E5%AD%97%E6%AE%B5/get_api_v1_projects__project__schema">读取 schema</a>检查 stored；确认写入时没有省略该字段、传 null 或用整篇覆盖把它删掉。新增字段不会自动回填。</td></tr>
-<tr><td>400 / invalid_request</td><td>检查字段名、类型、未知属性和请求形状。tokenizer、字段数组、数值字符串、客户端 slot 都不在当前接受范围。</td></tr>
+<tr><td>写入 202，但搜不到</td><td>先<a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">查项目状态</a>，确认 error 为空、导入进度追上；再检查目标字段index 是否包含 mixed/both，以及查询是否应改用词项过滤或有序值条件。</td></tr>
+<tr><td>返回结果少了某字段</td><td><a href="/docs/api/#/%E5%AD%97%E6%AE%B5/getSchema">读取 schema</a>确认写入时没有省略该字段、传 null 或用整篇覆盖把它删掉；_index 内容本来就不作为原值返回。新增字段不会自动回填。</td></tr>
+<tr><td>400 / invalid_request</td><td>检查字段名、类型、未知属性和请求形状。检查 tokenizer 参数、字段数组、数值字符串、只读 vno 和已移除属性。</td></tr>
 <tr><td>401</td><td>核对全局 Basic 凭据；在 Swagger UI 中重新 Authorize。</td></tr>
 <tr><td>404</td><td>检查项目/文档是否存在、文档是否尚未提交。新 API 不使用 databases/default 或 documents:batch 路径。</td></tr>
 <tr><td>409</td><td>检查是否重复创建项目，或项目处于不允许该动作的重建阶段；以错误 code/message 与项目 mode 为准。</td></tr>
-<tr><td>503 或 importer_failed</td><td>检查<a href="/docs/api/#/%E6%9C%8D%E5%8A%A1/get_health_ready">就绪状态</a>和服务端日志。磁盘满、索引损坏、权限问题等需先修复，再<a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/post_api_v1_projects__project__retry">重试保留的队列</a>。不要反复重试掩盖根因。</td></tr>
+<tr><td>503 或 importer_failed</td><td>检查<a href="/docs/api/#/%E6%9C%8D%E5%8A%A1/healthReady">就绪状态</a>和服务端日志。磁盘满、索引损坏、权限问题等需先修复，再<a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/retryProject">重试保留的队列</a>。不要反复重试掩盖根因。</td></tr>
 <tr><td>503 与 Retry-After</td><td>也可能是线程池、响应或持久队列达到预算。区分背压和导入故障，客户端应限流退避；不自动重放结果未知的写操作。</td></tr>
 </tbody></table></div>
-<p>运行日志写向标准输出/标准错误，启动时可自行重定向。当前本地样例的日志位于 data/server.log。响应头 <code>X-Xunsearch-Worker</code> 可识别处理请求的 worker。</p>
-<p class="api-row"><a class="api-link" href="/docs/api/#/%E6%9C%8D%E5%8A%A1/get_health_live">GET /health/live</a><a class="api-link" href="/docs/api/#/%E6%9C%8D%E5%8A%A1/get_health_ready">GET /health/ready</a><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/get_api_v1_projects__project__status">GET /projects/{project}/status</a><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/post_api_v1_projects__project__retry">POST /projects/{project}/retry</a></p>
+<p>运行日志写向标准输出/标准错误，启动时可自行重定向。当前本地样例的日志位于 data/field-model-v2/server.log（旧预览数据保留在 data 根目录）。响应头 <code>X-Xunsearch-Worker</code> 可识别处理请求的 worker。</p>
+<p class="api-row"><a class="api-link" href="/docs/api/#/%E6%9C%8D%E5%8A%A1/healthLive">GET /health/live</a><a class="api-link" href="/docs/api/#/%E6%9C%8D%E5%8A%A1/healthReady">GET /health/ready</a><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">GET /projects/{project}/status</a><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/retryProject">POST /projects/{project}/retry</a></p>
 <p>live 表示可响应存活请求；ready 会检查元数据中的项目导入错误，出现错误时返回 503。它们不是每次遍历磁盘、验证全部索引文件的完整健康审计。</p>
 </section>
 <section id="limits"><h2><small>14</small>限制与迁移进度</h2>
 <h3>当前运行预算</h3>
 <div class="table-wrap"><table><thead><tr><th>项目</th><th>当前值</th><th>范围</th></tr></thead><tbody>
-<tr><td>请求体 / 请求头</td><td>1 MiB / 16 KiB</td><td>单次 HTTP 请求。</td></tr><tr><td>响应体</td><td>4 MiB</td><td>单次 HTTP 响应；命中字段过大时减小 limit 或减少 stored 字段。</td></tr><tr><td>query / filters</td><td>4096 字节 / 最多 32 个条件</td><td>单次查询。</td></tr><tr><td>分页</td><td>limit ≤ 100，offset ≤ 10000</td><td>单次查询。</td></tr><tr><td>批量文档</td><td>1～500 篇，并受 1 MiB 请求体限制</td><td>一次 POST 数组。</td></tr><tr><td>排队输入</td><td>每线程池 16 MiB，加任务数容量限制</td><td>每个 HTTP worker 的各线程池；默认 capacity 256。</td></tr><tr><td>在途响应</td><td>32 MiB，大响应达到预算时背压</td><td>每个 HTTP worker；小型写入确认保留真实接收状态。</td></tr><tr><td>持久队列</td><td>10000 个操作 / 64 MiB 逻辑内容</td><td>整个服务共享；一批文档占一个队列操作，不是每篇一个。</td></tr><tr><td>HTTP I/O 超时</td><td>30 秒</td><td>网络 I/O，不是查询计算硬超时。</td></tr>
+<tr><td>请求体 / 请求头</td><td>1 MiB / 16 KiB</td><td>单次 HTTP 请求。</td></tr><tr><td>响应体</td><td>4 MiB</td><td>单次 HTTP 响应；命中字段过大时减小 limit 或将不需返回的原值改为 null 并通过 _index 提供索引。</td></tr><tr><td>query / filters</td><td>4096 字节 / 最多 32 个条件</td><td>单次查询。</td></tr><tr><td>分页</td><td>limit ≤ 100，offset ≤ 10000</td><td>单次查询。</td></tr><tr><td>批量文档</td><td>1～500 篇，并受 1 MiB 请求体限制</td><td>一次 POST 数组。</td></tr><tr><td>排队输入</td><td>每线程池 16 MiB，加任务数容量限制</td><td>每个 HTTP worker 的各线程池；默认 capacity 256。</td></tr><tr><td>在途响应</td><td>32 MiB，大响应达到预算时背压</td><td>每个 HTTP worker；小型写入确认保留真实接收状态。</td></tr><tr><td>持久队列</td><td>10000 个操作 / 64 MiB 逻辑内容</td><td>整个服务共享；一批文档占一个队列操作，不是每篇一个。</td></tr><tr><td>HTTP I/O 超时</td><td>30 秒</td><td>网络 I/O，不是查询计算硬超时。</td></tr>
 </tbody></table></div>
 <p>上述字节预算是逻辑内容预算，不是进程 RSS 上限。JSON 解析、Xapian、词典、线程栈和网络缓冲还会使用额外内存。</p>
 <h3>尚未实现的主要能力</h3>
-<p>字段级 tokenizer、index=none/self/mixed/both 等完整索引控制；字段类型变更/删除及待生效 schema；多值数组；项目删除；同义词和项目词典管理；高亮/摘要、facets/collapse、地理与多字段排序；热搜/建议/拼音；自动归档和查询日志生产；项目级权限；持久请求幂等键与每查询硬超时。</p>
-<p>旧版字段类型 title/body/id 及 index、tokenizer、phrase、non_bool、cutlen 并非都已有同名新配置。当前 title 可用 text + weight=5 表达部分效果，body 可用 text 表达内容检索；摘要截取、独立位置开关和自定义词法仍需单独迁移。未实现不表示取消，也不要把旧 INI 配置直接发送给新 API。</p>
+<p>字段类型变更/删除及待生效 schema；多值数组；项目删除；同义词和项目词典管理；高亮/摘要、facets/collapse、地理与多字段排序；热搜/建议/拼音；自动归档和查询日志生产；项目级权限；持久请求幂等键与每查询硬超时。</p>
+<p>已恢复 id/title/body 的声明方式与 self/mixed/both/none，tokenizer 与 index_pos/weight 独立。旧 phrase 对应位置能力，旧 cutlen 摘要截取、任意 SDK 自定义 tokenizer 和正则切词仍未迁移；不要直接发送旧 INI 配置。</p>
 <p>已完成本机功能、并发与恢复测试，但尚未验证生产规模、Linux 长期负载、真实断电和各类文件系统故障。实际部署容量需要用自己的文档、查询和硬件测量。</p>
 </section>
 <footer>接口参数以当前服务的 <a href="/openapi.json">OpenAPI 规范</a>与实现为准。遇到操作问题，可从对应章节的 API 链接打开 Swagger UI，查看请求与响应。</footer>

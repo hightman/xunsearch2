@@ -39,7 +39,7 @@ inline void keys(const json &j, std::initializer_list<const char *> allowed) {
 }
 void valid_name(const std::string &s);
 std::string prefix(unsigned slot);
-json make_fields(const json &fields);
+json make_fields(const json &fields, unsigned first_vno = 0, bool project = true);
 json encode_document(const std::string &id, const json &values, const json &schema);
 json encode_fields(const json &values, const json &schema);
 fs::path database_path(const fs::path &root, const std::string &project, const std::string &db,

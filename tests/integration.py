@@ -23,12 +23,13 @@ import urllib.request
 
 BINARY = str(Path(sys.argv.pop(1)).resolve()) if len(sys.argv) > 1 else "./build/xunsearch2"
 FIELDS = [
-    {"name": "title", "type": "text", "weight": 5},
-    {"name": "body", "type": "text"},
-    {"name": "tag", "type": "keyword"},
-    {"name": "price", "type": "integer"},
-    {"name": "rating", "type": "float"},
-    {"name": "enabled", "type": "boolean"},
+    {"name": "id", "type": "id"},
+    {"name": "title", "type": "title"},
+    {"name": "body", "type": "body"},
+    {"name": "tag", "type": "string", "index": "self", "tokenizer": "full", "sortable": True, "weight": 0},
+    {"name": "price", "type": "numeric"},
+    {"name": "rating", "type": "numeric"},
+    {"name": "enabled", "type": "string", "index": "self", "tokenizer": "full", "sortable": True, "weight": 0},
 ]
 
 
@@ -139,8 +140,8 @@ class Integration(unittest.TestCase):
     def seed_internal(self, name, documents, role="archive"):
         # Maintenance fixture: construct privately, then publish its role after import completes.
         schema = self.service.request("GET", self.base + "/schema")
-        slots = {field["name"]: str(field["slot"]) for field in schema["fields"]}
-        payload = [{"id": document["id"], "values": {slots[key]: value for key, value in document.items() if key != "id"}} for document in documents]
+        slots = {field["name"]: str(field["vno"]) for field in schema["fields"]}
+        payload = [{"id": document["id"], "values": {slots[key]: value for key, value in document.items()}} for document in documents]
         path = Path(self.temp.name) / "metadata.sqlite3"
         with sqlite3.connect(path) as db:
             db.execute("INSERT INTO databases(project,name,role) VALUES('demo',?,'auxiliary')", (name,))
@@ -167,8 +168,8 @@ class Integration(unittest.TestCase):
         self.assertEqual(len(self.query('"南京大桥"')["hits"]), 1)
         self.assertEqual(len(self.query("title:南京大桥")["hits"]), 1)
         before = self.service.request("GET", self.base + "/schema")
-        after = self.service.request("PATCH", self.base + "/schema", {"rename": {"title": "subject"}, "add": [{"name": "extra", "type": "text"}]})
-        self.assertEqual(before["fields"][0]["slot"], after["fields"][0]["slot"])
+        after = self.service.request("PATCH", self.base + "/schema", {"rename": {"title": "subject"}, "add": [{"name": "extra", "type": "string", "index": "both"}]})
+        self.assertEqual(before["fields"][1]["vno"], after["fields"][1]["vno"])
         self.assertEqual(len(self.query("subject:南京大桥")["hits"]), 1)
         doc = self.service.request("GET", self.base + "/documents/1")
         self.assertEqual(doc["fields"]["subject"], "南京市长江大桥")
@@ -180,25 +181,25 @@ class Integration(unittest.TestCase):
         self.assertEqual(len(self.query("extra:新字段")["hits"]), 1)
 
     def test_project_search_includes_archive_and_excludes_logs(self):
-        self.put("same", {"title": "共同关键词", "tag": "MiXeD", "price": 9007199254740993, "rating": 1, "enabled": True})
+        self.put("same", {"title": "共同关键词", "tag": "MiXeD", "price": 20, "rating": 1, "enabled": "Y"})
         self.put("empty", {"title": "共同关键词", "tag": "", "price": -9223372036854775808})
         self.put("missing", {"title": "共同关键词"})
         self.wait()
         self.seed_internal("db-a", [
-            {"id": "archived", "title": "共同关键词", "tag": "mixed", "price": 9007199254740992, "rating": 1.0, "enabled": False},
+            {"id": "archived", "title": "共同关键词", "tag": "mixed", "price": 10, "rating": 1.0, "enabled": "N"},
             {"id": "same", "title": "过期关键词", "tag": "mixed", "price": -1},
         ])
         self.seed_internal("log", [{"id": "logged", "title": "共同关键词", "tag": "mixed", "price": 0}], role="log")
-        result = self.query("共同", filters=[{"field": "tag", "value": "mixed"}], sort={"field": "price", "order": "asc"})
+        result = self.query("共同", filters=[{"field": "tag", "term": "mixed"}], sort={"field": "price", "order": "asc"})
         self.assertEqual([h["id"] for h in result["hits"]], ["archived", "same"])
         self.assertTrue(all("database" not in hit for hit in result["hits"]))
         self.assertEqual(self.query("过期")["hits"], [])
-        result = self.query(filters=[{"field": "price", "from": 9007199254740993}])
+        result = self.query(filters=[{"field": "price", "from": 20}])
         self.assertEqual([h["id"] for h in result["hits"]], ["same"])
         self.assertEqual([h["id"] for h in self.query(filters=[{"field": "tag", "value": ""}])["hits"]], ["empty"])
         self.assertEqual(len(self.query(filters=[{"field": "rating", "value": 1.0}])["hits"]), 2)
-        self.assertEqual(len(self.query(filters=[{"field": "enabled", "value": True}])["hits"]), 1)
-        self.assertEqual(self.service.request("GET", self.base + "/documents/archived")["fields"]["price"], 9007199254740992)
+        self.assertEqual(len(self.query(filters=[{"field": "enabled", "value": "Y"}])["hits"]), 1)
+        self.assertEqual(self.service.request("GET", self.base + "/documents/archived")["fields"]["price"], 10)
         self.service.request("GET", self.base + "/documents/logged", expected=404)
         self.put("archived", {"title": "更新后的内容"})
         self.wait()
@@ -212,28 +213,156 @@ class Integration(unittest.TestCase):
         self.service.request("GET", self.base + "/documents/archived", expected=404)
 
     def test_flat_documents_and_business_id(self):
-        path = self.base + "/documents"
-        self.service.request("POST", path, {"id": "one", "title": "单篇"}, 202)
+        path = "/api/v1/projects/products"
+        self.service.request("PUT", path, {"fields": [{"name": "sku", "type": "id"}, {"name": "title", "type": "title"}]}, 201)
+        self.service.request("POST", path + "/documents", {"sku": "A-1", "title": "业务主键"}, 202)
+        self.service.request("PUT", path + "/documents/B-2", {"title": "URL主键"}, 202)
+        self.wait("products")
+        self.assertEqual(self.service.request("GET", path + "/documents/A-1")["fields"]["sku"], "A-1")
+        self.assertEqual(self.service.request("GET", path + "/documents/B-2")["fields"]["sku"], "B-2")
+        for body in ({"title": "missing"}, {"sku": 12}, [], [None], [{"sku": "x"}] * 501,
+                     [{"sku": "good"}, {"sku": "bad", "unknown": 1}], {"id": "wrong"}):
+            self.service.request("POST", path + "/documents", body, 400)
+        self.service.request("PUT", path + "/documents/A-1", {"sku": "different"}, 400)
+        self.service.request("POST", path + "/documents", {"sku": "wrapped", "fields": {"title": "old"}}, 400)
+        result = self.service.request("POST", path + "/search", {"query": "sku:A-1"})
+        self.assertEqual([hit["id"] for hit in result["hits"]], ["A-1"])
+        self.service.request("PATCH", path + "/schema", {"rename": {"sku": "product_id"}})
+        self.assertEqual(self.service.request("GET", path + "/documents/A-1")["fields"]["product_id"], "A-1")
+        self.service.request("POST", path + "/documents", {"sku": "old-name"}, 400)
+        self.service.request("POST", path + "/documents", {"product_id": "p3", "title": "新名称"}, 202)
+        self.wait("products")
+        self.service.request("GET", path + "/documents/good", expected=404)
+
+    def test_field_defaults_alias_overrides_and_validation(self):
+        path = '/api/v1/projects/defaults'
+        fields = [
+            {'name': 'key', 'type': 'id'}, {'name': 'headline', 'type': 'title'},
+            {'name': 'summary', 'type': 'body'},
+            {'name': 'other', 'type': 'title', 'index': 'self', 'weight': 2, 'index_pos': False, 'tokenizer': 'full'},
+            {'name': 'hidden'}, {'name': 'price', 'type': 'numeric'},
+        ]
+        schema = self.service.request('PUT', path, {'fields': fields}, 201)['schema']
+        actual = {f['name']: f for f in schema['fields']}
+        self.assertEqual([f['vno'] for f in schema['fields']], list(range(6)))
+        self.assertEqual((actual['headline']['type'], actual['headline']['index'], actual['headline']['weight'], actual['headline']['index_pos']), ('title', 'both', 5, True))
+        self.assertEqual((actual['summary']['index'], actual['summary']['weight'], actual['summary']['index_pos']), ('mixed', 1, True))
+        self.assertEqual((actual['other']['index'], actual['other']['weight'], actual['other']['index_pos']), ('self', 2, False))
+        self.assertEqual(actual['hidden']['index'], 'none')
+        self.assertTrue(actual['price']['sortable'])
+        self.assertNotIn('index', actual['price'])
+        self.assertNotIn('stored', actual['headline'])
+        # Updating the alias alone preserves all current effective settings.
+        changed = self.service.request('PATCH', path + '/schema', {'update': {'headline': {'type': 'string'}}})
+        self.assertEqual(changed['fields'][1]['type'], 'string')
+        self.service.request('PATCH', path + '/schema', {'update': {'headline': {'weight': 3}}}, 409)
+        self.assertEqual(self.service.request('GET', path + '/schema')['revision'], changed['revision'])
+        for invalid in (
+            [], [{'name': 'title', 'type': 'title'}],
+            [{'name': 'x', 'type': 'id'}, {'name': 'y', 'type': 'id'}],
+            [{'name': '_id', 'type': 'id'}],
+            [{'name': 'id', 'type': 'id', 'weight': 1}],
+            [{'name': 'id', 'type': 'id'}, {'name': 'x', 'type': 'numeric', 'index': 'none'}],
+            [{'name': 'id', 'type': 'id'}, {'name': 'x', 'stored': True}],
+            [{'name': 'id', 'type': 'id'}, {'name': 'x', 'with_pos': True}],
+            [{'name': 'id', 'type': 'id'}, {'name': 'x', 'comparable': True}],
+            [{'name': 'id', 'type': 'id'}, {'name': 'x', 'type': 'keyword'}],
+        ):
+            self.service.request('PUT', '/api/v1/projects/invalid', {'fields': invalid}, 400)
+        self.service.request('PATCH', path + '/schema', {'rename': {'headline': '_headline'}}, 400)
+        self.service.request('PATCH', path + '/schema', {'add': [{'name': '_extra'}]}, 400)
+
+    def test_tokenizers_codepoints_and_same_query_analysis(self):
+        self.service.request('PATCH', self.base + '/schema', {'add': [
+            {'name': 'splitter', 'index': 'self', 'tokenizer': 'split(,)', 'weight': 0},
+            {'name': 'colon', 'index': 'self', 'tokenizer': 'split(:)', 'weight': 0},
+            {'name': 'chunks', 'index': 'self', 'tokenizer': 'xlen(2)', 'weight': 0},
+            {'name': 'steps', 'index': 'self', 'tokenizer': 'xstep(2,4)', 'weight': 0},
+            {'name': 'fulltext', 'index': 'both', 'tokenizer': 'full', 'weight': 2},
+            {'name': 'silent', 'index': 'self', 'tokenizer': 'none'},
+        ]})
+        self.put('rules', {'splitter': 'red,blue', 'colon': 'a:b', 'chunks': '南京长江大桥', 'steps': '20261128', 'fulltext': '完整词语', 'silent': '不产生词'})
         self.wait()
-        self.assertEqual(self.service.request("GET", path + "/one")["id"], "one")
-        for body in ({"title": "missing"}, {"id": 12}, [], [None], [{"id": "x"}] * 501,
-                     [{"id": "good"}, {"id": "bad", "unknown": 1}]):
-            self.service.request("POST", path, body, 400)
-        self.service.request("PUT", path + "/one", {"id": "different"}, 400)
-        self.service.request("PUT", path + "/one", {"id": "one", "title": "一致"}, 202)
-        self.service.request("POST", path, {"id": "wrapped", "fields": {"title": "old"}}, 400)
-        self.service.request("PATCH", self.base + "/schema",
-                             {"add": [{"name": "id", "type": "integer"}]}, 400)
-        self.service.request("PATCH", self.base + "/schema",
-                             {"add": [{"name": "id", "type": "keyword"}]})
-        self.service.request("POST", path, [{"id": "A-1", "title": "业务标识"}], 202)
-        self.put("B-2", {"title": "URL标识"})
+        for query in ['splitter:red,blue', 'colon:"a:b"', 'chunks:南京长江', 'steps:202611', 'fulltext:完整词语']:
+            self.assertEqual([h['id'] for h in self.query(query)['hits']], ['rules'], query)
+        self.assertEqual(self.query(filters=[{'field': 'chunks', 'term': '京长'}])['hits'], [])
+        self.assertEqual(len(self.query(filters=[{'field': 'steps', 'term': '2026'}])['hits']), 1)
+        self.assertEqual(len(self.query('完整词语')['hits']), 1)
+        self.put('long_default', {'title': '南京', 'fulltext': 'short'})
         self.wait()
-        self.assertEqual(self.service.request("GET", path + "/A-1")["fields"]["id"], "A-1")
-        self.assertEqual(self.service.request("GET", path + "/B-2")["fields"]["id"], "B-2")
-        hits = self.query(filters=[{"field": "id", "value": "A-1"}])["hits"]
-        self.assertEqual([hit["id"] for hit in hits], ["A-1"])
-        self.service.request("GET", path + "/good", expected=404)
+        self.assertEqual([h['id'] for h in self.query('南京' * 100)['hits']], ['long_default'])
+        self.assertEqual(self.query('silent:不产生词')['hits'], [])
+        for definition in ['split()', 'xlen(0)', 'xlen(2,3)', 'xstep(1,0)', 'xstep(1,2,3)', 'chunks(2)', 'prefixes(2)', 'full(x)', 'xlen(2', 'default()', 'split:,']:
+            self.service.request('PATCH', self.base + '/schema', {'add': [{'name': 'invalid', 'index': 'self', 'tokenizer': definition}]}, 400)
+
+    def test_index_routes_and_sortable_are_independent(self):
+        self.service.request('PATCH', self.base + '/schema', {'add': [
+            {'name': 'self_only', 'index': 'self'}, {'name': 'mixed_only', 'index': 'mixed'},
+            {'name': 'none_only'}, {'name': 'ordered', 'sortable': True},
+            {'name': 'date', 'sortable': True, 'index': 'self', 'tokenizer': 'xstep(2,4)', 'weight': 0},
+        ]})
+        self.put('first', {'self_only': '独立检索', 'mixed_only': '联合检索', 'none_only': '不可检索', 'ordered': '', 'date': '20260101'})
+        self.put('second', {'ordered': 'b', 'date': '20261128'})
+        self.put('missing', {'ordered': None})
+        self.wait()
+        self.assertEqual(self.query('独立检索')['hits'], [])
+        self.assertEqual(len(self.query('self_only:独立检索')['hits']), 1)
+        self.assertEqual(len(self.query('联合检索')['hits']), 1)
+        self.assertEqual(self.query('不可检索')['hits'], [])
+        for name in ['mixed_only', 'none_only', 'price']:
+            self.service.request('POST', self.base + '/search', {'query': name + ':x'}, 400)
+        self.assertEqual([h['id'] for h in self.query(filters=[{'field': 'ordered', 'value': ''}])['hits']], ['first'])
+        self.assertEqual([h['id'] for h in self.query(filters=[{'field': 'date', 'from': '20260101', 'to': '20261231'}], sort={'field': 'date'})['hits']], ['first', 'second'])
+        self.assertEqual(len(self.query('date:2026')['hits']), 2)
+        self.service.request('POST', self.base + '/search', {'sort': {'field': 'self_only'}}, 400)
+        self.service.request('POST', self.base + '/search', {'filters': [{'field': 'self_only', 'value': '独立检索'}]}, 400)
+        self.service.request('POST', self.base + '/search', {'filters': [{'field': 'ordered', 'term': 'b'}]}, 400)
+        self.assertEqual(self.service.request('GET', self.base + '/documents/first')['fields']['none_only'], '不可检索')
+        self.assertNotIn('ordered', self.service.request('GET', self.base + '/documents/missing')['fields'])
+
+    def test_positions_weight_and_supplemental_index(self):
+        self.service.request('PATCH', self.base + '/schema', {'add': [
+            {'name': 'nopos', 'type': 'title', 'index': 'self', 'index_pos': False},
+            {'name': 'boolpos', 'type': 'title', 'index': 'self', 'weight': 0},
+            {'name': 'tag_terms', 'index': 'self', 'tokenizer': 'split(,)', 'weight': 0},
+        ]})
+        self.put('extras', {'title': '原始标题', 'body': None, 'nopos': 'alpha beta', 'boolpos': 'alpha beta', 'tag_terms': None,
+                            '_index': {'title': {'terms': ['金陵', {'term': 'nanjing', 'weight': 2}], 'texts': ['六朝古都旅游']},
+                                       'body': {'texts': ['仅用于索引的补充正文']}, 'tag_terms': {'texts': ['red,blue'], 'terms': ['/a', '/a/b', '/a/b/c']}}})
+        self.wait()
+        self.assertGreater(self.query('nopos:alpha')['hits'][0]['weight'], 0)
+        self.assertEqual(self.query('boolpos:alpha')['hits'][0]['weight'], 0)
+        self.assertEqual(len(self.query('boolpos:"alpha beta"')['hits']), 1)
+        self.assertEqual(len(self.query('boolpos:alpha NEAR boolpos:beta')['hits']), 1)
+        self.service.request('POST', self.base + '/search', {'query': 'nopos:alpha NEAR nopos:beta'}, 400)
+        self.service.request('POST', self.base + '/search', {'query': 'nopos:"alpha beta"'}, 400)
+        for query in ['title:金陵', 'title:六朝古都', '仅用于索引', 'tag_terms:red,blue', 'tag_terms:"/a/b"']:
+            self.assertEqual(len(self.query(query)['hits']), 1, query)
+        document = self.service.request('GET', self.base + '/documents/extras')['fields']
+        self.assertEqual(document['title'], '原始标题')
+        self.assertNotIn('body', document)
+        self.assertNotIn('tag_terms', document)
+        self.assertNotIn('_index', document)
+        for extra in [{'id': {'terms': ['fake']}}, {'price': {'terms': ['100']}}, {'title': {'terms': ['']}}, {'title': {'terms': ['\x01evil']}}, {'tag_terms': {'texts': [None]}}]:
+            self.put_invalid_extra(extra)
+        self.put('extras', {'title': '替换标题'})
+        self.wait()
+        self.assertEqual(self.query('title:金陵')['hits'], [])
+        self.assertEqual(self.query('tag_terms:red')['hits'], [])
+
+    def put_invalid_extra(self, extra):
+        self.service.request('PUT', self.base + '/documents/invalid', {'_index': extra}, 400)
+
+    def test_numeric_results_keep_source_value_not_decoded_double(self):
+        self.put('large', {'price': 9007199254740993})
+        self.put('adjacent', {'price': 9007199254740992})
+        self.wait()
+        self.assertEqual(self.service.request('GET', self.base + '/documents/large')['fields']['price'], 9007199254740993)
+        hits = self.query(filters=[{'field': 'price', 'value': 9007199254740993}])['hits']
+        self.assertEqual(len(hits), 2)  # The sortable representation intentionally has double precision.
+        self.assertEqual({h['id']: h['fields']['price'] for h in hits}['large'], 9007199254740993)
+        self.service.request('PUT', self.base + '/documents/bad', {'price': True}, 400)
+        self.service.request('PUT', self.base + '/documents/bad', {'price': '100'}, 400)
 
     def test_batch_validation_is_atomic_and_delete_idempotent(self):
         path = self.base + "/documents"
@@ -438,7 +567,7 @@ class Integration(unittest.TestCase):
         self.assertNotIn("databases", project)
         self.assertNotIn("default_database", project)
         self.service.request("POST", self.base + "/search", {"filters": [{"field": "tag", "value": None}]}, 400)
-        self.service.request("PUT", self.base + "/documents/1", {"price": 9223372036854775808}, 400)
+        self.service.request("PUT", self.base + "/documents/1", {"price": "100"}, 400)
         # Send headers only: libevent rejects an oversized Content-Length before reading its body.
         with socket.create_connection(("127.0.0.1", self.service.port), timeout=10) as sock:
             sock.sendall(f"PUT {self.base}/documents/1 HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 1048577\r\n\r\n".encode())

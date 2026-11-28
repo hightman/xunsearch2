@@ -3,7 +3,7 @@
   "info": {
     "title": "xunsearch2 HTTP API",
     "version": "0.1.0",
-    "description": "内网全文检索服务。按项目管理字段、写入文档和检索。写入返回 202 表示已持久化入队，不保证立即可检索；重建期间继续检索旧索引。当前为开发预览，类型变更与字段删除暂未实现。完整限制见 /docs/。"
+    "description": "字段模型 format=2：id/string/numeric，title/body 为可覆盖默认值别名。index、tokenizer、index_pos、weight、sortable 分离；所有非 null 业务原值保存返回，补充索引使用 _index。写入返回 202 表示持久入队，检索不等待。完整说明见 /docs/。"
   },
   "security": [
     {
@@ -40,7 +40,8 @@
         },
         "tags": [
           "项目"
-        ]
+        ],
+        "operationId": "listProjects"
       }
     },
     "/api/v1/projects/{project}": {
@@ -89,17 +90,33 @@
               "example": {
                 "fields": [
                   {
+                    "name": "article_id",
+                    "type": "id"
+                  },
+                  {
                     "name": "title",
-                    "type": "text",
-                    "weight": 5
+                    "type": "title"
+                  },
+                  {
+                    "name": "body",
+                    "type": "body"
                   },
                   {
                     "name": "category",
-                    "type": "keyword"
+                    "index": "self",
+                    "tokenizer": "full",
+                    "weight": 0
                   },
                   {
                     "name": "price",
-                    "type": "integer"
+                    "type": "numeric"
+                  },
+                  {
+                    "name": "published",
+                    "index": "self",
+                    "tokenizer": "xstep(2,4)",
+                    "sortable": true,
+                    "weight": 0
                   }
                 ]
               }
@@ -108,7 +125,8 @@
         },
         "tags": [
           "项目"
-        ]
+        ],
+        "operationId": "createProject"
       },
       "get": {
         "summary": "查看项目配置与状态",
@@ -147,7 +165,8 @@
         },
         "tags": [
           "项目"
-        ]
+        ],
+        "operationId": "getProject"
       }
     },
     "/api/v1/projects/{project}/schema": {
@@ -188,7 +207,8 @@
         },
         "tags": [
           "字段"
-        ]
+        ],
+        "operationId": "getSchema"
       },
       "patch": {
         "summary": "新增或改名字段",
@@ -235,17 +255,23 @@
               "example": {
                 "add": [
                   {
-                    "name": "body",
-                    "type": "text"
+                    "name": "tags",
+                    "index": "self",
+                    "tokenizer": "split(,)",
+                    "weight": 0
                   }
-                ]
+                ],
+                "rename": {
+                  "title": "subject"
+                }
               }
             }
           }
         },
         "tags": [
           "字段"
-        ]
+        ],
+        "operationId": "patchSchema"
       }
     },
     "/api/v1/projects/{project}/search": {
@@ -291,17 +317,56 @@
               "schema": {
                 "$ref": "#/components/schemas/Search"
               },
-              "example": {
-                "query": "南京大桥",
-                "limit": 10,
-                "offset": 0
+              "examples": {
+                "text": {
+                  "summary": "中文全文检索",
+                  "value": {
+                    "query": "南京大桥",
+                    "limit": 10
+                  }
+                },
+                "terms": {
+                  "summary": "词项过滤 + 数值范围排序",
+                  "value": {
+                    "query": "",
+                    "filters": [
+                      {
+                        "field": "category",
+                        "term": "travel"
+                      },
+                      {
+                        "field": "price",
+                        "from": 5000,
+                        "to": 15000
+                      }
+                    ],
+                    "sort": {
+                      "field": "price",
+                      "order": "asc"
+                    }
+                  }
+                },
+                "date": {
+                  "summary": "日期码点前缀 + 字符串范围",
+                  "value": {
+                    "query": "published:2026",
+                    "filters": [
+                      {
+                        "field": "published",
+                        "from": "20260101",
+                        "to": "20261231"
+                      }
+                    ]
+                  }
+                }
               }
             }
           }
         },
         "tags": [
           "检索"
-        ]
+        ],
+        "operationId": "searchProject"
       }
     },
     "/api/v1/projects/{project}/status": {
@@ -342,7 +407,8 @@
         },
         "tags": [
           "重建与进度"
-        ]
+        ],
+        "operationId": "getProjectStatus"
       }
     },
     "/api/v1/projects/{project}/documents/{id}": {
@@ -398,17 +464,20 @@
                 "$ref": "#/components/schemas/DocumentFields"
               },
               "example": {
-                "id": "1",
+                "article_id": "1",
                 "title": "南京市长江大桥",
+                "body": "南京旅行与大桥参观指南",
                 "category": "travel",
-                "price": 100
+                "price": 10000,
+                "published": "20261128"
               }
             }
           }
         },
         "tags": [
           "文档"
-        ]
+        ],
+        "operationId": "putDocument"
       },
       "delete": {
         "summary": "按 ID 删除文档",
@@ -456,7 +525,8 @@
         },
         "tags": [
           "文档"
-        ]
+        ],
+        "operationId": "deleteDocument"
       },
       "get": {
         "summary": "读取已提交文档",
@@ -504,7 +574,8 @@
         },
         "tags": [
           "文档"
-        ]
+        ],
+        "operationId": "getDocument"
       }
     },
     "/api/v1/projects/{project}/rebuild": {
@@ -572,7 +643,8 @@
         },
         "tags": [
           "重建与进度"
-        ]
+        ],
+        "operationId": "rebuildProject"
       }
     },
     "/api/v1/projects/{project}/retry": {
@@ -627,7 +699,8 @@
         },
         "tags": [
           "重建与进度"
-        ]
+        ],
+        "operationId": "retryProject"
       }
     },
     "/health/live": {
@@ -658,7 +731,8 @@
         },
         "tags": [
           "服务"
-        ]
+        ],
+        "operationId": "healthLive"
       }
     },
     "/health/ready": {
@@ -689,7 +763,8 @@
         },
         "tags": [
           "服务"
-        ]
+        ],
+        "operationId": "healthReady"
       }
     },
     "/docs/": {
@@ -709,7 +784,8 @@
         },
         "tags": [
           "服务"
-        ]
+        ],
+        "operationId": "getHelp"
       }
     },
     "/openapi.json": {
@@ -729,7 +805,8 @@
         },
         "tags": [
           "服务"
-        ]
+        ],
+        "operationId": "getOpenApi"
       }
     },
     "/api/v1/projects/{project}/documents": {
@@ -777,30 +854,58 @@
               },
               "examples": {
                 "single": {
-                  "summary": "单篇文档",
+                  "summary": "单篇文档（article_id 为项目主键）",
                   "value": {
-                    "id": "1",
+                    "article_id": "1",
                     "title": "南京市长江大桥",
+                    "body": "南京旅行与大桥参观指南",
                     "category": "travel",
-                    "price": 100
+                    "price": 10000,
+                    "published": "20261128"
                   }
                 },
                 "batch": {
                   "summary": "多篇文档",
                   "value": [
                     {
-                      "id": "1",
+                      "article_id": "1",
                       "title": "南京市长江大桥",
+                      "body": "南京旅行与大桥参观指南",
                       "category": "travel",
-                      "price": 100
+                      "price": 10000,
+                      "published": "20261128"
                     },
                     {
-                      "id": "2",
-                      "title": "杭州西湖风景区",
+                      "article_id": "2",
+                      "title": "杭州西湖导览",
+                      "body": "南京旅行与大桥参观指南",
                       "category": "travel",
-                      "price": 80
+                      "price": 8000,
+                      "published": "20261128"
                     }
                   ]
+                },
+                "extra": {
+                  "summary": "原值为 null，仅添加索引；texts 使用字段 tokenizer",
+                  "value": {
+                    "article_id": "3",
+                    "title": "规则索引示例",
+                    "body": null,
+                    "_index": {
+                      "body": {
+                        "texts": [
+                          "仅用于索引的补充正文"
+                        ]
+                      },
+                      "category": {
+                        "terms": [
+                          "/a",
+                          "/a/b",
+                          "/a/b/c"
+                        ]
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -808,7 +913,8 @@
         },
         "tags": [
           "文档"
-        ]
+        ],
+        "operationId": "postDocuments"
       }
     }
   },
@@ -826,59 +932,81 @@
         "properties": {
           "name": {
             "type": "string",
-            "pattern": "^[a-z0-9_-]{1,64}$"
+            "pattern": "^[a-z0-9-][a-z0-9_-]{0,63}$",
+            "description": "业务字段名，1～64 个 ASCII 字符，不得以 _ 开头；项目内唯一。"
           },
           "type": {
             "type": "string",
             "enum": [
-              "text",
-              "keyword",
-              "integer",
-              "float",
-              "boolean"
-            ]
+              "id",
+              "string",
+              "numeric",
+              "title",
+              "body"
+            ],
+            "default": "string",
+            "description": "首字段必须为唯一的 id；title/body 是 string 的默认值别名，可显式覆盖其他属性。"
           },
-          "stored": {
-            "type": "boolean",
-            "default": true
+          "index": {
+            "type": "string",
+            "enum": [
+              "none",
+              "self",
+              "mixed",
+              "both"
+            ],
+            "description": "仅字符串可配置。string 默认 none，title 默认 both，body 默认 mixed，id 固定 self；numeric 禁止此属性。"
           },
-          "search": {
-            "type": "boolean"
+          "tokenizer": {
+            "type": "string",
+            "example": "split(,)",
+            "description": "字符串规则：default/full/none/split(分隔串)/xlen(长度)/xstep(步长,起始长度)。省略为 default；id 固定 full。参数按 Unicode 码点，split 保留参数空白。"
           },
           "weight": {
             "type": "integer",
-            "minimum": 1,
-            "maximum": 63
+            "minimum": 0,
+            "maximum": 63,
+            "description": "仅字符串词项评分权重。通常默认 1，title 默认 5，id 固定 0。0 不贡献评分，但不会自动关闭 index_pos。"
+          },
+          "index_pos": {
+            "type": "boolean",
+            "description": "保存词位置，独立于评分。title/body 默认 true（即使显式换了 tokenizer）；普通 string 的 default 分词默认 true，规则分词默认 false；id 固定 false；numeric 禁止此属性。"
+          },
+          "sortable": {
+            "type": "boolean",
+            "description": "建立有序值，供等值/范围条件和排序。numeric 默认 true，其他默认 false。结果始终从 get_data 返回非 null 业务原值，不反解有序编码。"
           }
         },
         "required": [
-          "name",
-          "type"
+          "name"
         ],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "无 stored/search/comparable/with_pos/positions 配置。所有已提交的非 null 业务值均保存并可返回。默认值先按 type 展开，再应用显式属性；返回保留 title/body 别名。"
       },
       "CreateProject": {
         "type": "object",
         "properties": {
           "fields": {
             "type": "array",
-            "maxItems": 255,
+            "maxItems": 1024,
             "items": {
               "$ref": "#/components/schemas/Field"
-            }
+            },
+            "minItems": 1
           }
         },
         "required": [
           "fields"
         ],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "fields 按声明顺序分配固定 vno，首字段必须且仅能有一个 type=id。旧预览字段格式不兼容，需新数据目录并从源数据重建。"
       },
       "SchemaPatch": {
         "type": "object",
         "properties": {
           "add": {
             "type": "array",
-            "maxItems": 255,
+            "maxItems": 1024,
             "items": {
               "$ref": "#/components/schemas/Field"
             }
@@ -888,57 +1016,52 @@
             "additionalProperties": {
               "type": "string"
             }
+          },
+          "update": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FieldUpdate"
+            }
           }
         },
         "required": [],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "处理顺序 rename → update → add；原子更新。改名保留 vno，旧名字不保留别名。新增字段不自动回填。"
       },
       "DocumentFields": {
         "type": "object",
-        "description": "Document object with declared fields; optional string id must match URL ID. If id is declared in schema it is populated from URL when absent. null means missing for other fields. PUT replaces the entire document.",
+        "properties": {
+          "_index": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SupplementalIndex"
+            }
+          }
+        },
         "additionalProperties": {
-          "nullable": true
-        }
+          "nullable": true,
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "description": "平铺业务文档，字段必须在项目 schema 中声明。POST 必须包含项目的主键业务字段；PUT 可省略，由 URL 补入，提供时必须一致。缺失/null 不保存原值，非 null 原值自动保存返回。_index 是保留协议属性，不返回；其他未知 _ 属性拒绝。整篇 upsert 同时替换原值及补充索引。"
       },
       "Batch": {
         "oneOf": [
           {
-            "type": "object",
-            "properties": {
-              "id": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 180
-              }
-            },
-            "required": [
-              "id"
-            ],
-            "additionalProperties": {
-              "nullable": true
-            },
-            "description": "Flat document object: id plus fields declared by the project schema. ID is a nonempty string of at most 180 bytes without NUL."
+            "$ref": "#/components/schemas/DocumentFields"
           },
           {
             "type": "array",
             "minItems": 1,
             "maxItems": 500,
             "items": {
-              "type": "object",
-              "properties": {
-                "id": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 180
-                }
-              },
-              "required": [
-                "id"
-              ],
-              "additionalProperties": {
-                "nullable": true
-              },
-              "description": "Flat document object: id plus fields declared by the project schema. ID is a nonempty string of at most 180 bytes without NUL."
+              "$ref": "#/components/schemas/DocumentFields"
             }
           }
         ]
@@ -950,15 +1073,48 @@
             "type": "string"
           },
           "value": {
-            "nullable": false
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "description": "要求 sortable=true，类型跟随字段；字符串按原值字节序，numeric 按 double。from/to 包含边界。"
           },
-          "from": {},
-          "to": {}
+          "from": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "description": "要求 sortable=true，类型跟随字段；字符串按原值字节序，numeric 按 double。from/to 包含边界。"
+          },
+          "to": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "description": "要求 sortable=true，类型跟随字段；字符串按原值字节序，numeric 按 double。from/to 包含边界。"
+          },
+          "term": {
+            "type": "string",
+            "description": "已确定的单个词项，不再分词，要求 index=self/both。id 精确区分大小写，其他词项统一 Unicode 小写。"
+          }
         },
         "required": [
           "field"
         ],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "每项选择 term、value 或 from/to 之一，不得混用；条件间 AND，不贡献评分。缺失字段不匹配。"
       },
       "Search": {
         "type": "object",
@@ -1005,7 +1161,8 @@
             "required": [
               "field"
             ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "description": "要求目标字段 sortable=true；按有序值排序，同值再按相关性。"
           }
         },
         "required": [],
@@ -1055,6 +1212,101 @@
           "error"
         ],
         "additionalProperties": false
+      },
+      "FieldUpdate": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "id",
+              "string",
+              "numeric",
+              "title",
+              "body"
+            ],
+            "default": "string",
+            "description": "首字段必须为唯一的 id；title/body 是 string 的默认值别名，可显式覆盖其他属性。"
+          },
+          "index": {
+            "type": "string",
+            "enum": [
+              "none",
+              "self",
+              "mixed",
+              "both"
+            ],
+            "description": "仅字符串可配置。string 默认 none，title 默认 both，body 默认 mixed，id 固定 self；numeric 禁止此属性。"
+          },
+          "tokenizer": {
+            "type": "string",
+            "example": "split(,)",
+            "description": "字符串规则：default/full/none/split(分隔串)/xlen(长度)/xstep(步长,起始长度)。省略为 default；id 固定 full。参数按 Unicode 码点，split 保留参数空白。"
+          },
+          "weight": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 63,
+            "description": "仅字符串词项评分权重。通常默认 1，title 默认 5，id 固定 0。0 不贡献评分，但不会自动关闭 index_pos。"
+          },
+          "index_pos": {
+            "type": "boolean",
+            "description": "保存词位置，独立于评分。title/body 默认 true（即使显式换了 tokenizer）；普通 string 的 default 分词默认 true，规则分词默认 false；id 固定 false；numeric 禁止此属性。"
+          },
+          "sortable": {
+            "type": "boolean",
+            "description": "建立有序值，供等值/范围条件和排序。numeric 默认 true，其他默认 false。结果始终从 get_data 返回非 null 业务原值，不反解有序编码。"
+          }
+        },
+        "additionalProperties": false,
+        "description": "部分更新保留未提供的现有有效属性；仅允许展开后行为不变的更新（如别名标签变化）。行为变化返回 409 rebuild_required，目标 schema 重建尚未实现。"
+      },
+      "SupplementalIndex": {
+        "type": "object",
+        "properties": {
+          "terms": {
+            "type": "array",
+            "maxItems": 1024,
+            "items": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "1～180 UTF-8 字节，无控制字符"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "term": {
+                      "type": "string"
+                    },
+                    "weight": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 63,
+                      "default": 1
+                    }
+                  },
+                  "required": [
+                    "term"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "description": "直接增加词项，不再分词，不生成位置；目标字段权重乘以词项权重。"
+          },
+          "texts": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "type": "string"
+            },
+            "description": "按目标字段定义的 tokenizer、index、weight、index_pos 处理，绝非强制 scws2；不作为原值返回。"
+          }
+        },
+        "additionalProperties": false,
+        "description": "只能用于 index 非 none 的普通字符串或 title/body 字段，不允许 id/numeric；terms/texts 至少提供一项。"
       }
     }
   },

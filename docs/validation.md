@@ -108,3 +108,17 @@ Release 构建成功，22 项 HTTP 集成用例与原生分词上下文测试通
 从 HTML 直接提取快速开始的 curl 请求，在独立临时服务执行项目创建（201）、批量写入（202）、进度读取、中文查询和文档读取（200）；验证 sequence 返回格式、预期 p1 命中。继续执行文档中的字段 add/rename 示例，核对 revision 增长、slot 不变和已存文档按新字段名返回；确认 tokenizer 属性当前被 400 拒绝。调用旧 PHP tokenizer 类核验 full/none/split/regex/xlen/xstep 的示例输出，未在本轮实现字段级 tokenizer。
 
 Release 构建通过，本地 8380 样例重启后返回的手册与源码字节一致，demo 原有文档保留。浏览器验证目录跳转、创建项目链接直达已展开的 Swagger 操作；检查 390 与 1280 像素布局无页面横向溢出，代码块独立滚动。本轮只有文档变更，未重复压力测试或完整服务回归。
+
+## 2026-11-28 字段模型 format=2
+
+基础类型收敛为 id/string/numeric，恢复可覆盖的 title/body 默认值别名。首字段为唯一业务主键，名称任意；title/body 默认 index_pos=true，显式属性优先。index=none/self/mixed/both，sortable 控制有序值，index_pos 与 weight 独立。所有非 null 原值保存返回，移除 stored；业务字段禁止 `_` 开头。tokenizer 采用 default/full/none/split(...)/xlen(...)/xstep(步长,起始长度)，长度按 Unicode 码点。补充 terms 直接索引，texts 使用字段定义的 tokenizer；null/缺失原值不返回，但可通过 _index 检索。目录层级由调用方拆分后提交补充词。
+
+字段计划按完整 schema 缓存，最多 64 个配置条目；mixed 检索最多 16 种不同 tokenizer 配置，避免单次查询无界展开。字段查询保护主键原值、标点与业务字段名，不让 QueryParser 改写业务 ID；默认混合区按参与的规则构造候选并去重。内部词项命名空间与业务词隔离，有序值区分缺失与空字符串。numeric 比较使用 double 编码，返回原值直接来自 get_data，验证大整数原值保持而比较仍遵循 double 边界。
+
+验证：Release 和 ASan/UBSan 的 CTest 均通过，包含 27 项 HTTP 集成用例及原生 scws2 上下文测试。覆盖别名默认/覆盖、主键名及改名、禁止属性、码点分块/步长、字段与混合区、词项/有序值过滤、空值、短语/NEAR、零权重评分、补充词/文本及整篇替换，并保留并发、背压、进程崩溃恢复和重建回收验证。storage_bench 目标同步新模型并构建通过。
+
+从手册 HTML 直接提取 curl 示例，在临时服务跑通创建/写入/状态/中文检索/读取，并执行字段改名、null 正文补充索引和目录词匹配。检查 32 个短格式 Swagger API 深链接与目录锚点；为操作设置固定 operationId，避免自动生成标识的深链接弃用问题。浏览器核验 schema 返回、最终字段属性表及 null/_index 说明。
+
+本机 Darwin arm64、500 篇种子文档，64 并发、1200 请求（80% 中文检索、20% 持久写入）：960 个 200、240 个 202，全部写入处理完成；报告见 [字段模型冒烟](load-smoke-field-model-v2.json)。该短时冒烟不代表生产容量。未重复真实断电或生产规模验证。
+
+新格式不重解释旧 schema/索引。原本地样例数据保留，新服务根目录为 data/field-model-v2，端口仍 8380，demo 使用 article_id 主键；同结构重建仍可用，改变有效字段行为的目标 schema 重建尚未实现，明确返回 rebuild_required。所有相关手册与 OpenAPI 已同步。

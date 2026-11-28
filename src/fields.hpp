@@ -1,0 +1,38 @@
+#pragma once
+#include "core.hpp"
+#include <memory>
+#include <unordered_map>
+namespace xs {
+enum class TokenKind { Default, Full, None, Split, Xlen, Xstep };
+struct Tokenizer {
+    TokenKind kind = TokenKind::Default;
+    std::string separator;
+    unsigned length = 2, start = 2;
+    std::string canonical = "default";
+};
+Tokenizer parse_tokenizer(const std::string &definition);
+std::vector<std::string> tokenize(const Tokenizer &tokenizer, const std::string &text);
+void valid_field_name(const std::string &name);
+void valid_id(const std::string &id);
+void valid_literal_term(const std::string &term);
+std::string key_term(const std::string &id);
+std::string presence_term(unsigned vno);
+struct Field {
+    std::string name, type, index;
+    unsigned vno = 0, weight = 1;
+    bool sortable = false, index_pos = true;
+    Tokenizer tokenizer;
+    bool self() const { return index == "self" || index == "both"; }
+    bool mixed() const { return index == "mixed" || index == "both"; }
+    bool numeric() const { return type == "numeric"; }
+    bool primary() const { return type == "id"; }
+};
+struct FieldPlan {
+    std::vector<Field> fields;
+    std::unordered_map<std::string, std::size_t> names;
+    const Field &at(const std::string &name) const;
+};
+std::shared_ptr<const FieldPlan> field_plan(const json &schema);
+json normalize_field(const json &input, unsigned vno);
+bool same_field_behavior(json left, json right);
+} // namespace xs

@@ -12,7 +12,7 @@
 - 面向内网，鉴权保持简单，可用 Basic Authorization 区分全局管理与项目权限。
 - 项目及字段配置存放于服务端，SDK 不再负责字段编号、索引布局和搜索字段管理。
 - 配置、库状态与进度等现有元数据暂时继续保留 SQLite；文档队列格式单独评估，不整体迁移存储。
-- 运行中支持新增与改名字段；字段内部标识保持稳定。新增不自动回填旧文档，改变类型或删除已有字段按重建流程处理。
+- 运行中支持新增与改名字段；字段内部 vno 保持稳定。新增不自动回填旧文档，改变类型或删除已有字段按重建流程处理。
 - 通过 REST API 管理项目、写入文档和执行检索，封装 Xapian 操作；搜索线程池纳入设计。
 - 保留独立 importer，单库单点写入、多库并行。
 - 项目对外是一个检索整体，内部保留多库及联合检索，不提供外部选库接口。
@@ -40,15 +40,15 @@ ctest --test-dir build --output-on-failure
 ./build/xunsearch2 --data ./data --host 127.0.0.1 --port 8380
 ```
 
-`XAPIAN_ROOT` 指向安装前缀，不是补丁源码目录；不指定时从 PATH 查找 `xapian-config`。可用 `-DSCWS2_ROOT=/path/to/scws2` 显式指定核心库安装前缀；Xapian 与本服务必须加载同一份 scws2 动态库，不能混用不一致的核心实例。配置阶段检查补丁 API 及 `scws2_clone` 的声明/链接，运行时检查默认词典加载与克隆。服务启动后访问 [本机帮助](http://127.0.0.1:8380/docs/) 、[Swagger UI 调试台](http://127.0.0.1:8380/docs/api/) 和 [OpenAPI](http://127.0.0.1:8380/openapi.json)，资源内嵌在二进制中。
+`XAPIAN_ROOT` 指向安装前缀，不是补丁源码目录；不指定时从 PATH 查找 `xapian-config`。可用 `-DSCWS2_ROOT=/path/to/scws2` 显式指定核心库安装前缀；Xapian 与本服务必须加载同一份 scws2 动态库，不能混用不一致的核心实例。配置阶段检查补丁 API 及 `scws2_clone` 的声明/链接，运行时检查默认词典加载与克隆。服务启动后访问 [本机帮助](http://127.0.0.1:8380/docs/) 、[Swagger UI 调试台](http://127.0.0.1:8380/docs/api/) 和 [OpenAPI](http://127.0.0.1:8380/openapi.json)，资源内嵌在二进制中。本轮运行中的本地 demo 使用 `data/field-model-v2`，此前预览数据保留在 `data` 根目录。
 
 默认监听 `127.0.0.1:8380`。默认启动 2 个 HTTP worker，每个 worker 为 4 查询线程、2 IPC 转发线程；协调进程有 1 个串行写线程，最多同时运行 4 个 importer。可用 `--workers` 等参数调整。默认不启用鉴权。设置 `XS_ADMIN_USER` 与 `XS_ADMIN_PASSWORD` 可启用全局 Basic；项目级权限尚未实现。`--help` 列出线程、队列容量和 importer 数量选项；SIGTERM/SIGINT 先排空 HTTP worker，再停止协调进程/importer，未完成队列在重启后继续处理。master 自动补充退出的 worker/协调进程，替换启动失败时退避重试并保留健康进程；worker 与协调进程监测父进程退出，防止 master 异常退出后继续驻留。
 
 ## 已实现范围
 
-- 服务端项目与字段定义；字段新增、改名保持 slot/prefix 不变。当前类型为 text、keyword、integer、float、boolean，默认 stored=true，null 视为缺失，拒绝未知字段和数组。
-- 内部多库、项目内唯一的字符串文档 ID（1～180 字节，无 NUL）；POST /documents 接受包含 id 的单个平铺文档对象或对象数组；id 可同时声明为 text/keyword 业务字段，单篇正文 id 必须与 URL 一致。整篇 upsert、幂等 delete、读取已提交的存储字段及整批校验/事务写入。
-- 中文查询、基本布尔/短语语法、字段全文查询、多库联合查询、精确/范围过滤、非文本单字段排序和分页。默认 AND，自动联合项目有效索引并排除内部日志，结果提供计数估计上下界，不暴露库名。
+- 服务端字段模型 format=2：id/string/numeric，title/body 为可显式覆盖的 string 默认值别名；固定 vno 与字段改名。index、tokenizer、index_pos、weight、sortable 独立，禁止业务字段以 `_` 开头。所有非 null 原值保存返回，没有 stored 配置。
+- 内部多库、项目内唯一的字符串主键（1～180 UTF-8 字节，无控制字符）；首字段必须 type=id，业务名称任意。POST /documents 接受包含业务主键的单个对象或数组，PUT 正文主键可省略，提供时必须与 URL 一致。整篇 upsert、幂等 delete、读取已提交的存储字段及整批校验/事务写入。
+- default/full/none/split(...)/xlen(...)/xstep(...) 字段分词、码点长度；`_index.terms/texts` 补充索引，texts 按字段 tokenizer 处理。中文布尔/位置查询、字段查询、词项过滤、有序值等值/范围过滤、单字段排序和分页。默认 AND，自动联合项目有效索引并排除内部日志，结果提供计数估计上下界，不暴露库名。
 - SQLite WAL/FULL 持久队列；SQLite 写事务集中在协调进程，HTTP worker 与 importer 只读元数据。每库一个独立 importer、不同库并行；Xapian 提交与内部检查点同事务，importer 报告提交进度后由协调进程回收队列。失败阻塞该库后续写入，支持状态查看与显式重试。
 - 沿用旧版写入路由的同结构重建；查询一直读旧库，finish 后切换，cancel 不发布新库，旧目录使用结束后清理。
 - 多个 HTTP worker 各有 libevent 事件循环与查询/IPC 转发线程池。变更经 Unix socket 交给协调进程，持久化确认后由原 worker 返回 202；网络事件线程不等待 IPC。支持有界排队、字节预算、503 背压、断连清理与单实例锁。
@@ -59,13 +59,15 @@ ctest --test-dir build --output-on-failure
 
 ## 当前限制与下一步
 
-尚未实现类型变更/字段删除所需的待生效 schema 与跨库升级；当前接口明确拒绝这些修改。字段级 tokenizer（full/none/split/xlen/xstep 等）、同义词、项目词典管理、高亮、facets/collapse、地理排序、拼音/热搜/建议、项目删除和项目级权限仍待迁移，不代表取消。
+当前字段模型与此前预览 schema/索引编码不兼容；旧项目返回 `409 schema_upgrade_required`。请使用新的 `--data` 目录创建项目并从源数据重新提交，不要直接编辑 SQLite 或让旧索引按新配置解释。历史验证记录中的旧接口/精度契约不代表当前实现。
+
+尚未实现类型变更/字段删除所需的待生效 schema 与跨库升级；当前接口明确拒绝这些修改。正则/任意自定义 tokenizer、同义词、项目词典管理、高亮、facets/collapse、地理排序、拼音/热搜/建议、项目删除和项目级权限仍待迁移，不代表取消。
 
 SQLite 负责配置和短队列事务，HTTP 事件线程不执行磁盘操作。当前由协调进程单线程执行 SQLite 变更，尚未给独立 HTTP 请求做组提交，也未完成大规模项目公平调度。Unix socket 采用长度分帧、请求 ID 和每个转发线程的持久连接；网络事件线程不等待，转发线程在非阻塞 socket 上通过 poll 等待结果。传输中断/超时后的写入结果可能未知，不自动重放，尚无持久请求幂等键。库与查询句柄暂按请求打开，无共享可变 QueryParser。查询按 HTTP worker 进程隔离，一个 worker 崩溃会使其连接失败，其余 worker 继续服务；尚无每查询独立进程或计算硬超时，HTTP I/O 超时不能代替计算取消。尚未验证 Linux、真实断电、长时间持续负载、大库容量或文件系统故障。
 
 ## 验证
 
-原生分词上下文测试覆盖 mmap/内存词典共享、模板释放后的克隆生命周期、并发克隆及配置隔离；HTTP 集成测试覆盖字段映射、中文索引、精确 int64、联合检索、批量原子性、并发顺序、连接复用与提前断开、过载背压、多项目独立写入、崩溃后队列恢复、导入失败/重试及重建切换/取消。可用以下方式启用本项目代码的 AddressSanitizer/UndefinedBehaviorSanitizer：
+原生分词上下文测试覆盖 mmap/内存词典共享、模板释放后的克隆生命周期、并发克隆及配置隔离；HTTP 集成测试覆盖字段映射、中文索引、数值原值与 double 比较边界、联合检索、批量原子性、并发顺序、连接复用与提前断开、过载背压、多项目独立写入、崩溃后队列恢复、导入失败/重试及重建切换/取消。可用以下方式启用本项目代码的 AddressSanitizer/UndefinedBehaviorSanitizer：
 
 ```sh
 cmake -S . -B build-asan -DXAPIAN_ROOT=/usr/local/xapian2 -DXS_SANITIZE=ON -DCMAKE_BUILD_TYPE=Debug

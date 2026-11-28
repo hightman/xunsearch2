@@ -10,8 +10,10 @@ int main(int argc, char **argv) {
         xs::json results = xs::json::array();
         constexpr int records = 1024;
         const xs::json schema = {
+            {"format", 2},
             {"revision", 1},
-            {"fields", xs::make_fields(xs::json::array({{{"name", "body"}, {"type", "text"}}}))}};
+            {"fields", xs::make_fields(xs::json::array({{{"name", "id"}, {"type", "id"}},
+                                                        {{"name", "body"}, {"type", "body"}}}))}};
         for (int group : {1, 16, 128}) {
             auto root = xs::fs::path(argv[1]) / std::to_string(group);
             if (xs::fs::exists(root))
@@ -27,8 +29,9 @@ int main(int argc, char **argv) {
             for (int first = 0; first < records; first += group) {
                 store.begin();
                 for (int i = first; i < std::min(first + group, records); ++i) {
-                    const xs::json document = {{"id", std::to_string(i)},
-                                               {"values", {{"0", std::string(1024, 'x')}}}};
+                    const xs::json document = {
+                        {"id", std::to_string(i)},
+                        {"values", {{"0", std::to_string(i)}, {"1", std::string(1024, 'x')}}}};
                     store.enqueue("bench", "default", 1, "upsert", xs::json::array({document}),
                                   schema);
                 }

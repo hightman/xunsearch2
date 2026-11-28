@@ -1,6 +1,7 @@
 #include "storage.hpp"
 #include "scws_context.hpp"
 #include "ipc.hpp"
+#include "fields.hpp"
 #include <xapian.h>
 #include <sys/file.h>
 #include <fcntl.h>
@@ -9,61 +10,296 @@
 #include <sstream>
 #include <iostream>
 #include <set>
+#include <map>
+#include <cctype>
 namespace xs {
 namespace {
-std::string value_encoding(const json &field, const json &value) {
-    auto type = field["type"].get<std::string>();
-    if (type == "integer") {
-        std::uint64_t bits =
-            static_cast<std::uint64_t>(value.get<std::int64_t>()) ^ (std::uint64_t(1) << 63);
-        std::ostringstream s;
-        s << std::hex << std::setfill('0') << std::setw(16) << bits;
-        return s.str();
+std::string value_encoding(const Field &field, const json &value) {
+    // A fixed presence byte makes the empty string distinct from an absent value.
+    return std::string(1, '\x01') + (field.numeric()
+                                         ? Xapian::sortable_serialise(value.get<double>())
+                                         : value.get<std::string>());
+}
+void index_text(Xapian::Document &doc, Xapian::TermGenerator &tg, const Field &field,
+                const std::string &text, const std::string &term_prefix) {
+    if (field.tokenizer.kind == TokenKind::Default) {
+        if (field.index_pos)
+            tg.index_text(text, field.weight, term_prefix);
+        else
+            tg.index_text_without_positions(text, field.weight, term_prefix);
+    } else {
+        for (const auto &token : tokenize(field.tokenizer, text)) {
+            auto term = term_prefix + Xapian::Unicode::tolower(token);
+            if (field.index_pos) {
+                tg.increase_termpos(1);
+                doc.add_posting(term, tg.get_termpos(), field.weight);
+            } else
+                doc.add_term(term, field.weight);
+        }
     }
-    if (type == "float")
-        return Xapian::sortable_serialise(value.get<double>());
-    if (type == "boolean")
-        return value.get<bool>() ? "1" : "0";
-    return Xapian::Unicode::tolower(value.get<std::string>());
+    tg.increase_termpos(100);
 }
 void index_document(Xapian::WritableDatabase &db, Xapian::TermGenerator &tg, const json &schema,
                     const json &payload, const std::string &database) {
+    const auto plan = field_plan(schema);
     Xapian::Document doc;
     tg.set_document(doc);
     tg.set_termpos(0);
     json stored = json::object();
-    for (const auto &field : schema["fields"]) {
-        int slot = field["slot"].get<int>();
-        auto key = std::to_string(slot);
-        if (!payload["values"].contains(key))
-            continue;
-        const auto &value = payload["values"][key];
-        auto type = field["type"].get<std::string>();
-        auto p = prefix(slot);
-        if (type == "text") {
-            const auto text = value.get<std::string>();
-            int weight = field["weight"].get<int>();
-            tg.index_text(text, weight, p);
-            tg.increase_termpos(100);
-            if (field["search"].get<bool>()) {
-                tg.index_text(text, weight);
-                tg.increase_termpos(100);
+    auto route = [&](const Field &f, const std::string &text) {
+        if (f.self())
+            index_text(doc, tg, f, text, prefix(f.vno));
+        if (f.mixed())
+            index_text(doc, tg, f, text, "");
+    };
+    for (const auto &f : plan->fields) {
+        auto key = std::to_string(f.vno);
+        if (payload["values"].contains(key)) {
+            const auto &value = payload["values"][key];
+            if (f.primary())
+                doc.add_boolean_term(key_term(value.get<std::string>()));
+            else if (!f.numeric() && f.index != "none")
+                route(f, value.get<std::string>());
+            if (f.sortable) {
+                doc.add_value(f.vno, value_encoding(f, value));
+                doc.add_boolean_term(presence_term(f.vno));
             }
-        } else {
-            auto encoded = value_encoding(field, value);
-            doc.add_value(slot, encoded);
-            // Reserve a separator for exact terms; native numeric encodings can contain uppercase
-            // bytes.
-            doc.add_boolean_term(p + ":" + encoded);
-            doc.add_boolean_term(p + "!");
-        }
-        if (field["stored"].get<bool>())
             stored[key] = value;
+        }
+        if (payload.contains("extra") && payload["extra"].contains(key)) {
+            const auto &extra = payload["extra"][key];
+            for (const auto &item : extra["terms"]) {
+                const auto term = Xapian::Unicode::tolower(item["term"].get<std::string>());
+                auto weight = f.weight * item["weight"].get<unsigned>();
+                if (f.self())
+                    doc.add_term(prefix(f.vno) + term, weight);
+                if (f.mixed())
+                    doc.add_term(term, weight);
+            }
+            for (const auto &text : extra["texts"])
+                route(f, text.get<std::string>());
+        }
     }
     const auto id = payload["id"].get<std::string>();
-    doc.add_boolean_term("Q" + id);
     doc.set_data(json({{"id", id}, {"database", database}, {"values", stored}}).dump());
-    db.replace_document("Q" + id, doc);
+    db.replace_document(key_term(id), doc);
+}
+class TokenFieldProcessor : public Xapian::FieldProcessor {
+    Field field_;
+    std::shared_ptr<const std::map<std::string, std::string>> raw_;
+
+  public:
+    explicit TokenFieldProcessor(const Field &field,
+                                 std::shared_ptr<const std::map<std::string, std::string>> raw)
+        : field_(field), raw_(std::move(raw)) {}
+    Xapian::Query operator()(const std::string &argument) override {
+        auto found = raw_->find(argument);
+        const auto &text = found == raw_->end() ? argument : found->second;
+        require(field_.self(), "Field is not indexed for field queries: " + field_.name);
+        if (field_.primary()) {
+            valid_id(text);
+            return Xapian::Query(0.0, Xapian::Query(key_term(text)));
+        }
+        std::vector<Xapian::Query> terms;
+        for (const auto &term : tokenize(field_.tokenizer, text))
+            terms.emplace_back(prefix(field_.vno) + Xapian::Unicode::tolower(term));
+        Xapian::Query result(Xapian::Query::OP_AND, terms.begin(), terms.end());
+        return field_.weight ? result : Xapian::Query(0.0, result);
+    }
+};
+std::string query_alias(unsigned vno) {
+    std::string result = "xsfield";
+    do {
+        result += static_cast<char>('a' + vno % 26);
+        vno /= 26;
+    } while (vno);
+    return result;
+}
+struct QueryInput {
+    std::string text;
+    std::shared_ptr<std::map<std::string, std::string>> raw =
+        std::make_shared<std::map<std::string, std::string>>();
+};
+QueryInput prepare_query(const std::string &source, const FieldPlan &plan, bool custom_mixed) {
+    QueryInput out;
+    auto marker = [&](const std::string &value) {
+        unsigned n = out.raw->size();
+        std::string key = "xsraw";
+        do {
+            key += static_cast<char>('a' + n % 26);
+            n /= 26;
+        } while (n);
+        out.raw->emplace(key, value);
+        return key;
+    };
+    auto space = [](char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; };
+    auto literal = [&](std::size_t &i) {
+        std::string value;
+        if (source[i] == '"') {
+            ++i;
+            bool closed = false;
+            while (i < source.size()) {
+                char c = source[i++];
+                if (c == '"') {
+                    closed = true;
+                    break;
+                }
+                if (c == '\\' && i < source.size())
+                    c = source[i++];
+                value += c;
+            }
+            require(closed, "Unclosed query quote");
+        } else {
+            auto begin = i;
+            while (i < source.size() && !space(source[i]) && source[i] != '(' && source[i] != ')')
+                ++i;
+            value = source.substr(begin, i - begin);
+        }
+        return value;
+    };
+    const Field *scope = nullptr;
+    std::vector<const Field *> scopes;
+    for (std::size_t i = 0; i < source.size();) {
+        char c = source[i];
+        if (space(c) || c == '+' || c == '-' || c == '~') {
+            out.text += c;
+            ++i;
+            continue;
+        }
+        if (c == '(') {
+            scopes.push_back(scope);
+            out.text += c;
+            ++i;
+            continue;
+        }
+        if (c == ')') {
+            if (!scopes.empty()) {
+                scope = scopes.back();
+                scopes.pop_back();
+            }
+            out.text += c;
+            ++i;
+            continue;
+        }
+        if (c == '"') {
+            auto begin = i;
+            auto value = literal(i);
+            if (scope && scope->tokenizer.kind != TokenKind::Default)
+                out.text += marker(value);
+            else
+                out.text += source.substr(begin, i - begin);
+            continue;
+        }
+        auto begin = i;
+        auto probe = i;
+        while (probe < source.size() && !space(source[probe]) && source[probe] != ':' &&
+               source[probe] != '(' && source[probe] != ')' && source[probe] != '"')
+            ++probe;
+        if (probe < source.size() && source[probe] == ':') {
+            const auto &field = plan.at(source.substr(i, probe - i));
+            require(field.self(), "Field is not indexed for field queries: " + field.name);
+            out.text += query_alias(field.vno) + ":";
+            i = probe + 1;
+            require(i < source.size(), "Missing field query value");
+            if (source[i] == '(') {
+                scopes.push_back(scope);
+                scope = &field;
+                out.text += '(';
+                ++i;
+                continue;
+            }
+            auto start = i;
+            auto value = literal(i);
+            require(!value.empty(), "Empty field query value");
+            if (field.primary() || field.tokenizer.kind != TokenKind::Default)
+                out.text += marker(value);
+            else
+                out.text += source.substr(start, i - start);
+            continue;
+        }
+        auto value = literal(i);
+        require(i > begin, "Unexpected query character");
+        bool operation = value == "AND" || value == "OR" || value == "NOT" || value == "XOR" ||
+                         value == "NEAR" || value == "ADJ" || value.compare(0, 5, "NEAR/") == 0 ||
+                         value.compare(0, 4, "ADJ/") == 0;
+        if (!operation &&
+            ((scope && scope->tokenizer.kind != TokenKind::Default) || (!scope && custom_mixed)))
+            out.text += marker(value);
+        else
+            out.text += value;
+    }
+    return out;
+}
+class MixedProcessor : public Xapian::FieldProcessor {
+    std::shared_ptr<const FieldPlan> plan_;
+    std::shared_ptr<const std::map<std::string, std::string>> raw_;
+    const Xapian::Database &database_;
+
+  public:
+    MixedProcessor(std::shared_ptr<const FieldPlan> plan,
+                   std::shared_ptr<const std::map<std::string, std::string>> raw,
+                   const Xapian::Database &database)
+        : plan_(std::move(plan)), raw_(std::move(raw)), database_(database) {}
+    Xapian::Query operator()(const std::string &name) override {
+        auto found = raw_->find(name);
+        if (found == raw_->end())
+            return Xapian::Query(name);
+        std::vector<Xapian::Query> alternatives;
+        std::set<std::string> seen;
+        std::set<std::string> query_shapes;
+        for (const auto &field : plan_->fields)
+            if (field.mixed() && seen.insert(field.tokenizer.canonical).second) {
+                if (field.tokenizer.kind == TokenKind::Default) {
+                    Xapian::QueryParser parser;
+                    configure_scws2(parser);
+                    parser.set_database(database_);
+                    parser.set_default_op(Xapian::Query::OP_AND);
+                    auto candidate = parser.parse_query(found->second, 0);
+                    if (query_shapes.insert(candidate.get_description()).second)
+                        alternatives.push_back(std::move(candidate));
+                } else {
+                    std::vector<std::string> tokens;
+                    try {
+                        tokens = tokenize(field.tokenizer, found->second);
+                    } catch (const Error &) {
+                        continue;
+                    } // This rule cannot represent the input; other mixed rules still apply.
+                    std::vector<Xapian::Query> terms;
+                    for (const auto &term : tokens)
+                        terms.emplace_back(Xapian::Unicode::tolower(term));
+                    Xapian::Query candidate(Xapian::Query::OP_AND, terms.begin(), terms.end());
+                    if (query_shapes.insert(candidate.get_description()).second)
+                        alternatives.push_back(std::move(candidate));
+                }
+            }
+        return Xapian::Query(Xapian::Query::OP_OR, alternatives.begin(), alternatives.end());
+    }
+};
+void check_positions(const Xapian::Query &query, const FieldPlan &plan) {
+    auto type = query.get_type();
+    if (type == Xapian::Query::OP_PHRASE || type == Xapian::Query::OP_NEAR) {
+        for (auto t = query.get_terms_begin(); t != query.get_terms_end(); ++t) {
+            auto term = *t;
+            bool matched = false;
+            for (const auto &f : plan.fields)
+                if (term.compare(0, prefix(f.vno).size(), prefix(f.vno)) == 0) {
+                    require(f.index_pos, "Position queries require index_pos=true: " + f.name);
+                    matched = true;
+                    break;
+                }
+            if (!matched) {
+                bool enabled = false;
+                for (const auto &f : plan.fields)
+                    if (f.mixed() && f.index_pos)
+                        enabled = true;
+                require(
+                    enabled,
+                    "Default position queries require an indexed mixed field with index_pos=true");
+            }
+        }
+    }
+    for (unsigned i = 0; i < query.get_num_subqueries(); ++i)
+        check_positions(query.get_subquery(i), plan);
 }
 struct IndexView {
     std::vector<Xapian::Database> indexes;
@@ -97,7 +333,7 @@ class ProjectMatchDecider : public Xapian::MatchDecider {
         for (std::size_t i = 0; i < view_.names.size(); ++i) {
             if (view_.names[i] == source)
                 return true;
-            if (view_.indexes[i].term_exists("Q" + id))
+            if (view_.indexes[i].term_exists(key_term(id)))
                 return false;
         }
         throw Error(503, "project_index_unavailable", "Unrecognized project index provenance");
@@ -106,7 +342,7 @@ class ProjectMatchDecider : public Xapian::MatchDecider {
 json stored_fields(const json &data, const json &schema) {
     json fields = json::object();
     for (const auto &field : schema["fields"]) {
-        auto slot = std::to_string(field["slot"].get<int>());
+        auto slot = std::to_string(field["vno"].get<int>());
         if (data["values"].contains(slot))
             fields[field["name"].get<std::string>()] = data["values"][slot];
     }
@@ -179,14 +415,14 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
                     } else if (k == "delete") {
                         const auto id = job["payload"]["id"].get<std::string>();
                         Xapian::Document tombstone;
-                        tombstone.add_boolean_term("Q" + id);
-                        tombstone.add_boolean_term("XSDELETED");
+                        tombstone.add_boolean_term(key_term(id));
+                        tombstone.add_boolean_term("\x02T");
                         tombstone.set_data(json({{"id", id},
                                                  {"database", name},
                                                  {"deleted", true},
                                                  {"values", json::object()}})
                                                .dump());
-                        db.replace_document("Q" + id, tombstone);
+                        db.replace_document(key_term(id), tombstone);
                     } else if (k != "init")
                         throw std::runtime_error("Unknown queue operation");
                 }
@@ -234,55 +470,68 @@ json search(const fs::path &root, const std::string &project, const json &schema
     configure_scws2(qp);
     qp.set_database(combined);
     qp.set_default_op(Xapian::Query::OP_AND);
-    for (const auto &f : schema["fields"]) {
-        auto name = f["name"].get<std::string>();
-        int slot = f["slot"].get<int>();
-        if (f["type"] == "text")
-            qp.add_prefix(name, prefix(slot));
+    auto plan = field_plan(schema);
+    bool custom_mixed = false;
+    for (const auto &field : plan->fields)
+        if (field.mixed() && field.tokenizer.kind != TokenKind::Default)
+            custom_mixed = true;
+    auto input = prepare_query(text, *plan, custom_mixed);
+    for (const auto &f : plan->fields) {
+        if (f.self() && !f.primary() && f.tokenizer.kind == TokenKind::Default)
+            qp.add_prefix(query_alias(f.vno), prefix(f.vno));
+        else
+            qp.add_prefix(query_alias(f.vno), (new TokenFieldProcessor(f, input.raw))->release());
     }
-    // MatchAll is a static ref-counted object, and its copies are not thread-safe.
-    Xapian::Query query = text.empty() ? Xapian::Query(std::string_view()) : qp.parse_query(text);
-    auto field_by_name = [&](const std::string &name) -> json {
-        for (const auto &f : schema["fields"])
-            if (f["name"] == name)
-                return f;
-        throw Error(400, "unknown_field", "Unknown field: " + name);
-    };
+    if (custom_mixed)
+        qp.add_prefix("", (new MixedProcessor(plan, input.raw, combined))->release());
+    Xapian::Query query =
+        text.empty() ? Xapian::Query(std::string_view()) : qp.parse_query(input.text);
+    check_positions(query, *plan);
     if (body.contains("filters")) {
         require(body["filters"].is_array() && body["filters"].size() <= 32,
-                "filters must be an array of at most 32 filters");
+                "filters must contain at most 32 conditions");
         for (const auto &filter : body["filters"]) {
-            keys(filter, {"field", "value", "from", "to"});
-            auto name = str(filter, "field");
-            auto field = field_by_name(name);
-            int slot = field["slot"].get<int>();
-            require(field["type"] != "text", "Structured filtering requires a non-text field");
-            auto encode = [&](const json &value) {
-                auto checked = encode_fields(json{{name, value}}, schema);
-                require(checked.contains(std::to_string(slot)), "Filter value must not be null");
-                return value_encoding(field, value);
-            };
+            keys(filter, {"field", "term", "value", "from", "to"});
+            const auto &f = plan->at(str(filter, "field"));
             Xapian::Query condition;
-            if (filter.contains("value")) {
-                require(!filter.contains("from") && !filter.contains("to"),
-                        "Cannot combine value and range");
-                auto value = encode(filter["value"]);
-                condition = Xapian::Query(prefix(slot) + ":" + value);
+            if (filter.contains("term")) {
+                require(!filter.contains("value") && !filter.contains("from") &&
+                            !filter.contains("to"),
+                        "Cannot combine term with value/range");
+                require(f.self(), "term filtering requires index=self or both");
+                auto term = str(filter, "term");
+                valid_literal_term(term);
+                condition = Xapian::Query(
+                    f.primary() ? key_term(term) : prefix(f.vno) + Xapian::Unicode::tolower(term));
             } else {
-                require(filter.contains("from") || filter.contains("to"),
-                        "Filter needs value or range");
-                if (filter.contains("from") && filter.contains("to"))
-                    condition = Xapian::Query(Xapian::Query::OP_VALUE_RANGE, slot,
-                                              encode(filter["from"]), encode(filter["to"]));
-                else if (filter.contains("from"))
-                    condition =
-                        Xapian::Query(Xapian::Query::OP_VALUE_GE, slot, encode(filter["from"]));
-                else
-                    condition =
-                        Xapian::Query(Xapian::Query::OP_VALUE_LE, slot, encode(filter["to"]));
+                require(f.sortable, "Value filtering requires sortable=true: " + f.name);
+                auto encode = [&](const json &value) {
+                    auto checked = encode_fields(json{{f.name, value}}, schema);
+                    require(checked.contains(std::to_string(f.vno)),
+                            "Filter value must not be null");
+                    return value_encoding(f, value);
+                };
+                if (filter.contains("value")) {
+                    require(!filter.contains("from") && !filter.contains("to"),
+                            "Cannot combine value and range");
+                    auto value = encode(filter["value"]);
+                    condition = Xapian::Query(Xapian::Query::OP_VALUE_RANGE, f.vno, value, value);
+                } else {
+                    require(filter.contains("from") || filter.contains("to"),
+                            "Filter requires term, value or range");
+                    if (filter.contains("from") && filter.contains("to"))
+                        condition = Xapian::Query(Xapian::Query::OP_VALUE_RANGE, f.vno,
+                                                  encode(filter["from"]), encode(filter["to"]));
+                    else if (filter.contains("from"))
+                        condition = Xapian::Query(Xapian::Query::OP_VALUE_GE, f.vno,
+                                                  encode(filter["from"]));
+                    else
+                        condition =
+                            Xapian::Query(Xapian::Query::OP_VALUE_LE, f.vno, encode(filter["to"]));
+                }
+                condition = Xapian::Query(Xapian::Query::OP_AND, condition,
+                                          Xapian::Query(presence_term(f.vno)));
             }
-            condition =
-                Xapian::Query(Xapian::Query::OP_AND, condition, Xapian::Query(prefix(slot) + "!"));
             query = Xapian::Query(Xapian::Query::OP_FILTER, query, condition);
         }
     }
@@ -290,13 +539,13 @@ json search(const fs::path &root, const std::string &project, const json &schema
     enquire.set_query(query);
     if (body.contains("sort")) {
         keys(body["sort"], {"field", "order"});
-        auto field = field_by_name(str(body["sort"], "field"));
-        require(field["type"] != "text", "Text sorting is not available in this iteration");
+        const auto &field = plan->at(str(body["sort"], "field"));
+        require(field.sortable, "Sorting requires sortable=true: " + field.name);
         auto order = body["sort"].value("order", std::string("asc"));
         require(order == "asc" || order == "desc", "sort.order must be asc or desc");
-        enquire.set_sort_by_value_then_relevance(field["slot"].get<int>(), order == "desc");
+        enquire.set_sort_by_value_then_relevance(field.vno, order == "desc");
     }
-    query = Xapian::Query(Xapian::Query::OP_AND_NOT, query, Xapian::Query("XSDELETED"));
+    query = Xapian::Query(Xapian::Query::OP_AND_NOT, query, Xapian::Query("\x02T"));
     enquire.set_query(query);
     ProjectMatchDecider decider(view);
     auto matches =
@@ -325,8 +574,8 @@ json read_document(const fs::path &root, const std::string &project, const json 
                    const json &states, const std::string &id) {
     IndexView view(root, project, states);
     for (auto &index : view.indexes) {
-        auto it = index.postlist_begin("Q" + id);
-        if (it == index.postlist_end("Q" + id))
+        auto it = index.postlist_begin(key_term(id));
+        if (it == index.postlist_end(key_term(id)))
             continue;
         auto data = json::parse(index.get_document(*it).get_data());
         if (data.value("deleted", false))

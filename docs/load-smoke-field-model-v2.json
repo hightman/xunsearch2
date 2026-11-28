@@ -1,0 +1,21 @@
+{
+  "kind": "local_mixed_load_smoke_not_production_capacity",
+  "platform": "Darwin",
+  "architecture": "arm64",
+  "concurrency": 64,
+  "requests": 1200,
+  "seed_documents": 500,
+  "mix": "80% Chinese search, 20% durable asynchronous upsert",
+  "seconds": 0.225,
+  "requests_per_second": 5337.4,
+  "latency_ms": {
+    "p50": 9.53,
+    "p95": 18.08,
+    "max": 26.6
+  },
+  "statuses": {
+    "200": 960,
+    "202": 240
+  },
+  "accepted_writes_drained": true
+}

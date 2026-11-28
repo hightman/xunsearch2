@@ -207,7 +207,12 @@ json Store::project(const std::string &name) {
     s.bind(1, name);
     if (!s.step())
         throw Error(404, "project_not_found", "Project not found");
-    return json::parse(s.text(0));
+    auto schema = json::parse(s.text(0));
+    if (schema.value("format", 0) != 2)
+        throw Error(409, "schema_upgrade_required",
+                    "This preview schema uses the previous field model; use a fresh data directory "
+                    "and resubmit source documents");
+    return schema;
 }
 json Store::database(const std::string &project, const std::string &name) {
     auto s =
@@ -291,99 +296,6 @@ void valid_name(const std::string &name) {
     for (unsigned char c : name)
         require((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_',
                 "Name must use a-z, 0-9, - or _");
-}
-std::string prefix(unsigned slot) {
-    require(slot < 255, "Field slot limit reached");
-    std::string p(1, static_cast<char>('A' + (slot & 15)));
-    if (slot >= 16)
-        p += static_cast<char>('A' + ((slot >> 4) & 15));
-    return p;
-}
-json make_fields(const json &fields) {
-    require(fields.is_array() && fields.size() <= 255,
-            "fields must be an array of at most 255 fields");
-    json result = json::array();
-    std::vector<std::string> names;
-    for (const auto &f : fields) {
-        keys(f, {"name", "type", "stored", "weight", "search"});
-        auto name = str(f, "name"), type = str(f, "type");
-        valid_name(name);
-        require(std::find(names.begin(), names.end(), name) == names.end(),
-                "Duplicate field: " + name);
-        names.push_back(name);
-        require(type == "text" || type == "keyword" || type == "integer" || type == "float" ||
-                    type == "boolean",
-                "Unsupported field type: " + type);
-        require(name != "id" || type == "text" || type == "keyword",
-                "The id field must have type text or keyword");
-        require(!f.contains("stored") || f["stored"].is_boolean(), "stored must be boolean");
-        require(!f.contains("search") || f["search"].is_boolean(), "search must be boolean");
-        require(!f.contains("weight") ||
-                    (f["weight"].is_number_integer() && f["weight"] >= 1 && f["weight"] <= 63),
-                "weight must be 1..63");
-        json item = f;
-        item["slot"] = result.size();
-        item["stored"] = f.value("stored", true);
-        item["search"] = f.value("search", type == "text");
-        item["weight"] = f.value("weight", 1);
-        require(type == "text" || !item["search"].get<bool>(), "search=true requires a text field");
-        result.push_back(item);
-    }
-    return result;
-}
-json encode_document(const std::string &id, const json &values, const json &schema) {
-    require(!id.empty() && id.size() <= 180 && id.find('\0') == std::string::npos,
-            "Document ID must contain 1..180 bytes without NUL");
-    object(values);
-    if (values.contains("id"))
-        require(values["id"].is_string() && values["id"] == id,
-                "Document id must be a string matching the URL ID");
-    json fields = values;
-    bool has_id_field = false;
-    for (const auto &field : schema["fields"])
-        if (field["name"] == "id")
-            has_id_field = true;
-    if (has_id_field)
-        fields["id"] = id;
-    else
-        fields.erase("id");
-    return {{"id", id}, {"values", encode_fields(fields, schema)}};
-}
-json encode_fields(const json &values, const json &schema) {
-    object(values);
-    json encoded = json::object();
-    for (auto it = values.begin(); it != values.end(); ++it) {
-        const json *field = nullptr;
-        for (const auto &f : schema["fields"])
-            if (f["name"] == it.key()) {
-                field = &f;
-                break;
-            }
-        require(field, "Unknown field: " + it.key());
-        const auto &v = it.value();
-        if (v.is_null())
-            continue;
-        auto type = (*field)["type"].get<std::string>();
-        if (type == "text" || type == "keyword") {
-            require(v.is_string(), "Expected string field: " + it.key());
-            require(v.get_ref<const std::string &>().size() <= 256 * 1024 &&
-                        v.get_ref<const std::string &>().find('\0') == std::string::npos,
-                    "String too long or contains NUL");
-            if (type == "keyword")
-                require(v.get_ref<const std::string &>().size() <= 180,
-                        "keyword exceeds 180 bytes");
-        } else if (type == "integer") {
-            require(v.is_number_integer() &&
-                        (!v.is_number_unsigned() || v.get<std::uint64_t>() <= INT64_MAX),
-                    "Expected signed 64-bit integer: " + it.key());
-        } else if (type == "float")
-            require(v.is_number() && std::isfinite(v.get<double>()),
-                    "Expected finite number: " + it.key());
-        else
-            require(v.is_boolean(), "Expected boolean: " + it.key());
-        encoded[std::to_string((*field)["slot"].get<int>())] = v;
-    }
-    return encoded;
 }
 fs::path database_path(const fs::path &root, const std::string &project, const std::string &db,
                        int generation) {
