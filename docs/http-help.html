@@ -306,7 +306,7 @@ xunsearch2: write coordinator            # 变更协调和 importer 调度
 xunsearch2: http worker 1          # HTTP 请求与查询
 xunsearch2: http worker 2
 xunsearch2: importer catalog/db    # 指定项目、内部库的索引写入</code></pre>
-<p>importer 仅在有待处理写入时出现，完成后退出；同一内部库最多一个，不同库可并行。<code>processes.json</code> 记录 master、协调进程和 HTTP worker 的 PID，importer 可通过父子进程关系及标题识别。</p>
+<p>协调进程约每 1 秒检查待写队列，有空闲并发名额且该库无导入错误时按需启动 importer；同一内部库最多一个，不同库可并行。每个 importer 最多处理 8 轮批次，队列空或达到轮次上限后退出，仍有积压则由后续调度继续处理。首次启动通常额外等待 0～1 秒，实际可检索延迟还包含进程启动、分词、排队和索引提交，繁忙时可能更久。<code>processes.json</code> 记录 master、协调进程和 HTTP worker 的 PID，importer 可通过父子进程关系及标题识别。</p>
 <h3>数据目录</h3>
 <pre><code>data/
   metadata.sqlite3          # 配置、内部状态、持久写入队列

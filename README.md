@@ -44,7 +44,7 @@ ctest --test-dir build --output-on-failure
 
 默认监听 `127.0.0.1:8380`。默认启动 2 个 HTTP worker，每个 worker 为 4 查询线程、2 IPC 转发线程；协调进程有 1 个串行写线程，最多同时运行 4 个 importer。可用 `--workers` 等参数调整。默认不启用鉴权。设置 `XS_ADMIN_USER` 与 `XS_ADMIN_PASSWORD` 可启用全局 Basic；项目级权限尚未实现。`--help` 列出线程、队列容量和 importer 数量选项；SIGTERM/SIGINT 先排空 HTTP worker，再停止协调进程/importer，未完成队列在重启后继续处理。master 自动补充退出的 worker/协调进程，替换启动失败时退避重试并保留健康进程；worker 与协调进程监测父进程退出，防止 master 异常退出后继续驻留。
 
-进程标题按职责显示为 `xunsearch2: master 127.0.0.1:8380`、`xunsearch2: write coordinator`、`xunsearch2: http worker 1` 和 `xunsearch2: importer 项目名/内部库名`。worker 编号在重启替换后保持不变；importer 按待写任务启动、完成后退出。可用 `ps -axww -o pid,ppid,command` 查看完整标题。
+进程标题按职责显示为 `xunsearch2: master 127.0.0.1:8380`、`xunsearch2: write coordinator`、`xunsearch2: http worker 1` 和 `xunsearch2: importer 项目名/内部库名`。worker 编号在重启替换后保持不变；协调进程约每 1 秒检查待写队列，importer 按需启动、批量处理后退出。可用 `ps -axww -o pid,ppid,command` 查看完整标题。
 
 ## 已实现范围
 
@@ -60,6 +60,8 @@ ctest --test-dir build --output-on-failure
 [使用手册](http://127.0.0.1:8380/docs/) 按目录说明项目与内部数据库、字段设计、类型和属性、分词器差异、完整操作步骤、重建、服务架构及排障；各 API 链接直接定位 Swagger UI 对应接口。源码见 [HTTP 帮助](docs/http-help.html) 和 [OpenAPI](docs/openapi.json)。
 
 ## 当前限制与下一步
+
+TODO：主库与归档库的自动归档（类似 `db + db_a`），暂不实现。当前已有联合检索和主键覆盖语义，尚无自动触发、compact 合并及发布流程；后续设计见 [自动归档 TODO](docs/design-discussion.md#todo主库与归档库自动归档)。
 
 尚未实现类型变更/字段删除所需的待生效 schema 与跨库升级；当前接口明确拒绝这些修改。正则/任意自定义 tokenizer、同义词、项目词典管理、高亮、facets/collapse、地理排序、拼音/热搜/建议、项目删除和项目级权限仍待迁移，不代表取消。
 

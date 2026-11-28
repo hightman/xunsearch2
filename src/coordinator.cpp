@@ -138,7 +138,7 @@ class Imports {
             fs::remove_all(path);
     }
     void run() {
-        unsigned tick = 0;
+        auto next_cleanup = std::chrono::steady_clock::now() + std::chrono::seconds(1);
         while (true) {
             {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -186,13 +186,15 @@ class Imports {
                             children_[pid] = std::move(child);
                     }
                 }
-                if (++tick % 10 == 0)
+                if (std::chrono::steady_clock::now() >= next_cleanup) {
                     cleanup();
+                    next_cleanup = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+                }
             } catch (const std::exception &e) {
                 std::cerr << "scheduler: " << e.what() << '\n';
             }
             std::unique_lock<std::mutex> lock(mutex_);
-            wake_.wait_for(lock, std::chrono::milliseconds(100), [this] { return stopping_; });
+            wake_.wait_for(lock, std::chrono::seconds(1), [this] { return stopping_; });
         }
         // Persisted queue remains recoverable. Allow current bounded batches to finish, then
         // terminate.
