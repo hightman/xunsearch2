@@ -46,7 +46,7 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 </tbody></table></div>
 <p><strong>当前已支持内部联合检索与角色区分，尚未提供自动归档、日志写入/聚合或对外库管理 API。</strong>不要手工修改内部 SQLite 表来创建业务库，也不要直接移动运行中的索引目录。</p>
 <h3>SQLite 和 Xapian 分别保存什么</h3>
-<p><code>metadata.sqlite3</code> 保存项目 schema、内部索引状态和待处理写入队列；Xapian 数据库保存检索词、用于排序/过滤的值和非 null 业务原值。SQLite 不是对外查询接口，写入队列提交后会回收，不是永久保存的原文仓库。</p>
+<p>每个项目目录内的 <code>metadata.sqlite3</code> 保存该项目 schema、内部索引状态和待处理写入队列；Xapian 数据库保存检索词、用于排序/过滤的值和非 null 业务原值。SQLite 不是对外查询接口，写入队列提交后会回收，不是永久保存的原文仓库。</p>
 </section>
 <section id="quickstart"><h2><small>03</small>从零开始：创建、写入、检索</h2>
 <p>假定服务已在本机 8380 端口运行且未启用鉴权。也可点击每步链接，在 Swagger 中将 project 改为 catalog，按下面的 JSON 执行；使用手册中的 schema 时，主键名为 <code>article_id</code>，不是固定的 id。</p>
@@ -311,14 +311,20 @@ xunsearch2: importer catalog/db    # 指定项目、内部库的索引写入</co
 <p>协调进程约每 1 秒检查待写队列，有空闲并发名额且该库无导入错误时按需启动 importer；同一内部库最多一个，不同库可并行。每个 importer 最多处理 8 轮批次，队列空或达到轮次上限后退出，仍有积压则由后续调度继续处理。首次启动通常额外等待 0～1 秒，实际可检索延迟还包含进程启动、分词、排队和索引提交，繁忙时可能更久。<code>processes.json</code> 记录 master、协调进程和 HTTP worker 的 PID，importer 可通过父子进程关系及标题识别。</p>
 <h3>数据目录</h3>
 <pre><code>data/
-  metadata.sqlite3          # 配置、内部状态、持久写入队列
-  metadata.sqlite3-wal      # SQLite WAL（存在与否随运行状态变化）
   control.sock             # worker 与协调进程的内部通信
   processes.json           # master / coordinator / worker PID 诊断
   generation.lock          # 索引代次协调锁
-  leases/                  # 查询读者锁
-  projects/catalog/db/g1/  # 示例：物理 Xapian 索引代次
+  projects/
+    catalog/
+      metadata.sqlite3     # 本项目配置、内部状态、持久写入队列
+      metadata.sqlite3-wal # SQLite WAL
+      metadata.sqlite3-shm # SQLite 共享内存
+      reader.db.g1.lock    # 本项目的查询读者锁
+      db/
+        import.lock        # 单库 importer 排他锁
+        g1/                # 物理 Xapian 索引代次
 </code></pre>
+<p>项目列表以 <code>projects/</code> 下的有效项目目录为准；每个项目独立保存元数据和队列，不依赖根目录的项目目录表。移出或删除项目目录后，新请求不再访问该项目，importer 在文档处理和提交前检查目录身份，协调进程也会停止失效任务。同名新项目具有独立实例身份，旧进度确认不会作用于新项目。运行中直接删除不可恢复；已经进入提交的操作不能保证撤销，已有查询可以完成。项目删除 API 尚未实现。</p>
 <p>文件布局属于内部实现，不是 API；不要只复制 SQLite 或只复制索引就认为已经获得一致备份。完整在线备份协议尚未实现。备份时应先优雅停止服务，再保存完整数据目录；恢复后核对配置、索引和队列进度。</p>
 <h3>鉴权</h3>
 <pre><code>export XS_ADMIN_USER=admin

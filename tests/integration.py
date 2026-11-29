@@ -2,6 +2,7 @@
 """Black-box HTTP, concurrency and recovery checks using temporary data only."""
 import base64
 import concurrent.futures
+from contextlib import closing
 import fcntl
 import http.client
 import json
@@ -9,8 +10,10 @@ import os
 from pathlib import Path
 import select
 import signal
+import shutil
 import socket
 import sqlite3
+import struct
 import subprocess
 import sys
 import threading
@@ -36,6 +39,7 @@ FIELDS = [
 class Service:
     def __init__(self, root, *options, auth=None):
         self.root = Path(root)
+        self.metadata_connections = {}
         self.expected_worker_exits = 0
         self.expected_coordinator_exits = 0
         self.expected_restart_failures = 0
@@ -77,12 +81,22 @@ class Service:
         with response:
             raw = response.read()
             if response.status != expected:
-                raise AssertionError(f"{method} {path}: {response.status}, expected {expected}: {raw[:1000]!r}")
+                raise AssertionError(f"{method} {path}: {response.status}, expected {expected}: {raw[:1000]!r}\n{(self.root / 'server.log').read_text()[-5000:]}")
             if "json" in response.headers.get("Content-Type", ""):
                 return json.loads(raw)
             return raw.decode()
 
+    def metadata(self, path):
+        # Maintenance fixtures keep their writer alive while the service is running.
+        # Closing an external SQLite writer can unlink WAL files needed by readers.
+        key = str(path)
+        if key not in self.metadata_connections:
+            self.metadata_connections[key] = sqlite3.connect(path)
+        return self.metadata_connections[key]
+
     def stop(self, kill=False):
+        if self.log.closed:
+            return
         if self.process.poll() is None:
             self.process.kill() if kill else self.process.terminate()
         try:
@@ -92,6 +106,9 @@ class Service:
             self.process.wait()
             raise AssertionError("Graceful shutdown timed out")
         self.process.stdout.close()
+        for connection in self.metadata_connections.values():
+            connection.close()
+        self.metadata_connections.clear()
         self.log.close()
         log = (self.root / "server.log").read_text()
         if "ERROR: AddressSanitizer" in log or "runtime error:" in log:
@@ -107,16 +124,12 @@ class Service:
 class Integration(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="xs2-test-")
+        self.addCleanup(self.temp.cleanup)
         self.service = Service(self.temp.name)
+        self.addCleanup(lambda: self.service.stop())
         self.base = "/api/v1/projects/demo"
         self.service.request("PUT", self.base, {"fields": FIELDS}, 201)
         self.wait()
-
-    def tearDown(self):
-        try:
-            self.service.stop()
-        finally:
-            self.temp.cleanup()
 
     def status(self, project=None):
         base = self.base if project is None else "/api/v1/projects/" + project
@@ -142,14 +155,14 @@ class Integration(unittest.TestCase):
         schema = self.service.request("GET", self.base + "/schema")
         slots = {field["name"]: str(field["vno"]) for field in schema["fields"]}
         payload = [{"id": document["id"], "values": {slots[key]: value for key, value in document.items()}} for document in documents]
-        path = Path(self.temp.name) / "metadata.sqlite3"
-        with sqlite3.connect(path) as db:
+        path = Path(self.temp.name) / "projects/demo/metadata.sqlite3"
+        with self.service.metadata(path) as db:
             db.execute("INSERT INTO databases(project,name,role) VALUES('demo',?,'auxiliary')", (name,))
             cursor = db.execute("INSERT INTO queue(project,db,generation,kind,payload,schema) VALUES('demo',?,1,'upsert',?,?)", (name, json.dumps(payload), json.dumps(schema)))
             db.execute("UPDATE databases SET accepted=? WHERE project='demo' AND name=?", (cursor.lastrowid, name))
         until = time.monotonic() + 10
         while time.monotonic() < until:
-            with sqlite3.connect(path) as db:
+            with self.service.metadata(path) as db:
                 accepted, applied, error = db.execute("SELECT accepted,applied,error FROM databases WHERE project='demo' AND name=?", (name,)).fetchone()
                 self.assertFalse(error, error)
                 if applied >= accepted:
@@ -327,6 +340,93 @@ class Integration(unittest.TestCase):
         self.wait('fieldlimit')
         self.service.request('GET', path + '/documents/AbC', expected=404)
         self.assertEqual(self.service.request('GET', path + '/documents/abc')['id'], 'abc')
+
+    def test_project_directories_are_independent_and_removal_is_discovered(self):
+        self.assertFalse((Path(self.temp.name) / 'metadata.sqlite3').exists())
+        project = Path(self.temp.name) / 'projects/demo'
+        self.assertTrue((project / 'metadata.sqlite3').is_file())
+        self.service.request('PUT', '/api/v1/projects/other', {'fields': FIELDS}, 201)
+        self.wait('other')
+        self.put('kept', {'title': '独立项目'}, 'other')
+        self.wait('other')
+        with closing(sqlite3.connect(f"file:{project / 'metadata.sqlite3'}?mode=ro", uri=True)) as db, db:
+            old_identity = db.execute("SELECT value FROM metadata WHERE key='instance'").fetchone()[0]
+        shutil.rmtree(project)
+        self.assertEqual(self.service.request('GET', '/api/v1/projects')['projects'], ['other'])
+        self.service.request('GET', self.base, expected=404)
+        self.assertEqual(self.service.request('GET', '/api/v1/projects/other/documents/kept')['id'], 'kept')
+        time.sleep(1.2)
+        self.assertFalse(project.exists(), 'Scheduler recreated the removed project')
+        self.service.request('PUT', self.base, {'fields': FIELDS}, 201)
+        self.wait()
+        with closing(sqlite3.connect(f"file:{project / 'metadata.sqlite3'}?mode=ro", uri=True)) as db, db:
+            identity = db.execute("SELECT value FROM metadata WHERE key='instance'").fetchone()[0]
+        self.assertNotEqual(old_identity, identity)
+        before = self.status()
+        message = json.dumps({'rpc_id': 'stale-test', 'type': 'applied', 'project': 'demo', 'database': 'db',
+                              'identity': old_identity, 'epoch': 0, 'sequence': 999999}).encode()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+            channel.settimeout(5)
+            channel.connect(str(Path(self.temp.name) / 'control.sock'))
+            channel.sendall(struct.pack('!I', len(message)) + message)
+            def receive(count):
+                result = b''
+                while len(result) < count:
+                    part = channel.recv(count - len(result))
+                    self.assertTrue(part)
+                    result += part
+                return result
+            response = json.loads(receive(struct.unpack('!I', receive(4))[0]))
+        self.assertEqual(response['status'], 200)
+        self.assertTrue(response['obsolete'])
+        self.assertEqual(self.status(), before)
+        stale = subprocess.run([BINARY, '--import', self.temp.name, 'demo', 'db', '0', old_identity],
+                               capture_output=True, timeout=10)
+        self.assertEqual(stale.returncode, 0, stale.stderr)
+        self.put('new', {'title': '新的项目实例'})
+        self.wait()
+        self.assertEqual([hit['id'] for hit in self.query()['hits']], ['new'])
+
+    def test_persistent_queue_budget_is_shared_by_projects(self):
+        self.service.request('PUT', '/api/v1/projects/other', {'fields': FIELDS}, 201)
+        self.wait('other')
+        root = Path(self.temp.name)
+        with (root / 'projects/demo/db/import.lock').open('a+b') as first, \
+             (root / 'projects/other/db/import.lock').open('a+b') as second:
+            fcntl.flock(first, fcntl.LOCK_EX)
+            fcntl.flock(second, fcntl.LOCK_EX)
+            with self.service.metadata(root / 'projects/demo/metadata.sqlite3') as db:
+                db.execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<9999) "
+                           "INSERT INTO queue(project,db,generation,kind,payload,schema) "
+                           "SELECT 'demo','db',1,'init','{}',schema FROM n,projects")
+                db.execute("UPDATE databases SET accepted=(SELECT max(id) FROM queue) WHERE name='db'")
+            self.put('last', {'title': '共享预算'}, 'other')
+            self.service.request('PUT', self.base + '/documents/full', {'title': '超过预算'}, 503)
+            with self.service.metadata(root / 'projects/demo/metadata.sqlite3') as db:
+                self.assertEqual(db.execute('SELECT count FROM queue_usage').fetchone()[0], 9999)
+
+    def test_importer_stops_when_project_directory_is_removed(self):
+        project = Path(self.temp.name) / 'projects/demo'
+        with (project / 'db/import.lock').open('a+b') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.service.request('POST', self.base + '/documents',
+                                 [{'id': str(i), 'title': '南京市长江大桥' * 100}
+                                  for i in range(400)], 202)
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            until = time.monotonic() + 8
+            while time.monotonic() < until:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                except BlockingIOError:
+                    break
+                time.sleep(.005)
+            else:
+                self.fail('No active importer was observed: ' + (Path(self.temp.name) / 'server.log').read_text())
+            shutil.rmtree(project)
+        time.sleep(1.2)
+        self.assertFalse(project.exists(), 'Importer recreated a deleted project')
+        self.assertEqual(self.service.request('GET', '/api/v1/projects')['projects'], [])
 
     def test_tokenizers_codepoints_and_same_query_analysis(self):
         self.service.request('PATCH', self.base + '/schema', {'add': [
@@ -514,7 +614,7 @@ class Integration(unittest.TestCase):
             self.assertLess(self.status()["applied"], sequence)
         self.wait()
         self.assertEqual([h["id"] for h in self.query("重启恢复")["hits"]], ["pending"])
-        with sqlite3.connect(Path(self.temp.name) / "metadata.sqlite3") as db:
+        with closing(sqlite3.connect(f"file:{Path(self.temp.name) / 'projects/demo/metadata.sqlite3'}?mode=ro", uri=True)) as db, db:
             self.assertEqual(db.execute("select count(*) from queue").fetchone()[0], 0)
             self.assertEqual(db.execute("select count,bytes from queue_usage").fetchone(), (0, 0))
 
@@ -749,7 +849,7 @@ class Integration(unittest.TestCase):
     def test_retired_generation_waits_for_cross_process_reader(self):
         self.put("old", {"title": "旧数据"})
         self.wait()
-        reader = Path(self.temp.name) / "leases/demo.db.g1.lock"
+        reader = Path(self.temp.name) / "projects/demo/reader.db.g1.lock"
         with open(reader, "a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_SH)
             route = self.base + "/rebuild"
@@ -838,7 +938,7 @@ class Capacity(unittest.TestCase):
                             rejected.set()
                         return response.status
 
-                with sqlite3.connect(Path(root) / "metadata.sqlite3") as db:
+                with service.metadata(Path(root) / "projects/demo/metadata.sqlite3") as db:
                     db.execute("BEGIN IMMEDIATE")
                     with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
                         futures = [pool.submit(write, i) for i in range(12)]

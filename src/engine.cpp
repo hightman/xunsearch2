@@ -350,12 +350,27 @@ json stored_fields(const json &data, const json &schema) {
 }
 } // namespace
 int run_importer(const fs::path &root, const std::string &project, const std::string &name,
-                 std::int64_t epoch) {
+                 std::int64_t epoch, const std::string &identity) {
     valid_name(project);
     valid_name(name);
-    auto parent = root / "projects" / project / name;
-    fs::create_directories(parent);
-    int lock = open((parent / "import.lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    const auto project_path = project_directory(root, project);
+    if (!fs::exists(project_path / "metadata.sqlite3"))
+        return 0;
+    ProjectDirectory directory(project_path);
+    {
+        Store initial(project_path, false, true);
+        if (initial.identity() != identity)
+            return 0;
+    }
+    // This single-threaded child stays anchored to the opened project inode.
+    // Relative writes cannot recreate a removed project or enter a same-name replacement.
+    directory.enter();
+    auto parent = fs::path(name);
+    if (!directory.current())
+        return 0;
+    fs::create_directory(parent);
+    int lock =
+        open((parent / "import.lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (lock < 0)
         throw std::runtime_error("Cannot open importer lock");
     if (flock(lock, LOCK_EX | LOCK_NB) != 0) {
@@ -363,11 +378,19 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
         return 0;
     }
     try {
-        Store store(root, false, true);
+        Store store(".", false, true);
+        auto current = [&] {
+            return directory.current() && store.identity() == identity &&
+                   store.database(project, name)["retry_epoch"] == epoch;
+        };
         Xapian::TermGenerator indexer;
         configure_scws2(indexer);
         // Bound each process run so a busy database cannot permanently occupy an importer slot.
         for (int batch = 0; batch < 8; ++batch) {
+            if (!current()) {
+                close(lock);
+                return 0;
+            }
             json jobs = json::array();
             {
                 auto s = store.sql("SELECT id,generation,kind,payload,schema FROM queue WHERE "
@@ -393,11 +416,15 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
             auto id = jobs[0]["id"].get<std::int64_t>();
             if (kind == "publish" || kind == "cancel") {
                 // The control job is ordered after all prior changes for this database.
-                report_import(root, project, name, kind, id, epoch);
+                report_import(root, project, name, kind, id, epoch, identity);
                 continue;
             }
-            auto path = database_path(root, project, name, generation);
-            fs::create_directories(path);
+            auto path = parent / ("g" + std::to_string(generation));
+            if (!current()) {
+                close(lock);
+                return 0;
+            }
+            fs::create_directory(path);
             Xapian::WritableDatabase db(path.string(), Xapian::DB_CREATE_OR_OPEN);
             auto marker = db.get_metadata("xs.applied");
             std::int64_t applied = marker.empty() ? 0 : std::stoll(marker);
@@ -410,8 +437,13 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
                 auto seq = job["id"].get<std::int64_t>();
                 if (seq > applied) {
                     if (k == "upsert") {
-                        for (const auto &document : job["payload"])
+                        for (const auto &document : job["payload"]) {
+                            if (!directory.current()) {
+                                close(lock);
+                                return 0;
+                            }
                             index_document(db, indexer, job["schema"], document, name);
+                        }
                     } else if (k == "delete") {
                         const auto id = job["payload"]["id"].get<std::string>();
                         Xapian::Document tombstone;
@@ -428,23 +460,27 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
                 }
                 last = std::max(last, seq);
             }
+            if (!current()) {
+                close(lock);
+                return 0;
+            }
             db.set_metadata("xs.applied", std::to_string(last));
             db.commit_transaction();
             // Index commit and checkpoint are atomic; SQL acknowledgement can safely be retried.
-            report_import(root, project, name, "applied", last, epoch);
+            report_import(root, project, name, "applied", last, epoch, identity);
         }
         close(lock);
         return 0;
     } catch (const Xapian::Error &e) {
         std::cerr << "importer xapian: " << e.get_description() << '\n';
         try {
-            report_import(root, project, name, "failed", 0, epoch, e.get_description());
+            report_import(root, project, name, "failed", 0, epoch, identity, e.get_description());
         } catch (...) {
         }
     } catch (const std::exception &e) {
         std::cerr << "importer: " << e.what() << '\n';
         try {
-            report_import(root, project, name, "failed", 0, epoch, e.what());
+            report_import(root, project, name, "failed", 0, epoch, identity, e.what());
         } catch (...) {
         }
     }

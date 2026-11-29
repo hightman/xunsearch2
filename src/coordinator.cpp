@@ -29,18 +29,34 @@ class Imports {
     bool stopping_ = false;
     std::atomic<bool> finished_{false};
     struct Child {
-        std::string project, db;
+        std::string project, db, identity;
         std::int64_t epoch;
+        bool obsolete = false;
     };
     std::map<pid_t, Child> children_;
     std::map<std::pair<std::string, std::string>,
              std::pair<std::int64_t, std::chrono::steady_clock::time_point>>
         backoff_;
     void mark_failed(const Child &child, const std::string &message) {
-        report_import(config_.root, child.project, child.db, "failed", 0, child.epoch, message);
+        report_import(config_.root, child.project, child.db, "failed", 0, child.epoch,
+                      child.identity, message);
     }
     void reap() {
         for (auto it = children_.begin(); it != children_.end();) {
+            if (!it->second.obsolete) {
+                bool current = false;
+                try {
+                    Store store(project_directory(config_.root, it->second.project), false, true);
+                    current = store.identity() == it->second.identity &&
+                              store.database(it->second.project, it->second.db)["retry_epoch"] ==
+                                  it->second.epoch;
+                } catch (const std::exception &) {
+                }
+                if (!current) {
+                    it->second.obsolete = true;
+                    kill(it->first, SIGTERM);
+                }
+            }
             int status = 0;
             pid_t pid = waitpid(it->first, &status, WNOHANG);
             if (pid == 0) {
@@ -51,7 +67,8 @@ class Imports {
                 ++it;
                 continue;
             }
-            if (pid > 0 && (!WIFEXITED(status) || WEXITSTATUS(status) != 0)) {
+            if (pid > 0 && !it->second.obsolete &&
+                (!WIFEXITED(status) || WEXITSTATUS(status) != 0)) {
                 auto child = it->second;
                 backoff_[{child.project, child.db}] = {
                     child.epoch, std::chrono::steady_clock::now() + std::chrono::seconds(5)};
@@ -69,30 +86,37 @@ class Imports {
         // Queries pin actual paths and release this gate before performing the match.
         GenerationGate lock(config_.root, true);
         std::vector<fs::path> trash;
-        Store store(config_.root, false, true);
-        store.begin(false);
         struct Entry {
             std::string project, db;
             std::set<int> keep;
             bool retired = false;
         };
         std::vector<Entry> entries;
-        auto s = store.sql("SELECT project,name,active_generation,write_generation,role FROM "
-                           "databases WHERE error=''");
-        while (s.step()) {
-            Entry e{s.text(0),
-                    s.text(1),
-                    {static_cast<int>(s.number(2)), static_cast<int>(s.number(3))}};
-            e.retired = s.text(4) == "retired";
-            if (e.retired)
-                e.keep.clear();
-            auto q = store.sql("SELECT DISTINCT generation FROM queue WHERE project=? AND db=?");
-            q.bind(1, e.project).bind(2, e.db);
-            while (q.step())
-                e.keep.insert(static_cast<int>(q.number(0)));
-            entries.push_back(std::move(e));
+        for (const auto &project : list_projects(config_.root)) {
+            try {
+                Store store(project_directory(config_.root, project), false, true);
+                store.begin(false);
+                auto s = store.sql("SELECT project,name,active_generation,write_generation,role "
+                                   "FROM databases WHERE error=''");
+                while (s.step()) {
+                    Entry e{s.text(0),
+                            s.text(1),
+                            {static_cast<int>(s.number(2)), static_cast<int>(s.number(3))}};
+                    e.retired = s.text(4) == "retired";
+                    if (e.retired)
+                        e.keep.clear();
+                    auto q =
+                        store.sql("SELECT DISTINCT generation FROM queue WHERE project=? AND db=?");
+                    q.bind(1, e.project).bind(2, e.db);
+                    while (q.step())
+                        e.keep.insert(static_cast<int>(q.number(0)));
+                    entries.push_back(std::move(e));
+                }
+                store.commit();
+            } catch (const std::exception &e) {
+                std::cerr << "project cleanup " << project << ": " << e.what() << '\n';
+            }
         }
-        store.commit();
         for (const auto &e : entries) {
             auto dir = config_.root / "projects" / e.project / e.db;
             if (!fs::exists(dir))
@@ -138,6 +162,7 @@ class Imports {
             fs::remove_all(path);
     }
     void run() {
+        std::size_t project_cursor = 0;
         auto next_cleanup = std::chrono::steady_clock::now() + std::chrono::seconds(1);
         while (true) {
             {
@@ -148,42 +173,64 @@ class Imports {
             try {
                 reap();
                 if (children_.size() < static_cast<std::size_t>(config_.importers)) {
-                    Store store(config_.root, false, true);
-                    auto s = store.sql("SELECT q.project,q.db,d.retry_epoch FROM queue q JOIN "
-                                       "databases d ON d.project=q.project AND d.name=q.db WHERE "
-                                       "d.error='' GROUP BY q.project,q.db ORDER BY min(q.id)");
-                    while (children_.size() < static_cast<std::size_t>(config_.importers) &&
-                           s.step()) {
-                        Child child{s.text(0), s.text(1), s.number(2)};
-                        bool running = false;
-                        auto delayed = backoff_.find({child.project, child.db});
-                        if (delayed != backoff_.end() && delayed->second.first == child.epoch &&
-                            delayed->second.second > std::chrono::steady_clock::now())
-                            continue;
-                        for (const auto &pair : children_)
-                            if (pair.second.project == child.project && pair.second.db == child.db)
-                                running = true;
-                        if (running)
-                            continue;
-                        std::string root = config_.root.string(),
-                                    epoch = std::to_string(child.epoch);
-                        std::vector<char *> args = {config_.executable.data(),
-                                                    const_cast<char *>("--import"),
-                                                    root.data(),
-                                                    child.project.data(),
-                                                    child.db.data(),
-                                                    epoch.data(),
-                                                    nullptr};
-                        pid_t pid;
-                        int code = posix_spawn(&pid, config_.executable.c_str(), nullptr, nullptr,
-                                               args.data(), environ);
-                        if (code) {
-                            backoff_[{child.project, child.db}] = {
-                                child.epoch,
-                                std::chrono::steady_clock::now() + std::chrono::seconds(5)};
-                            mark_failed(child, "Cannot spawn importer: " + std::to_string(code));
-                        } else
-                            children_[pid] = std::move(child);
+                    auto projects = list_projects(config_.root);
+                    if (!projects.empty()) {
+                        std::rotate(projects.begin(),
+                                    projects.begin() + project_cursor % projects.size(),
+                                    projects.end());
+                        ++project_cursor;
+                    }
+                    for (const auto &project : projects) {
+                        if (children_.size() >= static_cast<std::size_t>(config_.importers))
+                            break;
+                        try {
+                            Store store(project_directory(config_.root, project), false, true);
+                            auto identity = store.identity();
+                            auto s = store.sql(
+                                "SELECT q.project,q.db,d.retry_epoch FROM queue q JOIN databases d "
+                                "ON d.project=q.project AND d.name=q.db WHERE d.error='' GROUP BY "
+                                "q.project,q.db ORDER BY min(q.id)");
+                            while (children_.size() < static_cast<std::size_t>(config_.importers) &&
+                                   s.step()) {
+                                Child child{s.text(0), s.text(1), identity, s.number(2)};
+                                auto delayed = backoff_.find({child.project, child.db});
+                                if (delayed != backoff_.end() &&
+                                    delayed->second.first == child.epoch &&
+                                    delayed->second.second > std::chrono::steady_clock::now())
+                                    continue;
+                                bool running = false;
+                                for (const auto &pair : children_)
+                                    if (pair.second.project == child.project &&
+                                        pair.second.db == child.db)
+                                        running = true;
+                                if (running)
+                                    continue;
+                                std::string root = config_.root.string(),
+                                            epoch = std::to_string(child.epoch);
+                                std::vector<char *> args = {config_.executable.data(),
+                                                            const_cast<char *>("--import"),
+                                                            root.data(),
+                                                            child.project.data(),
+                                                            child.db.data(),
+                                                            epoch.data(),
+                                                            child.identity.data(),
+                                                            nullptr};
+                                pid_t pid;
+                                int code = posix_spawn(&pid, config_.executable.c_str(), nullptr,
+                                                       nullptr, args.data(), environ);
+                                if (code) {
+                                    backoff_[{child.project, child.db}] = {
+                                        child.epoch,
+                                        std::chrono::steady_clock::now() + std::chrono::seconds(5)};
+                                    mark_failed(child,
+                                                "Cannot spawn importer: " + std::to_string(code));
+                                } else
+                                    children_[pid] = std::move(child);
+                            }
+                        } catch (const std::exception &e) {
+                            std::cerr << "project scheduler " << project << ": " << e.what()
+                                      << '\n';
+                        }
                     }
                 }
                 if (std::chrono::steady_clock::now() >= next_cleanup) {
@@ -258,9 +305,18 @@ json apply_message(const Config &config, const json &message) {
     GenerationGate gate(config.root, false);
     if (type != "publish" && type != "cancel")
         gate.unlock();
-    Store store(config.root);
+    const auto directory = project_directory(config.root, project);
+    if (!fs::exists(directory / "metadata.sqlite3"))
+        return {{"status", 200}, {"obsolete", true}};
+    Store store(directory);
+    if (store.identity() != str(message, "identity"))
+        return {{"status", 200}, {"obsolete", true}};
     store.begin();
     auto state = store.database(project, name);
+    if (state["retry_epoch"] != epoch) {
+        store.commit();
+        return {{"status", 200}, {"obsolete", true}};
+    }
     if (state["role"] == "retired" && type == "failed") {
         store.commit();
         return {{"status", 200}};
@@ -534,11 +590,10 @@ int run_coordinator(const Config &config, int listener, int ready_fd) {
             throw std::runtime_error("Supervisor exited during startup");
         usleep(50000);
     }
-    fs::create_directories(config.root / "leases");
+    fs::create_directories(config.root / "projects");
     {
         GenerationGate gate(config.root, true);
     }
-    Store anchor(config.root, true);
     IpcServer server(config);
     server.base = event_base_new();
     if (!server.base)

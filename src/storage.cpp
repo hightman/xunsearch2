@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <cerrno>
+#include <sys/stat.h>
 namespace xs {
 namespace {
 int lock_file(const fs::path &path, int operation) {
@@ -23,10 +24,8 @@ int lock_file(const fs::path &path, int operation) {
 fs::path reader_lock(const fs::path &path) {
     auto db = path.parent_path();
     auto project = db.parent_path();
-    auto root = project.parent_path().parent_path();
-    return root / "leases" /
-           (project.filename().string() + "." + db.filename().string() + "." +
-            path.filename().string() + ".lock");
+    return project /
+           ("reader." + db.filename().string() + "." + path.filename().string() + ".lock");
 }
 [[noreturn]] void sql_error(sqlite3 *db) {
     int code = sqlite3_errcode(db);
@@ -39,6 +38,48 @@ fs::path reader_lock(const fs::path &path) {
     throw std::runtime_error(std::string("SQLite: ") + sqlite3_errmsg(db));
 }
 } // namespace
+fs::path project_directory(const fs::path &root, const std::string &project) {
+    valid_name(project);
+    return root / "projects" / project;
+}
+std::vector<std::string> list_projects(const fs::path &root) {
+    std::vector<std::string> result;
+    const auto directory = root / "projects";
+    if (!fs::exists(directory))
+        return result;
+    for (const auto &entry : fs::directory_iterator(directory)) {
+        const auto name = entry.path().filename().string();
+        if (name.empty() || name[0] == '.' || entry.is_symlink() || !entry.is_directory())
+            continue;
+        try {
+            valid_name(name);
+        } catch (const Error &) {
+            continue;
+        }
+        if (fs::is_regular_file(entry.path() / "metadata.sqlite3"))
+            result.push_back(name);
+    }
+    std::sort(result.begin(), result.end());
+    return result;
+}
+ProjectDirectory::ProjectDirectory(fs::path path) : path_(std::move(path)) {
+    fd_ = open(path_.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd_ < 0)
+        throw Error(404, "project_not_found", "Project directory is unavailable");
+}
+ProjectDirectory::~ProjectDirectory() {
+    if (fd_ >= 0)
+        close(fd_);
+}
+bool ProjectDirectory::current() const {
+    struct stat opened{}, named{};
+    return fstat(fd_, &opened) == 0 && lstat(path_.c_str(), &named) == 0 &&
+           S_ISDIR(named.st_mode) && opened.st_dev == named.st_dev && opened.st_ino == named.st_ino;
+}
+void ProjectDirectory::enter() const {
+    if (!current() || fchdir(fd_) != 0)
+        throw Error(404, "project_not_found", "Project directory was removed or replaced");
+}
 GenerationGate::GenerationGate(const fs::path &root, bool exclusive)
     : fd_(lock_file(root / "generation.lock", exclusive ? LOCK_EX : LOCK_SH)) {
 }
@@ -115,7 +156,8 @@ std::string Statement::text(int i) const {
 std::int64_t Statement::number(int i) const {
     return sqlite3_column_int64(stmt_, i);
 }
-Store::Store(const fs::path &root, bool initialize, bool readonly) {
+Store::Store(const fs::path &root, bool initialize, bool readonly)
+    : directory_(fs::absolute(root)) {
     if (sqlite3_open_v2((root / "metadata.sqlite3").c_str(), &db_,
                         (readonly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) |
                             (initialize ? SQLITE_OPEN_CREATE : 0) | SQLITE_OPEN_NOMUTEX,
@@ -128,6 +170,13 @@ Store::Store(const fs::path &root, bool initialize, bool readonly) {
     try {
         sqlite3_extended_result_codes(db_, 0);
         sqlite3_busy_timeout(db_, 1500);
+        if (!readonly) {
+            // Readers open per request. Keep WAL sidecars across the last writer's
+            // close so a concurrent read-only open cannot race their removal.
+            int persist = 1;
+            if (sqlite3_file_control(db_, "main", SQLITE_FCNTL_PERSIST_WAL, &persist) != SQLITE_OK)
+                sql_error(db_);
+        }
         if (readonly)
             exec("PRAGMA query_only=ON;");
         else
@@ -136,6 +185,8 @@ Store::Store(const fs::path &root, bool initialize, bool readonly) {
         if (initialize) {
             exec("PRAGMA journal_mode=WAL;");
             exec(R"SQL(
+                CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+                INSERT OR IGNORE INTO metadata(key,value) VALUES('instance',lower(hex(randomblob(16))));
                 CREATE TABLE IF NOT EXISTS projects(name TEXT PRIMARY KEY, schema TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS databases(
                     project TEXT NOT NULL REFERENCES projects(name), name TEXT NOT NULL,
@@ -157,23 +208,6 @@ Store::Store(const fs::path &root, bool initialize, bool readonly) {
                     UPDATE queue_usage SET count=count-1,bytes=bytes-length(CAST(old.payload AS BLOB))-length(CAST(old.schema AS BLOB)) WHERE singleton=1;
                 END;
             )SQL");
-            bool has_role = false;
-            {
-                auto columns = sql("PRAGMA table_info(databases)");
-                while (columns.step())
-                    if (columns.text(1) == "role")
-                        has_role = true;
-            }
-            if (!has_role) {
-                begin();
-                exec("ALTER TABLE databases ADD COLUMN role TEXT NOT NULL DEFAULT 'auxiliary'");
-                exec("UPDATE databases SET role=CASE WHEN name IN ('log','log_db') THEN 'log' ELSE "
-                     "'archive' END");
-                exec("UPDATE databases AS d SET role='primary' WHERE name=(SELECT e.name FROM "
-                     "databases e WHERE e.project=d.project AND e.name IN ('default','db') ORDER "
-                     "BY CASE e.name WHEN 'default' THEN 0 ELSE 1 END LIMIT 1)");
-                commit();
-            }
             exec("CREATE UNIQUE INDEX IF NOT EXISTS one_primary_per_project ON databases(project) "
                  "WHERE role='primary'");
         }
@@ -202,6 +236,11 @@ void Store::commit() {
     exec("COMMIT");
     transaction_ = false;
 }
+std::string Store::identity() {
+    auto value = sql("SELECT value FROM metadata WHERE key='instance'");
+    require(value.step(), "Project identity is missing");
+    return value.text(0);
+}
 json Store::project(const std::string &name) {
     auto s = sql("SELECT schema FROM projects WHERE name=?");
     s.bind(1, name);
@@ -213,10 +252,10 @@ json Store::project(const std::string &name) {
     return schema;
 }
 json Store::database(const std::string &project, const std::string &name) {
-    auto s =
-        sql("SELECT "
-            "active_generation,write_generation,next_generation,mode,accepted,applied,error,role "
-            "FROM databases WHERE project=? AND name=?");
+    auto s = sql("SELECT "
+                 "active_generation,write_generation,next_generation,mode,accepted,applied,error,"
+                 "role,retry_epoch "
+                 "FROM databases WHERE project=? AND name=?");
     s.bind(1, project).bind(2, name);
     if (!s.step())
         throw Error(404, "database_not_found", "Database not found");
@@ -228,7 +267,8 @@ json Store::database(const std::string &project, const std::string &name) {
             {"accepted", s.number(4)},
             {"applied", s.number(5)},
             {"error", s.text(6)},
-            {"role", s.text(7)}};
+            {"role", s.text(7)},
+            {"retry_epoch", s.number(8)}};
 }
 json Store::databases(const std::string &project) {
     auto s = sql("SELECT name FROM databases WHERE project=? ORDER BY name");
@@ -269,11 +309,26 @@ std::int64_t Store::enqueue(const std::string &project, const std::string &db, i
                             const std::string &kind, const json &payload, const json &schema) {
     auto count = sql("SELECT count,bytes FROM queue_usage WHERE singleton=1");
     count.step();
-    if (count.number(0) >= 10000)
+    auto queued = count.number(0), bytes = count.number(1);
+    // Enqueues are serialized by the coordinator. Splitting metadata across
+    // projects must not multiply the service-wide persistent queue budget.
+    if (directory_.parent_path().filename() == "projects") {
+        const auto root = directory_.parent_path().parent_path();
+        for (const auto &name : list_projects(root)) {
+            const auto path = project_directory(root, name);
+            if (path == directory_)
+                continue;
+            Store other(path, false, true);
+            auto usage = other.sql("SELECT count,bytes FROM queue_usage WHERE singleton=1");
+            usage.step();
+            queued += usage.number(0);
+            bytes += usage.number(1);
+        }
+    }
+    if (queued >= 10000)
         throw Error(503, "write_queue_full", "Persistent write queue is full");
     const auto data = payload.dump(), definition = schema.dump();
-    if (count.number(1) + static_cast<std::int64_t>(data.size() + definition.size()) >
-        64 * 1024 * 1024)
+    if (bytes + static_cast<std::int64_t>(data.size() + definition.size()) > 64 * 1024 * 1024)
         throw Error(503, "write_queue_full", "Persistent write queue byte budget exceeded");
     auto s =
         sql("INSERT INTO queue(project,db,generation,kind,payload,schema) VALUES(?,?,?,?,?,?)");

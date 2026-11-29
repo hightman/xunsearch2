@@ -2,6 +2,20 @@
 #include "core.hpp"
 #include <sqlite3.h>
 namespace xs {
+fs::path project_directory(const fs::path &root, const std::string &project);
+std::vector<std::string> list_projects(const fs::path &root);
+class ProjectDirectory {
+    fs::path path_;
+    int fd_ = -1;
+
+  public:
+    explicit ProjectDirectory(fs::path path);
+    ~ProjectDirectory();
+    ProjectDirectory(const ProjectDirectory &) = delete;
+    ProjectDirectory &operator=(const ProjectDirectory &) = delete;
+    bool current() const;
+    void enter() const;
+};
 class Statement {
     sqlite3_stmt *stmt_ = nullptr;
 
@@ -19,6 +33,7 @@ class Statement {
 class Store {
     sqlite3 *db_ = nullptr;
     bool transaction_ = false;
+    fs::path directory_;
 
   public:
     explicit Store(const fs::path &root, bool initialize = false, bool readonly = false);
@@ -29,6 +44,7 @@ class Store {
     void exec(const char *sql);
     void begin(bool write = true);
     void commit();
+    std::string identity();
     json project(const std::string &project);
     json database(const std::string &project, const std::string &db);
     json databases(const std::string &project);

@@ -7,6 +7,9 @@
 #include <shared_mutex>
 #include <set>
 #include <iostream>
+#include <fcntl.h>
+#include <unistd.h>
+#include <cstdlib>
 namespace xs {
 namespace {
 std::vector<std::string> split_path(const std::string &path) {
@@ -98,23 +101,26 @@ Reply execute(const Config &config, const Request &request) {
             return {200, openapi_json, "application/json; charset=utf-8"};
         if (method == "GET" && path == std::vector<std::string>{"health", "live"})
             return Reply::data(200, {{"status", "live"}});
-        Store store(config.root, false, !config.coordinator);
         if (method == "GET" && path == std::vector<std::string>{"health", "ready"}) {
-            auto s = store.sql("SELECT count(DISTINCT project) FROM databases WHERE error!='' AND "
-                               "role IN ('primary','archive')");
-            s.step();
-            auto failures = s.number(0);
+            std::int64_t failures = 0;
+            for (const auto &name : list_projects(config.root)) {
+                try {
+                    Store project_store(project_directory(config.root, name), false, true);
+                    project_store.project(name);
+                    auto failed = project_store.sql("SELECT 1 FROM databases WHERE error!='' AND "
+                                                    "role IN ('primary','archive') LIMIT 1");
+                    failures += failed.step();
+                } catch (const std::exception &) {
+                    ++failures;
+                }
+            }
             return Reply::data(failures ? 503 : 200, {{"status", failures ? "degraded" : "ready"},
                                                       {"failed_projects", failures}});
         }
         require(path.size() >= 3 && path[0] == "api" && path[1] == "v1" && path[2] == "projects",
                 "Unknown API path");
         if (path.size() == 3 && method == "GET") {
-            auto s = store.sql("SELECT name FROM projects ORDER BY name");
-            json names = json::array();
-            while (s.step())
-                names.push_back(s.text(0));
-            return Reply::data(200, {{"projects", names}});
+            return Reply::data(200, {{"projects", list_projects(config.root)}});
         }
         require(path.size() >= 4, "Project name is required");
         auto project = path[3];
@@ -125,20 +131,43 @@ Reply execute(const Config &config, const Request &request) {
             require(body.contains("fields"), "fields is required");
             json schema = {{"format", 2}, {"revision", 1}, {"fields", make_fields(body["fields"])}};
             field_plan(schema);
-            store.begin();
-            auto exists = store.sql("SELECT 1 FROM projects WHERE name=?");
-            exists.bind(1, project);
-            if (exists.step())
-                throw Error(409, "project_exists", "Project already exists; use PATCH schema");
-            auto p = store.sql("INSERT INTO projects(name,schema) VALUES(?,?)");
-            p.bind(1, project).bind(2, schema.dump()).step();
-            auto db =
-                store.sql("INSERT INTO databases(project,name,role) VALUES(?,'db','primary')");
-            db.bind(1, project).step();
-            store.enqueue(project, "db", 1, "init", json::object(), schema);
-            store.commit();
+            const auto destination = project_directory(config.root, project);
+            if (fs::exists(fs::symlink_status(destination)))
+                throw Error(409, "project_exists", "Project directory already exists");
+            auto temporary = (config.root / "projects" / ".creating-XXXXXX").string();
+            require(mkdtemp(temporary.data()) != nullptr, "Cannot prepare project directory");
+            try {
+                {
+                    Store store(temporary, true);
+                    store.begin();
+                    auto record = store.sql("INSERT INTO projects(name,schema) VALUES(?,?)");
+                    record.bind(1, project).bind(2, schema.dump()).step();
+                    auto db = store.sql(
+                        "INSERT INTO databases(project,name,role) VALUES(?,'db','primary')");
+                    db.bind(1, project).step();
+                    store.enqueue(project, "db", 1, "init", json::object(), schema);
+                    store.commit();
+                }
+                fs::rename(temporary, destination);
+                int parent =
+                    open((config.root / "projects").c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+                if (parent < 0)
+                    throw std::runtime_error("Cannot open project parent directory");
+                const int synced = fsync(parent);
+                close(parent);
+                if (synced < 0)
+                    throw std::runtime_error("Cannot sync project parent directory");
+            } catch (...) {
+                std::error_code error;
+                fs::remove_all(temporary, error);
+                throw;
+            }
             return Reply::data(201, {{"name", project}, {"schema", schema}});
         }
+        ProjectDirectory directory(project_directory(config.root, project));
+        Store store(project_directory(config.root, project), false, !config.coordinator);
+        if (!directory.current())
+            throw Error(404, "project_not_found", "Project was removed or replaced");
         if (path.size() == 4 && method == "GET") {
             store.begin(false);
             auto schema = store.project(project);
