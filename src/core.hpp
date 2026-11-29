@@ -1,5 +1,6 @@
 #pragma once
 #include <nlohmann/json.hpp>
+#include "import_policy.hpp"
 #include <filesystem>
 #include <stdexcept>
 #include <string>
@@ -84,6 +85,7 @@ struct Config {
     std::string host = "127.0.0.1";
     int port = 8380, workers = 2, query_threads = 4, control_threads = 2, capacity = 256,
         importers = 4;
+    ImportPolicy import_policy;
     bool coordinator = false;
     int supervisor_pid = 0;
     std::string executable;

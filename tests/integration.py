@@ -502,7 +502,9 @@ class Integration(unittest.TestCase):
         self.service.request('PUT', '/api/v1/projects/overflow',
                              {'fields': fields + [{'name': 'overflow'}]}, 400)
         self.service.request('PUT', path, {'fields': fields + [{'name': 'overflow'}]}, 400)
-        self.assertEqual(self.service.request('GET', path), schema)
+        current = self.service.request('GET', path)
+        self.assertEqual(current['fields'], schema['fields'])
+        self.assertEqual(current['revision'], schema['revision'])
         self.service.request('POST', path + '/documents', [
             {'key': 'AbC', 'f1': 'B23', 'f255': 'ÜBER',
              '_index': {'f255': {'terms': ['EXTRA']}}},
@@ -1063,6 +1065,164 @@ class Integration(unittest.TestCase):
         self.service.request("POST", self.base + "/retry", {}, 202)
         self.wait()
         self.assertEqual(len(self.query("失败后重试")["hits"]), 1)
+
+
+class ImportScheduling(unittest.TestCase):
+    base = '/api/v1/projects/demo'
+
+    def start(self, *options):
+        self.temp = tempfile.TemporaryDirectory(prefix='xs2-trigger-')
+        self.addCleanup(self.temp.cleanup)
+        self.options = options
+        self.service = Service(self.temp.name, *options)
+        self.addCleanup(lambda: self.service.stop())
+        self.service.request('PUT', self.base, {'fields': FIELDS}, 201)
+        self.wait()
+
+    def state(self):
+        return self.service.request('GET', self.base + '/status')
+
+    def post(self, documents):
+        return self.service.request('POST', self.base + '/documents', documents, 202)['sequence']
+
+    def wait(self, sequence=None, timeout=10):
+        until = time.monotonic() + timeout
+        while time.monotonic() < until:
+            state = self.state()
+            self.assertFalse(state['error'], state)
+            if state['applied'] >= (state['accepted'] if sequence is None else sequence):
+                return state
+            time.sleep(.03)
+        self.fail('Import did not complete: ' + str(self.state()))
+
+    def test_document_threshold_counts_documents_and_orders_batches(self):
+        self.start('--import-documents', '4', '--import-bytes', '67108864',
+                   '--import-idle-ms', '60000', '--import-max-wait-ms', '60000')
+        first = self.post([{'id': 'same', 'title': str(i)} for i in range(3)])
+        time.sleep(1.2)
+        state = self.state()
+        self.assertEqual((state['pending']['operations'], state['pending']['documents']), (1, 3))
+        self.assertFalse(state['import_trigger']['eligible'])
+        self.assertLess(state['applied'], first)
+        sequence = self.post({'id': 'same', 'title': 'last'})
+        self.wait(sequence, timeout=4)
+        self.assertEqual(self.service.request('GET', self.base + '/documents/same')['fields']['title'], 'last')
+        self.assertEqual(self.state()['pending']['operations'], 0)
+
+    def test_partial_http_batch_is_not_visible_until_fully_accepted(self):
+        self.start('--import-documents', '1', '--import-idle-ms', '0')
+        before = self.state()['accepted']
+        data = json.dumps([{'id': 'part-a', 'title': '完整请求'},
+                           {'id': 'part-b', 'title': '禁止半批入库'}], ensure_ascii=False).encode()
+        with socket.create_connection(('127.0.0.1', self.service.port), timeout=10) as sock:
+            headers = (f'POST {self.base}/documents HTTP/1.1\r\nHost: localhost\r\n'
+                       f'Content-Type: application/json\r\nContent-Length: {len(data)}\r\n\r\n').encode()
+            cut = len(data) // 2
+            sock.sendall(headers + data[:cut])
+            time.sleep(1.2)
+            self.assertEqual(self.state()['accepted'], before)
+            self.assertEqual(self.service.request('POST', self.base + '/search', {})['hits'], [])
+            sock.sendall(data[cut:])
+            response = http.client.HTTPResponse(sock)
+            response.begin()
+            self.assertEqual(response.status, 202)
+            sequence = json.loads(response.read())['sequence']
+            response.close()
+        self.wait(sequence, timeout=4)
+        result = self.service.request('POST', self.base + '/search', {})
+        self.assertEqual({hit['id'] for hit in result['hits']}, {'part-a', 'part-b'})
+
+    def test_byte_threshold(self):
+        self.start('--import-documents', '10000', '--import-bytes', '10000',
+                   '--import-idle-ms', '60000', '--import-max-wait-ms', '60000')
+        sequence = self.post({'id': 'large', 'title': '南京 大桥 ' * 1500})
+        self.wait(sequence, timeout=4)
+        self.assertEqual(self.service.request('GET', self.base + '/documents/large')['id'], 'large')
+
+    def test_small_burst_uses_idle_time(self):
+        self.start('--import-documents', '10000', '--import-bytes', '67108864',
+                   '--import-idle-ms', '1200', '--import-max-wait-ms', '60000')
+        started = time.monotonic()
+        sequence = self.post({'id': 'small', 'title': '空闲触发'})
+        self.wait(sequence, timeout=4)
+        elapsed = time.monotonic() - started
+        self.assertGreaterEqual(elapsed, 1)
+        self.assertLess(elapsed, 4)
+
+    def test_continuous_writes_use_max_wait_and_preserve_later_writes(self):
+        self.start('--import-documents', '10000', '--import-bytes', '67108864',
+                   '--import-idle-ms', '3000', '--import-max-wait-ms', '2000')
+        first = self.post({'id': 'same', 'title': '0'})
+        stop = threading.Event()
+        accepted = [(first, 0)]
+        def publish():
+            i = 1
+            while not stop.wait(.1):
+                accepted.append((self.post({'id': 'same', 'title': str(i)}), i))
+                i += 1
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(publish)
+            try:
+                self.wait(first, timeout=4.5)
+                count = len(accepted)
+                time.sleep(.3)
+                self.assertGreater(len(accepted), count, 'Publisher stopped before import completed')
+            finally:
+                stop.set()
+            future.result(timeout=5)
+        self.wait(timeout=6)
+        self.assertEqual(self.service.request('GET', self.base + '/documents/same')['fields']['title'], str(max(accepted)[1]))
+
+    def test_control_operations_push_preceding_writes(self):
+        self.start('--import-documents', '10000', '--import-bytes', '67108864',
+                   '--import-idle-ms', '60000', '--import-max-wait-ms', '60000')
+        self.post({'id': 'old', 'title': '在线'})
+        begin = self.service.request('POST', self.base + '/rebuild', {'action': 'begin'}, 202)['sequence']
+        self.wait(begin, timeout=4)
+        self.assertEqual(self.service.request('GET', self.base + '/documents/old')['id'], 'old')
+        self.post({'id': 'new', 'title': '重建'})
+        self.service.request('GET', self.base + '/documents/new', expected=404)
+        finish = self.service.request('POST', self.base + '/rebuild', {'action': 'finish'}, 202)['sequence']
+        self.wait(finish, timeout=4)
+        self.service.request('GET', self.base + '/documents/old', expected=404)
+        self.assertEqual(self.service.request('GET', self.base + '/documents/new')['id'], 'new')
+
+    def test_waiting_age_survives_restart(self):
+        self.start('--import-documents', '10000', '--import-bytes', '67108864',
+                   '--import-idle-ms', '60000', '--import-max-wait-ms', '4000')
+        sequence = self.post({'id': 'pending', 'title': '等待年龄'})
+        self.service.stop()
+        time.sleep(4.2)
+        restarted = time.monotonic()
+        self.service = Service(self.temp.name, *self.options)
+        self.wait(sequence, timeout=2)
+        self.assertLess(time.monotonic() - restarted, 2)
+
+    def test_project_thresholds_are_independent(self):
+        self.start('--import-documents', '4', '--import-bytes', '67108864',
+                   '--import-idle-ms', '60000', '--import-max-wait-ms', '60000')
+        other = '/api/v1/projects/other'
+        self.service.request('PUT', other, {'fields': FIELDS}, 201)
+        until = time.monotonic() + 5
+        while time.monotonic() < until:
+            state = self.service.request('GET', other + '/status')
+            if state['applied'] >= state['accepted']: break
+            time.sleep(.03)
+        self.post([{'id': str(i)} for i in range(3)])
+        self.service.request('POST', other + '/documents', {'id': 'first'}, 202)
+        time.sleep(1.2)
+        self.assertLess(self.state()['applied'], self.state()['accepted'])
+        state = self.service.request('GET', other + '/status')
+        self.assertLess(state['applied'], state['accepted'])
+        self.service.request('POST', other + '/documents', [{'id': 'b'}, {'id': 'c'}, {'id': 'd'}], 202)
+        until = time.monotonic() + 4
+        while time.monotonic() < until:
+            state = self.service.request('GET', other + '/status')
+            if state['applied'] >= state['accepted']: break
+            time.sleep(.03)
+        self.assertEqual(state['applied'], state['accepted'])
+        self.assertLess(self.state()['applied'], self.state()['accepted'])
+        self.wait(self.post({'id': 'fourth'}), timeout=4)
 
 
 class Authorization(unittest.TestCase):

@@ -349,7 +349,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/ProjectStatus"
                 }
               }
             }
@@ -368,7 +368,8 @@
         "tags": [
           "重建与进度"
         ],
-        "operationId": "getProjectStatus"
+        "operationId": "getProjectStatus",
+        "description": "查看导入进度、积压文档操作数/字节数、等待时间与启动条件。队列完整提交后才对 importer 可见；202 不表示已经可检索。"
       }
     },
     "/api/v1/projects/{project}/documents/{id}": {
@@ -1217,8 +1218,12 @@
             "readOnly": true
           },
           "status": {
-            "type": "object",
-            "readOnly": true
+            "readOnly": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ProjectStatus"
+              }
+            ]
           },
           "result": {
             "type": "string",
@@ -1270,8 +1275,12 @@
             "readOnly": true
           },
           "status": {
-            "type": "object",
-            "readOnly": true
+            "readOnly": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ProjectStatus"
+              }
+            ]
           },
           "result": {
             "type": "string",
@@ -1297,6 +1306,129 @@
         },
         "additionalProperties": false,
         "description": "新项目必须提供 fields。已有项目省略 fields 保持配置；提供时是完整定义，规范化后一致不重置，任何实际变化立即重置并作废未导入业务队列。字段顺序、名称、类型标签和属性均参与比较；只读 name/revision/status/result/discarded 和字段 vno/prefix 回传忽略。"
+      },
+      "ProjectStatus": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "normal",
+              "rebuilding",
+              "finishing",
+              "canceling"
+            ]
+          },
+          "accepted": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "本项目主逻辑库最后接受的序号；不是文档数。"
+          },
+          "applied": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "已确认完成的序号。"
+          },
+          "error": {
+            "type": "string"
+          },
+          "pending": {
+            "type": "object",
+            "properties": {
+              "operations": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "已提交、未确认的队列操作数，含内部控制操作。"
+              },
+              "documents": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "待导入文档操作数；批量逐篇计数，删除计 1，重复主键也计次。"
+              },
+              "bytes": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "编码后的 payload 与 schema 字节数，不含 SQLite 文件结构开销。"
+              },
+              "oldest_age_ms": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "最早待处理队列操作的等待年龄；重启保留。"
+              },
+              "idle_ms": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "距离最后入队操作的时间。"
+              }
+            }
+          },
+          "import_trigger": {
+            "type": "object",
+            "description": "当前队列是否满足启动阈值；实际启动还取决于单库排他、调度轮询和并发名额，不表示已启动进程。",
+            "properties": {
+              "eligible": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "",
+                  "documents",
+                  "bytes",
+                  "idle",
+                  "max_wait",
+                  "control",
+                  "clock_adjustment",
+                  "blocked"
+                ]
+              },
+              "limits": {
+                "type": "object",
+                "properties": {
+                  "documents": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0,
+                    "description": "服务启动参数设置的阈值。"
+                  },
+                  "bytes": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0,
+                    "description": "服务启动参数设置的阈值。"
+                  },
+                  "idle_ms": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0,
+                    "description": "服务启动参数设置的阈值。"
+                  },
+                  "max_wait_ms": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0,
+                    "description": "服务启动参数设置的阈值。"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "mode",
+          "accepted",
+          "applied",
+          "error",
+          "pending",
+          "import_trigger"
+        ]
       }
     }
   },

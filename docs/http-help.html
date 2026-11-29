@@ -314,7 +314,19 @@ xunsearch2: write coordinator            # 变更协调和 importer 调度
 xunsearch2: http worker 1          # HTTP 请求与查询
 xunsearch2: http worker 2
 xunsearch2: importer catalog/db    # 指定项目、内部库的索引写入</code></pre>
-<p>协调进程约每 1 秒检查待写队列，有空闲并发名额且该库无导入错误时按需启动 importer；同一内部库最多一个，不同库可并行。每个 importer 最多处理 8 轮批次，队列空或达到轮次上限后退出，仍有积压则由后续调度继续处理。首次启动通常额外等待 0～1 秒，实际可检索延迟还包含进程启动、分词、排队和索引提交，繁忙时可能更久。<code>processes.json</code> 记录 master、协调进程和 HTTP worker 的 PID，importer 可通过父子进程关系及标题识别。协调进程退出后，importer 在文档处理和提交前检查父进程并停止，重启由持久队列恢复。</p>
+<p>协调进程约每 1 秒检查已提交队列；同一内部库最多一个普通 importer，不同库可并行。启动时还须满足无导入错误及全局并发名额。每个 importer 最多处理 8 轮批次，队列空或达到轮次上限后退出，剩余数据由后续调度继续处理，不会等待调用方结束全部提交。</p>
+<h3>数量、容量、空闲和最长等待</h3>
+<p>普通文档队列满足下列任一条件即可启动；这些是启动条件，不是索引完成的延迟承诺。实际延迟还包含约 0～1 秒的轮询、并发排队、分词及磁盘提交。</p>
+<div class="table-wrap"><table><thead><tr><th>参数</th><th>默认值</th><th>含义</th></tr></thead><tbody>
+<tr><td>--import-documents</td><td>1000</td><td>待导入的文档操作数达到阈值；批量按篇计数，删除计 1，同一主键反复更新也计次。</td></tr>
+<tr><td>--import-bytes</td><td>1048576（1 MiB）</td><td>已编码 payload 与 schema 的总字节数，不包含 SQLite 文件结构开销。</td></tr>
+<tr><td>--import-idle-ms</td><td>1000 ms</td><td>距离该库最后一次入队达到空闲阈值；设为 0 可让所有已提交积压立即满足时间条件。</td></tr>
+<tr><td>--import-max-wait-ms</td><td>5000 ms</td><td>最早未完成操作等待达到阈值；持续低速提交也会启动，不会因一直没有空闲而无限延后。</td></tr>
+</tbody></table></div>
+<p>数量范围为 1～5000000，容量范围为 1～67108864 字节，idle 为 0～3600000 ms，max-wait 为 1～3600000 ms；四项独立，较小的 max-wait 可以先于 idle 生效。例：<code>./build/xunsearch2 --data ./data --import-idle-ms 2000 --import-max-wait-ms 8000</code>。每个逻辑库独立计算，不把不同项目的文档量凑成一个触发批次。</p>
+<p>init、重建发布/取消等控制操作会推动前序队列，不受普通批量阈值拖延，也不会跳过前面的文档写入。HTTP 正文必须完整接收、整批校验并提交 SQLite 后才返回 202，importer 不读取半条请求。导入期间新提交继续追加；只回收已确认序号，不清空后续队列。入队时间持久保存，重启不重新计算等待起点；系统时钟回拨时提前放行已提交队列，避免无限等待。</p>
+<p><a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">GET /projects/{project}/status</a> 返回 pending.operations/documents/bytes、oldest_age_ms、idle_ms 和 import_trigger。eligible 表示当前满足阈值；reason 为 documents、bytes、idle、max_wait、control 或 clock_adjustment，未满足时为空，有导入错误时为 blocked。即使 eligible=true，仍可能等待当前 importer 退出或全局名额。</p>
+<p><code>processes.json</code> 记录 master、协调进程和 HTTP worker 的 PID，importer 可通过父子进程关系及标题识别。协调进程退出后，importer 在文档处理和提交前检查父进程并停止，重启由持久队列恢复。</p>
 <h3>数据目录</h3>
 <pre><code>data/
   control.sock             # worker 与协调进程的内部通信

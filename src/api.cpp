@@ -302,7 +302,7 @@ Reply execute(const Config &config, const Request &request) {
         if (path.size() == 4 && method == "GET") {
             store.begin(false);
             auto schema = store.project(project);
-            auto status = store.project_status(project);
+            auto status = store.project_status(project, config.import_policy);
             store.commit();
             return Reply::data(200, project_response(project, schema, {{"status", status}}));
         }
@@ -359,7 +359,7 @@ Reply execute(const Config &config, const Request &request) {
         if (path.size() == 5 && path[4] == "status" && method == "GET") {
             store.begin(false);
             store.project(project);
-            auto status = store.project_status(project);
+            auto status = store.project_status(project, config.import_policy);
             store.commit();
             return Reply::data(200, status);
         }

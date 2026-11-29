@@ -23,7 +23,7 @@ int main(int argc, char **argv) {
             store.begin();
             auto project = store.sql("INSERT INTO projects(name,schema) VALUES('bench',?)");
             project.bind(1, schema.dump()).step();
-            store.exec("INSERT INTO databases(project,name) VALUES('bench','default')");
+            store.exec("INSERT INTO databases(project,name,role) VALUES('bench','db','primary')");
             store.commit();
             const auto start = std::chrono::steady_clock::now();
             for (int first = 0; first < records; first += group) {
@@ -32,7 +32,7 @@ int main(int argc, char **argv) {
                     const xs::json document = {
                         {"id", std::to_string(i)},
                         {"values", {{"0", std::to_string(i)}, {"1", std::string(1024, 'x')}}}};
-                    store.enqueue("bench", "default", 1, "upsert", xs::json::array({document}),
+                    store.enqueue("bench", "db", 1, "upsert", xs::json::array({document}),
                                   schema);
                 }
                 store.commit();
@@ -42,7 +42,7 @@ int main(int argc, char **argv) {
             auto count = store.sql("SELECT count(*) FROM queue");
             count.step();
             if (count.number(0) != records ||
-                store.database("bench", "default")["accepted"] != records)
+                store.database("bench", "db")["accepted"] != records)
                 throw std::runtime_error("Queue validation failed");
             results.push_back({{"records_per_transaction", group},
                                {"records", records},

@@ -64,7 +64,10 @@ int main(int argc, char **argv) {
                 std::cout
                     << "xunsearch2 [--data DIR] [--host IPv4] [--port PORT] [--query-threads N] "
                        "[--workers N] [--control-threads N] [--queue-capacity N] [--importers "
-                       "N]\nDefaults: host 127.0.0.1, port 8380, data ./data\nOptional "
+                       "N] [--import-documents N] [--import-bytes N] [--import-idle-ms N] "
+                       "[--import-max-wait-ms N]\nDefaults: host 127.0.0.1, port 8380, data "
+                       "./data; import documents 1000, bytes 1048576, idle 1000 ms, max wait 5000 "
+                       "ms\nOptional "
                        "environment: XS_ADMIN_USER and XS_ADMIN_PASSWORD (both required)\n";
                 return 0;
             }
@@ -91,6 +94,14 @@ int main(int argc, char **argv) {
                 config.capacity = option_number(value, 1, 4096);
             else if (arg == "--importers")
                 config.importers = option_number(value, 1, 32);
+            else if (arg == "--import-documents")
+                config.import_policy.documents = option_number(value, 1, 5000000);
+            else if (arg == "--import-bytes")
+                config.import_policy.bytes = option_number(value, 1, 64 * 1024 * 1024);
+            else if (arg == "--import-idle-ms")
+                config.import_policy.idle_ms = option_number(value, 0, 3600000);
+            else if (arg == "--import-max-wait-ms")
+                config.import_policy.max_wait_ms = option_number(value, 1, 3600000);
             else
                 throw std::runtime_error("Unknown option: " + arg);
         }

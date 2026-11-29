@@ -285,7 +285,10 @@ class Imports {
                                     if (pair.second.project == child.project &&
                                         pair.second.db == child.db)
                                         running = true;
-                                if (running)
+                                if (running || import_reason(config_.import_policy,
+                                                             store.pending(child.project, child.db),
+                                                             wall_time_ms())
+                                                   .empty())
                                     continue;
                                 std::string root = config_.root.string(),
                                             epoch = std::to_string(child.epoch),

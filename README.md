@@ -44,7 +44,7 @@ ctest --test-dir build --output-on-failure
 
 默认监听 `127.0.0.1:8380`。默认启动 2 个 HTTP worker，每个 worker 为 4 查询线程、2 IPC 转发线程；协调进程有 1 个串行写线程，最多同时运行 4 个 importer。可用 `--workers` 等参数调整。默认不启用鉴权。设置 `XS_ADMIN_USER` 与 `XS_ADMIN_PASSWORD` 可启用全局 Basic；项目级权限尚未实现。`--help` 列出线程、队列容量和 importer 数量选项；SIGTERM/SIGINT 先排空 HTTP worker，再停止协调进程/importer，未完成队列在重启后继续处理。master 自动补充退出的 worker/协调进程，替换启动失败时退避重试并保留健康进程；worker 与协调进程监测父进程退出，防止 master 异常退出后继续驻留。
 
-进程标题按职责显示为 `xunsearch2: master 127.0.0.1:8380`、`xunsearch2: write coordinator`、`xunsearch2: http worker 1` 和 `xunsearch2: importer 项目名/内部库名`。worker 编号在重启替换后保持不变；协调进程约每 1 秒检查待写队列，importer 按需启动、批量处理后退出。可用 `ps -axww -o pid,ppid,command` 查看完整标题。
+进程标题按职责显示为 `xunsearch2: master 127.0.0.1:8380`、`xunsearch2: write coordinator`、`xunsearch2: http worker 1` 和 `xunsearch2: importer 项目名/内部库名`。worker 编号在重启替换后保持不变；协调进程约每 1 秒检查待写队列，importer 按文档数/容量/空闲/最长等待任一条件启动、批量处理后退出。默认 1000 篇文档操作、1 MiB、空闲 1 秒或最长等待 5 秒；可通过 --import-documents/--import-bytes/--import-idle-ms/--import-max-wait-ms 调整，控制操作推动前序队列。可用 `ps -axww -o pid,ppid,command` 查看完整标题。
 
 ## 已实现范围
 

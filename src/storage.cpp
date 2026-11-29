@@ -197,8 +197,11 @@ Store::Store(const fs::path &root, bool initialize, bool readonly)
                 CREATE TABLE IF NOT EXISTS queue(
                     id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, db TEXT NOT NULL,
                     generation INTEGER NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, schema TEXT NOT NULL,
+                    documents INTEGER NOT NULL DEFAULT 0, created_ms INTEGER NOT NULL DEFAULT 0,
+                    bytes INTEGER NOT NULL DEFAULT 0,
                     FOREIGN KEY(project,db) REFERENCES databases(project,name));
                 CREATE INDEX IF NOT EXISTS queue_by_database ON queue(project,db,id);
+                CREATE INDEX IF NOT EXISTS queue_pending ON queue(project,db,created_ms,documents,bytes,kind);
                 CREATE TABLE IF NOT EXISTS queue_usage(singleton INTEGER PRIMARY KEY CHECK(singleton=1),count INTEGER NOT NULL,bytes INTEGER NOT NULL);
                 INSERT OR IGNORE INTO queue_usage SELECT 1,count(*),coalesce(sum(length(CAST(payload AS BLOB))+length(CAST(schema AS BLOB))),0) FROM queue;
                 CREATE TRIGGER IF NOT EXISTS queue_insert AFTER INSERT ON queue BEGIN
@@ -294,16 +297,46 @@ json Store::search_indexes(const std::string &project) {
         result.push_back(database(project, s.text(0)));
     return result;
 }
-json Store::project_status(const std::string &project) {
+json Store::project_status(const std::string &project, const ImportPolicy &policy) {
     auto main = primary(project);
     auto failed = sql("SELECT 1 FROM databases WHERE project=? AND role IN ('primary','archive') "
                       "AND error!='' LIMIT 1");
     failed.bind(1, project);
-    return {
-        {"mode", main["mode"]},
-        {"accepted", main["accepted"]},
-        {"applied", main["applied"]},
-        {"error", failed.step() ? "Index processing failed; inspect server logs and retry" : ""}};
+    const bool blocked = failed.step();
+    auto waiting = pending(project, main["name"].get<std::string>());
+    const auto now = wall_time_ms();
+    const auto reason = import_reason(policy, waiting, now);
+    auto age = [&](std::int64_t time) {
+        return waiting.operations && now >= time ? now - time : 0;
+    };
+    return {{"mode", main["mode"]},
+            {"accepted", main["accepted"]},
+            {"applied", main["applied"]},
+            {"error", blocked ? "Index processing failed; inspect server logs and retry" : ""},
+            {"pending",
+             {{"operations", waiting.operations},
+              {"documents", waiting.documents},
+              {"bytes", waiting.bytes},
+              {"oldest_age_ms", age(waiting.oldest_ms)},
+              {"idle_ms", age(waiting.newest_ms)}}},
+            {"import_trigger",
+             {{"eligible", !blocked && !reason.empty()},
+              {"reason", blocked ? "blocked" : reason},
+              {"limits",
+               {{"documents", policy.documents},
+                {"bytes", policy.bytes},
+                {"idle_ms", policy.idle_ms},
+                {"max_wait_ms", policy.max_wait_ms}}}}}};
+}
+PendingImport Store::pending(const std::string &project, const std::string &db) {
+    auto s = sql("SELECT count(*),coalesce(sum(documents),0),"
+                 "coalesce(sum(bytes),0),"
+                 "coalesce(min(created_ms),0),coalesce(max(created_ms),0),"
+                 "coalesce(max(CASE WHEN kind NOT IN ('upsert','delete') THEN 1 ELSE 0 END),0) "
+                 "FROM queue WHERE project=? AND db=?");
+    s.bind(1, project).bind(2, db);
+    s.step();
+    return {s.number(0), s.number(1), s.number(2), s.number(3), s.number(4), s.number(5) != 0};
 }
 std::int64_t Store::enqueue(const std::string &project, const std::string &db, int generation,
                             const std::string &kind, const json &payload, const json &schema) {
@@ -330,14 +363,19 @@ std::int64_t Store::enqueue(const std::string &project, const std::string &db, i
     const auto data = payload.dump(), definition = schema.dump();
     if (bytes + static_cast<std::int64_t>(data.size() + definition.size()) > 64 * 1024 * 1024)
         throw Error(503, "write_queue_full", "Persistent write queue byte budget exceeded");
-    auto s =
-        sql("INSERT INTO queue(project,db,generation,kind,payload,schema) VALUES(?,?,?,?,?,?)");
+    auto s = sql(
+        "INSERT INTO queue(project,db,generation,kind,payload,schema,documents,created_ms,bytes) "
+        "VALUES(?,?,?,?,?,?,?,?,?)");
     s.bind(1, project)
         .bind(2, db)
         .bind(3, generation)
         .bind(4, kind)
         .bind(5, data)
         .bind(6, definition)
+        .bind(7, kind == "upsert" ? static_cast<std::int64_t>(payload.size())
+                                  : (kind == "delete" ? 1 : 0))
+        .bind(8, wall_time_ms())
+        .bind(9, static_cast<std::int64_t>(data.size() + definition.size()))
         .step();
     auto id = sqlite3_last_insert_rowid(db_);
     auto update = sql("UPDATE databases SET accepted=? WHERE project=? AND name=?");
