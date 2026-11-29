@@ -1,4 +1,5 @@
 #include "storage.hpp"
+#include "runtime.hpp"
 #include "index_storage.hpp"
 #include "ipc.hpp"
 #include "worker_pool.hpp"
@@ -491,9 +492,13 @@ class Imports {
 json apply_message(const Config &config, const json &message) {
     const auto type = str(message, "type");
     if (type == "http") {
-        Request request{str(message, "method"), str(message, "path"), str(message, "body"),
+        Request request{str(message, "method"),
+                        str(message, "path"),
+                        str(message, "body"),
                         message.value("instance", std::string()),
-                        message.value("revision", std::int64_t(0))};
+                        message.value("revision", std::int64_t(0)),
+                        message.value("ingress_epoch", std::uint64_t(0)),
+                        message.value("ingress_session", std::string())};
         require(!is_query_request(request), "Queries belong to HTTP workers");
         auto reply = execute(config, request);
         return {
@@ -537,7 +542,7 @@ json apply_message(const Config &config, const json &message) {
     ProjectDirectory project_directory_handle(directory);
     std::unique_ptr<ProjectGate> gate;
     if (type == "publish" || type == "cancel")
-        gate = std::make_unique<ProjectGate>(project_directory_handle, false);
+        gate = std::make_unique<ProjectGate>(project_directory_handle, type == "publish");
     Store store(directory);
     if (store.identity() != str(message, "identity"))
         return {{"status", 200}, {"obsolete", true}};
@@ -574,6 +579,7 @@ json apply_message(const Config &config, const json &message) {
         store.commit();
         return {{"status", 200}};
     }
+    std::uint64_t publication_ticket = 0;
     if (type == "begin_archive") {
         if (state["mode"] != "normal" || !config.archive_due(state["layout"]) ||
             fs::exists(directory / (name + ".pending"))) {
@@ -640,6 +646,8 @@ json apply_message(const Config &config, const json &message) {
             save_layout(store, project, name, layout);
         }
     } else if (type == "publish") {
+        if (state["layout"]["publication"]["kind"] == "reset")
+            publication_ticket = change_barrier(config, store);
         finish_publication(store, project, name, str(message, "publication"));
         project_directory_handle.remove_file(name + ".pending");
     } else {
@@ -675,6 +683,8 @@ json apply_message(const Config &config, const json &message) {
         del.bind(1, id).step();
     }
     store.commit();
+    if (publication_ticket)
+        config.runtime->publish(publication_ticket);
     return {{"status", 200}};
 }
 struct IpcServer;
@@ -935,6 +945,7 @@ int run_coordinator(const Config &config, int listener, int ready_fd) {
             std::cerr << "project startup " << project << ": " << e.what() << '\n';
         }
     }
+    config.runtime->recover();
     IpcServer server(config);
     server.base = event_base_new();
     if (!server.base)

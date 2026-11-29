@@ -445,6 +445,93 @@ class Integration(unittest.TestCase):
         self.assertTrue((project / 'db/iamglass').exists())
         self.assertEqual(self.service.request('GET', self.base)['revision'], schema['revision'])
 
+    def partial_request(self, body, *, chunked=False, first_byte=False):
+        encoded = json.dumps(body).encode()
+        header = (f'POST {self.base}/documents HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n' +
+                  ('Transfer-Encoding: chunked\r\n' if chunked else f'Content-Length: {len(encoded)}\r\n') + 'Connection: close\r\n\r\n').encode()
+        payload = (f'{len(encoded):x}\r\n'.encode() + encoded + b'\r\n0\r\n\r\n') if chunked else encoded
+        full = header + payload
+        cut = 1 if first_byte else len(header) + len(payload) // 2
+        channel = socket.create_connection(('127.0.0.1', self.service.port), timeout=5)
+        self.addCleanup(channel.close)
+        channel.sendall(full[:cut])
+        time.sleep(.06)
+        return channel, full[cut:]
+
+    def finish_partial(self, channel, remaining, expected):
+        channel.sendall(remaining)
+        response = http.client.HTTPResponse(channel)
+        response.begin()
+        value = json.loads(response.read())
+        self.assertEqual(response.status, expected, value)
+        response.close(); channel.close()
+        return value
+
+    def test_incomplete_document_request_is_rejected_after_reset(self):
+        with self.service.metadata(Path(self.temp.name) / 'projects/demo/metadata.sqlite3') as db:
+            barrier = json.loads(db.execute("SELECT value FROM metadata WHERE key='http.barrier'").fetchone()[0])
+            identity = db.execute("SELECT value FROM metadata WHERE key='instance'").fetchone()[0]
+        channel, tail = self.partial_request({'id': 'old', 'title': 'started before reset'})
+        self.service.request('POST', self.base + '/rebuild', {'action': 'reset'})
+        self.assertEqual(self.finish_partial(channel, tail, 409)['error']['code'], 'project_changed')
+        current = self.service.request('GET', self.base)
+        result = self.service.control({'type': 'http', 'method': 'POST', 'path': self.base + '/documents',
+                    'body': '{"id":"old-ipc","title":"stale admission"}', 'instance': identity,
+                    'revision': current['revision'], 'ingress_session': barrier['session'], 'ingress_epoch': barrier['epoch']})
+        self.assertEqual(result['status'], 409)
+        self.put('fresh', {'title': 'after reset'})
+        self.wait()
+        self.assertEqual([hit['id'] for hit in self.query()['hits']], ['fresh'])
+
+    def test_chunked_and_partial_header_requests_keep_their_original_boundary(self):
+        for chunked, first_byte in ((True, False), (False, True)):
+            channel, tail = self.partial_request({'id': 'old', 'title': 'same field names'}, chunked=chunked, first_byte=first_byte)
+            fields = self.service.request('GET', self.base)['fields']
+            fields[1]['weight'] = fields[1].get('weight', 5) + 1
+            self.service.request('PUT', self.base, {'fields': fields})
+            self.finish_partial(channel, tail, 409)
+            self.assertEqual(self.query()['hits'], [])
+
+    def test_another_project_reset_does_not_reject_incomplete_input(self):
+        other = '/api/v1/projects/other'
+        self.service.request('PUT', other, {'fields': FIELDS}, 201)
+        channel, tail = self.partial_request({'id': 'kept', 'title': 'independent project boundary'})
+        self.service.request('POST', other + '/rebuild', {'action': 'reset'})
+        self.finish_partial(channel, tail, 202)
+        self.wait()
+        self.assertEqual([hit['id'] for hit in self.query()['hits']], ['kept'])
+
+    def test_buffered_pipeline_keeps_the_original_admission_boundary(self):
+        body = json.dumps({'id': 'pipelined', 'title': 'old input'}).encode()
+        first = f'GET {self.base} HTTP/1.1\r\nHost: localhost\r\n\r\n'.encode()
+        second = f'POST {self.base}/documents HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n'.encode()
+        with socket.create_connection(('127.0.0.1', self.service.port), timeout=5) as channel:
+            cut = len(body) // 2
+            channel.sendall(first + second + body[:cut])
+            response = http.client.HTTPResponse(channel)
+            response.begin(); response.read()
+            self.assertEqual(response.status, 200)
+            response.close()
+            self.service.request('POST', self.base + '/rebuild', {'action': 'reset'})
+            self.finish_partial(channel, body[cut:], 409)
+        self.assertEqual(self.query()['hits'], [])
+
+    def test_idle_keepalive_connection_can_submit_fresh_requests_after_reset(self):
+        connection = http.client.HTTPConnection('127.0.0.1', self.service.port, timeout=5)
+        self.addCleanup(connection.close)
+        connection.request('GET', self.base)
+        response = connection.getresponse(); response.read()
+        self.assertEqual(response.status, 200)
+        self.service.request('POST', self.base + '/rebuild', {'action': 'reset'})
+        connection.request('POST', self.base + '/documents', json.dumps({'id': 'fresh', 'title': 'keepalive'}), {'Content-Type': 'application/json'})
+        response = connection.getresponse(); response.read()
+        self.assertEqual(response.status, 202)
+        connection.request('POST', self.base + '/search', '{"query":""}', {'Content-Type': 'application/json'})
+        response = connection.getresponse(); response.read()
+        self.assertEqual(response.status, 200)
+        self.wait()
+        self.assertEqual([hit['id'] for hit in self.query()['hits']], ['fresh'])
+
     def test_chinese_fields_reset_and_storage(self):
         self.put("1", {"title": "南京市长江大桥", "body": "中文全文检索", "tag": "Travel", "price": 20})
         self.wait()

@@ -55,6 +55,7 @@ ctest --test-dir build --output-on-failure
 - 自动归档按实时库有效文档量或文件容量触发，默认 100000 篇或 256 MiB；最多一个 compact actor，计入 importer 上限。归档期间继续接收队列和查询旧视图，切换后按原顺序导入新实时库，支持失败重试与重启恢复。使用 --archive-documents/--archive-bytes 配置，0 关闭对应条件。
 - 平级 db/db_a/db_re：新项目建立 db，同结构在线重建写入 db_re，查询继续使用旧组合；finish 发布 db_a 与空 db，cancel 保留在线数据。直接删除归档旧 ID，跨库提交日志和持久发布计划支持中断恢复，旧读者释放后回收临时目录。
 - 多个 HTTP worker 各有 libevent 事件循环与查询/IPC 转发线程池。变更经 Unix socket 交给协调进程，持久化确认后由原 worker 返回 202；网络事件线程不等待 IPC。支持有界排队、字节预算、503 背压、断连清理与单实例锁。
+- 首批 HTTP 输入字节记录版本边界，跨 reset 的半包、排队请求返回 409；查询结果发送前复核版本，避免旧字段结果在重置后继续排队发送。其他项目及空闲 keepalive 连接不受影响。
 - 项目内发布锁与跨进程索引读者锁保护重建回收，一个项目切换不锁住其他项目查询；查询进程退出自动释放读锁；运行目录的 `processes.json` 与响应头 `X-Xunsearch-Worker` 提供进程诊断。
 - 进程内默认分词词典仅加载一次，各查询通过 `scws2_clone` 共享只读词典，保持上下文独立；模板克隆加锁，分词不持锁。importer 全程复用 TermGenerator，并为每篇文档重置位置。
 

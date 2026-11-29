@@ -1,4 +1,5 @@
 #include "storage.hpp"
+#include "runtime.hpp"
 #include "resources.hpp"
 #include "ipc.hpp"
 #include "fields.hpp"
@@ -141,20 +142,23 @@ json reset_project(const Config &config, const std::string &project, Store &stor
            std::to_string(main["retry_epoch"].get<std::int64_t>() + 1), str(plan, "id"),
            std::to_string(getpid())});
     store.begin();
+    auto ticket = change_barrier(config, store);
     auto discarded = finish_publication(store, project, name, str(plan, "id"));
     store.commit();
+    config.runtime->publish(ticket);
     directory.remove_file(name + ".pending");
     directory.remove_file(name + ".pending.tmp");
     return project_response(project, schema, {{"result", "reset"}, {"discarded", discarded}});
 }
-void ensure_query_current(const Config &config, const std::string &project,
-                          const std::string &identity, const json &schema) {
+std::shared_ptr<ReplyScope> ensure_query_current(const Config &config, const std::string &project,
+                                                 const std::string &identity, const json &schema) {
     ProjectDirectory directory(project_directory(config.root, project));
     ProjectGate gate(directory, false);
     Store current(project_directory(config.root, project), false, true);
     if (!directory.current() || current.identity() != identity ||
         current.project(project)["revision"] != schema["revision"])
         throw Error(409, "project_changed", "Project changed during query; retry the request");
+    return reply_scope(config, project, directory, current);
 }
 } // namespace
 bool is_query_request(const Request &request) {
@@ -253,6 +257,7 @@ Reply execute(const Config &config, const Request &request) {
                 throw Error(409, "project_exists", "Project directory already exists");
             auto temporary = (config.root / "projects" / ".creating-XXXXXX").string();
             require(mkdtemp(temporary.data()) != nullptr, "Cannot prepare project directory");
+            std::uint64_t creation_ticket = 0;
             try {
                 {
                     Store store(temporary, true);
@@ -264,6 +269,7 @@ Reply execute(const Config &config, const Request &request) {
                                         "VALUES(?,'db','primary',?)");
                     db.bind(1, project).bind(2, layout.dump()).step();
                     create_index(fs::path(temporary) / "db", str(layout, "delta"), 1, 0);
+                    creation_ticket = change_barrier(config, store);
                     store.commit();
                 }
                 {
@@ -286,6 +292,7 @@ Reply execute(const Config &config, const Request &request) {
                 fs::remove_all(temporary, error);
                 throw;
             }
+            config.runtime->publish(creation_ticket);
             return Reply::data(201, project_response(project, schema, {{"result", "created"}}));
         }
         ProjectDirectory directory(project_directory(config.root, project));
@@ -300,6 +307,10 @@ Reply execute(const Config &config, const Request &request) {
                                           request.revision != store.project(project)["revision"]))
             throw Error(409, "project_changed",
                         "Project changed before the write was accepted; retry with current fields");
+        if ((path.size() >= 5 && (path[4] == "documents" || path[4] == "search" ||
+                                  path[4] == "rebuild" || path[4] == "retry")) ||
+            (path.size() == 4 && method == "DELETE"))
+            check_admission(config, request, store);
         if (path.size() == 4 && method == "GET") {
             store.begin(false);
             auto schema = store.project(project);
@@ -328,9 +339,11 @@ Reply execute(const Config &config, const Request &request) {
             ProjectGate gate(directory, true);
             if (!directory.current())
                 throw Error(404, "project_not_found", "Project was removed or replaced");
+            const auto ticket = config.runtime->advance();
             fs::rename(project_directory(config.root, project),
                        config.root / "projects" / (".deleted-" + store.identity()));
             sync_directory(config.root / "projects");
+            config.runtime->publish(ticket);
             return Reply::data(200, {{"name", project}, {"deleted", true}});
         }
         if (path.size() == 5 && path[4] == "search" && method == "POST") {
@@ -350,8 +363,9 @@ Reply execute(const Config &config, const Request &request) {
             for (int attempt = 0; attempt < 2; ++attempt) {
                 try {
                     auto result = search(config.root, project, schema, selected, body);
-                    ensure_query_current(config, project, project_instance, schema);
-                    return Reply::data(200, result);
+                    auto reply = Reply::data(200, result);
+                    reply.scope = ensure_query_current(config, project, project_instance, schema);
+                    return reply;
                 } catch (const Xapian::DatabaseModifiedError &) {
                     if (attempt)
                         throw;
@@ -481,8 +495,9 @@ Reply execute(const Config &config, const Request &request) {
             IndexLease lease(std::move(paths));
             guard.reset();
             auto result = read_document(config.root, project, schema, indexes, path[5]);
-            ensure_query_current(config, project, project_instance, schema);
-            return Reply::data(200, result);
+            auto reply = Reply::data(200, result);
+            reply.scope = ensure_query_current(config, project, project_instance, schema);
+            return reply;
         }
         throw Error(404, "route_not_found", "Route or method not found");
     } catch (const json::exception &e) {

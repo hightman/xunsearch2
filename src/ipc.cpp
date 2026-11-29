@@ -135,7 +135,9 @@ Reply forward_request(const Config &config, const Request &request) {
                                                  {"path", request.path},
                                                  {"body", request.body},
                                                  {"instance", request.instance},
-                                                 {"revision", request.revision}});
+                                                 {"revision", request.revision},
+                                                 {"ingress_epoch", request.ingress_epoch},
+                                                 {"ingress_session", request.ingress_session}});
     return {result.at("status").get<int>(), result.at("body").get<std::string>(),
             result.at("content_type").get<std::string>()};
 }

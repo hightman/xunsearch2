@@ -1,4 +1,5 @@
 #include "core.hpp"
+#include "runtime.hpp"
 #include "ipc.hpp"
 #include "scws_context.hpp"
 #include "process_title.hpp"
@@ -30,7 +31,9 @@ struct Master {
     int root_lock, tcp = -1, ipc = -1;
     bool owns_socket = false, owns_registry = false;
     std::map<pid_t, Child> children;
-    explicit Master(const Config &c, int lock) : config(c), root_lock(lock) {}
+    explicit Master(const Config &c, int lock) : config(c), root_lock(lock) {
+        config.runtime = std::make_shared<Runtime>();
+    }
     ~Master() {
         shutdown();
         if (tcp >= 0)

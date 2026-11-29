@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <memory>
 namespace xs {
 using json = nlohmann::json;
 namespace fs = std::filesystem;
@@ -46,10 +47,13 @@ json encode_document(const std::string &id, const json &values, const json &sche
 json encode_fields(const json &values, const json &schema);
 fs::path reader_lock_path(const fs::path &root, const std::string &project, const std::string &db,
                           int generation);
+struct ReplyScope;
+class Runtime;
 struct Reply {
     int status = 200;
     std::string body;
     std::string content_type = "application/json; charset=utf-8";
+    std::shared_ptr<ReplyScope> scope = nullptr;
     static Reply data(int status, const json &j) {
         return {status, j.dump(), "application/json; charset=utf-8"};
     }
@@ -58,6 +62,8 @@ struct Request {
     std::string method, path, body;
     std::string instance;
     std::int64_t revision = 0;
+    std::uint64_t ingress_epoch = 0;
+    std::string ingress_session;
 };
 // A query pins only the generations it actually reads, not every database in the service.
 class IndexLease {
@@ -83,6 +89,7 @@ class ProjectGate {
 };
 bool index_in_use(const fs::path &path);
 struct Config {
+    std::shared_ptr<Runtime> runtime;
     fs::path root = "./data";
     std::string host = "127.0.0.1";
     int port = 8380, workers = 2, query_threads = 4, control_threads = 2, capacity = 256,

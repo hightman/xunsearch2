@@ -115,16 +115,16 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <section id="field-properties"><h2><small>06</small>字段属性、适用范围与存储</h2>
 <div class="table-wrap"><table><thead><tr><th>属性</th><th>用途 / 默认值</th><th>限制</th></tr></thead><tbody>
 <tr><td>name</td><td>业务字段名；必填。</td><td>1～64 个 a-z、0-9、-、_；<strong>禁止以 _ 开头</strong>，项目内唯一。</td></tr>
-<tr><td>type</td><td>默认 string；title/body 是可覆盖预设。</td><td>首字段必须且只能有一个 id；不接受旧 text/keyword/integer/float/boolean。</td></tr>
+<tr><td>type</td><td>默认 string；title/body 是可覆盖预设。</td><td>首字段必须且只能有一个 id；其他字段使用 string/numeric/title/body。</td></tr>
 <tr><td>index</td><td>布尔值，参与无字段的默认检索。</td><td>string 默认 false，title/body 默认 true；与 index_field 独立，不是总开关。id/numeric 禁止配置。</td></tr>
 <tr><td>index_field</td><td>布尔值，建立字段词项。</td><td>string/body 默认 false，title 默认 true；支持字段名:词的检索。id 固定 true 但不接受覆盖，numeric 禁止配置。</td></tr>
 <tr><td>tokenizer</td><td>字符串定义，默认 default。</td><td>id 固定 full，numeric 禁止配置；规则详见下一章。</td></tr>
 <tr><td>weight</td><td>0～63。通常 1，title 默认 5。</td><td>id 固定 0；numeric 禁止配置。0 不评分，不会自动改变 index_pos。</td></tr>
 <tr><td>index_pos</td><td>是否保存词位置。</td><td>title/body 默认 true，允许显式覆盖；普通 default 分词默认 true，规则分词默认 false。id 固定 false，numeric 禁止配置。</td></tr>
 <tr><td>sortable</td><td>是否建立有序值，供等值、范围和排序。</td><td>numeric 默认 true，其余默认 false。与词项索引、原值返回独立。</td></tr>
-<tr><td>vno</td><td>服务端固定分配的内部字段序号。</td><td>只读，回传时自动忽略。首字段为 0，后续追加；当前最多 256 字段（含主键）；默认检索最多 16 种不同 tokenizer 配置。</td></tr>
+<tr><td>vno</td><td>服务端固定分配的内部字段序号。</td><td>只读，回传时自动忽略。按数组顺序从 0 分配，字段变更重置后重新分配；最多 256 字段（含主键）；默认检索最多 16 种不同 tokenizer 配置。</td></tr>
 </tbody></table></div>
-<h3 id="stored-search">不再提供 stored 配置</h3>
+<h3 id="stored-search">原值返回与补充索引</h3>
 <p><strong>所有已提交且非 null 的业务值都保存并返回。</strong>原值放在 Xapian 的文档数据 set_data；sortable 开启时另写有序编码，不用于还原返回原值。以下三项可以独立组合：</p>
 <div class="table-wrap"><table><thead><tr><th>原值与配置</th><th>结果返回</th><th>可用能力</th></tr></thead><tbody>
 <tr><td>非 null，index=false、index_field=false，sortable=false</td><td>返回原值</td><td>纯存储展示。</td></tr>
@@ -327,6 +327,9 @@ xunsearch2: importer catalog/db    # 指定项目、内部库的索引写入</co
 <p>init、重建发布/取消等控制操作会推动前序队列，不受普通批量阈值拖延，也不会跳过前面的文档写入。HTTP 正文必须完整接收、整批校验并提交 SQLite 后才返回 202，importer 不读取半条请求。导入期间新提交继续追加；只回收已确认序号，不清空后续队列。入队时间持久保存，重启不重新计算等待起点；系统时钟回拨时提前放行已提交队列，避免无限等待。</p>
 <p><a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">GET /projects/{project}/status</a> 返回 pending.operations/documents/bytes、oldest_age_ms、idle_ms 和 import_trigger。eligible 表示当前满足阈值；reason 为 documents、bytes、idle、max_wait、control 或 clock_adjustment，未满足时为空，有导入错误时为 blocked。即使 eligible=true，仍可能等待当前 importer 退出或全局名额。</p>
 <p><code>processes.json</code> 记录 master、协调进程和 HTTP worker 的 PID，importer 可通过父子进程关系及标题识别。协调进程退出后，importer 在文档处理和提交前检查父进程并停止，重启由持久队列恢复。</p>
+<h3>重置时的在途请求</h3>
+<p>HTTP 请求在首批输入字节到达时记录内部版本边界。字段变更重置、手动 reset 或同名项目重新创建后，在此前开始接收的文档写入、搜索等数据请求返回 <code>409/project_changed</code>；即使正文尚未接收完整或仍在线程池中等待，也不会改用新字段解释旧请求。调用方应读取当前项目字段后重新提交，不自动重放写入。其他项目的变更不会使本项目请求失效，空闲 keepalive 连接在重置后可以正常发起新请求。</p>
+<p>查询计算结束后核对项目实例和字段版本；结果尚未交给 HTTP 发送时再次检查发布状态。重置期间仅推迟该项目的待发结果，版本已变更时返回 409；校验在线程池执行，事件循环只尝试非阻塞文件锁。已经交给网络发送的数据无法撤回。该机制不要求客户端提供版本参数或 If-Match。</p>
 <h3>自动归档</h3>
 <p>默认实时 db 达到 100000 篇有效文档或 256 MiB 原生索引文件大小后归档，任一启用条件满足即可。使用 <code>--archive-documents N</code>（0～1000000000）和 <code>--archive-bytes N</code>（0～2147483647）调整，单项设 0 关闭该条件，两项都为 0 关闭自动归档；空实时库不会因文件结构开销反复归档。参数在服务重启后按已持久化统计重新判断。</p>
 <p>全服务同一时刻最多一个归档 importer，计入 <code>--importers</code> 总上限，避免大规模 compact 同时争用磁盘。归档由同一逻辑库的单写者执行，合并当前 db 与已存在的 db_a，保留唯一业务主键及原生同义词，然后发布新 db_a 与空 db。其他项目可以继续导入；名额忙时其他待归档库的普通导入仍可推进。</p>

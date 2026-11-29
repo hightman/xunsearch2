@@ -267,7 +267,14 @@
             }
           },
           "409": {
-            "description": "请求跨越字段重置或项目实例替换，丢弃旧结果并返回 project_changed；可按新配置重试。"
+            "description": "请求开始后项目被重置或替换；读取当前字段后重新提交。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "requestBody": {
@@ -415,6 +422,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "请求开始后项目被重置或替换；读取当前字段后重新提交。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "requestBody": {
@@ -482,6 +499,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "请求开始后项目被重置或替换；读取当前字段后重新提交。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -524,6 +551,16 @@
           },
           "default": {
             "description": "Request, conflict, authorization, capacity or index error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "请求开始后项目被重置或替换；读取当前字段后重新提交。",
             "content": {
               "application/json": {
                 "schema": {
@@ -809,6 +846,16 @@
           },
           "default": {
             "description": "Request, conflict, authorization, capacity or index error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "请求开始后项目被重置或替换；读取当前字段后重新提交。",
             "content": {
               "application/json": {
                 "schema": {

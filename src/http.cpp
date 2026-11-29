@@ -1,4 +1,7 @@
 #include "storage.hpp"
+#include "runtime.hpp"
+#include <event2/bufferevent.h>
+#include <sys/file.h>
 #include "worker_pool.hpp"
 #include "ipc.hpp"
 #include <event2/event.h>
@@ -53,6 +56,15 @@ bool same_secret(const std::string &a, const char *raw) {
     return difference == 0;
 }
 struct Server;
+struct Ingress {
+    Server *server;
+    bufferevent *outer = nullptr;
+    std::uint64_t epoch = 0;
+    bool reading = false;
+    std::size_t output_pending = 0;
+    event *flush_event = nullptr;
+    evbuffer_cb_entry *flush_callback = nullptr;
+};
 struct Pending {
     Server *server;
     std::uint64_t id;
@@ -79,6 +91,7 @@ struct Server {
     std::map<std::uint64_t, std::unique_ptr<Pending>> pending;
     std::uint64_t next = 0;
     bool stopping = false;
+    std::map<bufferevent *, Ingress *> ingress;
     std::string authorization;
     explicit Server(const Config &c)
         : config(c), query_pool(c.query_threads, c.capacity),
@@ -108,6 +121,108 @@ struct Server {
         for (int fd : sockets)
             if (fd >= 0)
                 close(fd);
+    }
+    static bufferevent_filter_result filter_input(evbuffer *source, evbuffer *target,
+                                                  ev_ssize_t limit, bufferevent_flush_mode,
+                                                  void *arg) {
+        auto &input = *static_cast<Ingress *>(arg);
+        auto count = evbuffer_get_length(source);
+        if (limit >= 0)
+            count = std::min(count, static_cast<std::size_t>(limit));
+        if (!count)
+            return BEV_NEED_MORE;
+        if (!input.reading) {
+            input.epoch = input.server->config.runtime->committed();
+            input.reading = true;
+        }
+        return evbuffer_remove_buffer(source, target, count) >= 0 ? BEV_OK : BEV_ERROR;
+    }
+    static bufferevent_filter_result filter_output(evbuffer *source, evbuffer *target, ev_ssize_t,
+                                                   bufferevent_flush_mode, void *arg) {
+        auto &input = *static_cast<Ingress *>(arg);
+        // evhttp treats an empty outer output buffer as a completed response. Retain
+        // its chains until the socket has drained the referenced bytes as well.
+        if (input.output_pending) {
+            if (evbuffer_get_length(target))
+                return BEV_NEED_MORE;
+            if (evbuffer_drain(source, input.output_pending) < 0)
+                return BEV_ERROR;
+            input.output_pending = 0;
+        }
+        const auto count = evbuffer_get_length(source);
+        if (!count)
+            return BEV_OK;
+        if (evbuffer_add_buffer_reference(target, source) < 0)
+            return BEV_ERROR;
+        input.output_pending = count;
+        return BEV_NEED_MORE;
+    }
+    static void flush_output(evutil_socket_t, short, void *arg) {
+        auto *input = static_cast<Ingress *>(arg);
+        bufferevent_flush(input->outer, EV_WRITE, BEV_NORMAL);
+    }
+    static void output_added(evbuffer *, const evbuffer_cb_info *info, void *arg) {
+        if (!info->n_added)
+            return;
+        auto *input = static_cast<Ingress *>(arg);
+        const timeval immediate{0, 0};
+        evtimer_add(input->flush_event, &immediate);
+    }
+    static void free_ingress(void *arg) {
+        auto *input = static_cast<Ingress *>(arg);
+        if (input->flush_callback)
+            evbuffer_remove_cb_entry(bufferevent_get_output(input->outer), input->flush_callback);
+        if (input->flush_event)
+            event_free(input->flush_event);
+        input->server->ingress.erase(input->outer);
+        delete input;
+    }
+    static bufferevent *make_connection(event_base *base, void *arg) {
+        auto &server = *static_cast<Server *>(arg);
+        auto *underlying = bufferevent_socket_new(base, -1, BEV_OPT_CLOSE_ON_FREE);
+        if (!underlying)
+            return nullptr;
+        auto *input = new Ingress{&server};
+        auto *outer = bufferevent_filter_new(underlying, filter_input, filter_output,
+                                             BEV_OPT_CLOSE_ON_FREE | BEV_OPT_DEFER_CALLBACKS,
+                                             free_ingress, input);
+        if (!outer) {
+            delete input;
+            bufferevent_free(underlying);
+            return nullptr;
+        }
+        input->outer = outer;
+        // evhttp can enqueue protocol errors before enabling writes. A deferred
+        // flush also covers those replies, which do not call Server::send().
+        input->flush_event = evtimer_new(base, flush_output, input);
+        if (!input->flush_event) {
+            bufferevent_free(outer);
+            return nullptr;
+        }
+        input->flush_callback = evbuffer_add_cb(bufferevent_get_output(outer), output_added, input);
+        if (!input->flush_callback) {
+            bufferevent_free(outer);
+            return nullptr;
+        }
+        server.ingress.emplace(outer, input);
+        return outer;
+    }
+    void notify_completion() {
+        char byte = 1;
+        while (write(sockets[1], &byte, 1) < 0 && errno == EINTR) {
+        }
+    }
+    void enqueue_completion(Completion result) {
+        {
+            std::lock_guard<std::mutex> lock(completions_mutex);
+            completions.push_back(std::move(result));
+        }
+        notify_completion();
+    }
+    void replace_reply(Reply &reply, Reply replacement) {
+        response_bytes.fetch_sub(reply.body.size());
+        response_bytes.fetch_add(replacement.body.size());
+        reply = std::move(replacement);
     }
     void send(evhttp_request *req, const Reply &reply) {
         auto *headers = evhttp_request_get_output_headers(req);
@@ -153,12 +268,53 @@ struct Server {
             if (it == pending.end())
                 continue;
             auto &task = *it->second;
+            auto scope = result.reply.scope;
+            if (!task.closed && scope) {
+                if (flock(scope->fd, LOCK_SH | LOCK_NB) < 0) {
+                    if (errno == EWOULDBLOCK || errno == EAGAIN || errno == EINTR) {
+                        std::lock_guard<std::mutex> lock(completions_mutex);
+                        completions.push_back(std::move(result));
+                        continue;
+                    }
+                    replace_reply(result.reply,
+                                  failure(Error(503, "project_index_unavailable",
+                                                "Cannot validate result publication")));
+                    scope.reset();
+                } else if (config.runtime->changed() != scope->observed) {
+                    flock(scope->fd, LOCK_UN);
+                    auto validation = std::make_shared<Completion>(std::move(result));
+                    bool queued = false;
+                    try {
+                        queued = query_pool.submit(
+                            [this, validation] {
+                                try {
+                                    validation->reply.scope =
+                                        refresh_scope(config, *validation->reply.scope);
+                                } catch (const std::exception &e) {
+                                    replace_reply(validation->reply, failure(e));
+                                }
+                                enqueue_completion(std::move(*validation));
+                            },
+                            validation->reply.body.size());
+                    } catch (...) {
+                    }
+                    if (queued)
+                        continue;
+                    result = std::move(*validation);
+                    replace_reply(result.reply,
+                                  failure(Error(503, "server_busy",
+                                                "Result validation queue is full; retry later")));
+                    scope.reset();
+                }
+            }
             task.done = true;
             task.output_bytes = result.reply.body.size();
             if (!task.closed) {
                 evhttp_request_set_on_complete_cb(task.request, sent, &task);
                 send(task.request, result.reply);
             }
+            if (scope)
+                flock(scope->fd, LOCK_UN);
         }
         // Close callback runs before libevent detaches the owned request. Reap only on a later
         // event turn.
@@ -199,6 +355,18 @@ struct Server {
     static void receive(evhttp_request *req, void *arg) {
         auto &server = *static_cast<Server *>(arg);
         try {
+            Request request;
+            auto *bev = evhttp_connection_get_bufferevent(evhttp_request_get_connection(req));
+            auto captured = server.ingress.find(bev);
+            if (captured == server.ingress.end())
+                throw std::runtime_error("Missing HTTP ingress state");
+            auto &input_state = *captured->second;
+            request.ingress_epoch = input_state.epoch;
+            request.ingress_session = server.config.runtime->session;
+            // Buffered pipelining retains the older admission boundary conservatively.
+            if (evbuffer_get_length(bufferevent_get_input(bev)) == 0 &&
+                evbuffer_get_length(bufferevent_get_input(bufferevent_get_underlying(bev))) == 0)
+                input_state.reading = false;
             if (server.stopping ||
                 server.pending.size() >= static_cast<std::size_t>(server.config.capacity * 2 +
                                                                   server.config.query_threads +
@@ -215,7 +383,6 @@ struct Server {
                             failure(Error(401, "unauthorized", "Basic authorization required")));
                 return;
             }
-            Request request;
             request.path = evhttp_request_get_uri(req);
             switch (evhttp_request_get_command(req)) {
             case EVHTTP_REQ_GET:
@@ -323,6 +490,7 @@ int run_http(const Config &config, int listener, int ready_fd) {
     evhttp_set_timeout(server.http, 30);
     evhttp_set_allowed_methods(server.http, EVHTTP_REQ_GET | EVHTTP_REQ_POST | EVHTTP_REQ_PUT |
                                                 EVHTTP_REQ_DELETE | EVHTTP_REQ_PATCH);
+    evhttp_set_bevcb(server.http, Server::make_connection, &server);
     evhttp_set_gencb(server.http, Server::receive, &server);
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, server.sockets) != 0)
         throw std::runtime_error("Cannot create notification socket");

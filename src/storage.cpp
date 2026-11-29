@@ -95,6 +95,14 @@ void ProjectDirectory::touch(const std::string &name) const {
     if (synced < 0 || fsync(fd_) < 0)
         throw std::runtime_error("Cannot sync project lock file");
 }
+int ProjectDirectory::open_publication() const {
+    if (!current())
+        throw Error(404, "project_not_found", "Project was removed or replaced");
+    const int fd = openat(fd_, "publish.lock", O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0)
+        throw Error(503, "project_index_unavailable", "Project publication lock is unavailable");
+    return fd;
+}
 void ProjectDirectory::remove_file(const std::string &name) const {
     require(!name.empty() && name != "." && name != ".." && name.find('/') == std::string::npos,
             "Invalid project file name");
