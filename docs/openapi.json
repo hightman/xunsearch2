@@ -46,7 +46,7 @@
     },
     "/api/v1/projects/{project}": {
       "put": {
-        "summary": "创建项目",
+        "summary": "创建或更新项目配置",
         "parameters": [
           {
             "name": "project",
@@ -60,11 +60,11 @@
         ],
         "responses": {
           "201": {
-            "description": "Success",
+            "description": "项目已创建，result=created",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/Project"
                 }
               }
             }
@@ -78,6 +78,16 @@
                 }
               }
             }
+          },
+          "200": {
+            "description": "配置等价或已同步重置，result=unchanged/reset",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            }
           }
         },
         "requestBody": {
@@ -85,7 +95,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CreateProject"
+                "$ref": "#/components/schemas/ProjectConfiguration"
               },
               "example": {
                 "fields": [
@@ -128,7 +138,8 @@
         "tags": [
           "项目"
         ],
-        "operationId": "createProject"
+        "operationId": "putProject",
+        "description": "创建返回 201/result=created；重复等价配置返回 200/result=unchanged；字段定义变化同步发布新字段与空索引后返回 200/result=reset。停止旧 importer，作废业务队列并报告 discarded，不影响日志；保留同义词等项目元信息。调用方随后重新提交全量文档。"
       },
       "get": {
         "summary": "查看项目配置与状态",
@@ -145,11 +156,11 @@
         ],
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "顶层 fields 为精简字段定义，可将完整响应原样 PUT 到同一项目；只读属性忽略",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/Project"
                 }
               }
             }
@@ -169,51 +180,13 @@
           "项目"
         ],
         "operationId": "getProject"
-      }
-    },
-    "/api/v1/projects/{project}/schema": {
-      "get": {
-        "summary": "读取字段配置",
-        "parameters": [
-          {
-            "name": "project",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "example": "demo"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Request, conflict, authorization, capacity or index error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        },
-        "tags": [
-          "字段"
-        ],
-        "operationId": "getSchema"
       },
-      "patch": {
-        "summary": "新增或改名字段",
+      "delete": {
+        "summary": "删除项目",
+        "operationId": "deleteProject",
+        "tags": [
+          "项目"
+        ],
         "parameters": [
           {
             "name": "project",
@@ -225,13 +198,22 @@
             "example": "demo"
           }
         ],
+        "description": "停止 importer、撤销项目目录后返回；旧读者释放后回收文件。删除全部项目数据与配置，同名重新创建具有新实例身份。",
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "项目已撤销",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "deleted": {
+                      "type": "boolean"
+                    }
+                  }
                 }
               }
             }
@@ -246,35 +228,7 @@
               }
             }
           }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SchemaPatch"
-              },
-              "example": {
-                "add": [
-                  {
-                    "name": "tags",
-                    "index": false,
-                    "tokenizer": "split(,)",
-                    "weight": 0,
-                    "index_field": true
-                  }
-                ],
-                "rename": {
-                  "title": "subject"
-                }
-              }
-            }
-          }
-        },
-        "tags": [
-          "字段"
-        ],
-        "operationId": "patchSchema"
+        }
       }
     },
     "/api/v1/projects/{project}/search": {
@@ -311,6 +265,9 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "请求跨越字段重置或项目实例替换，丢弃旧结果并返回 project_changed；可按新配置重试。"
           }
         },
         "requestBody": {
@@ -615,6 +572,16 @@
                 }
               }
             }
+          },
+          "200": {
+            "description": "reset 同步完成，discarded 返回作废的队列操作数和文档操作数",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            }
           }
         },
         "requestBody": {
@@ -629,7 +596,8 @@
                     "enum": [
                       "begin",
                       "finish",
-                      "cancel"
+                      "cancel",
+                      "reset"
                     ]
                   }
                 },
@@ -647,7 +615,8 @@
         "tags": [
           "重建与进度"
         ],
-        "operationId": "rebuildProject"
+        "operationId": "rebuildProject",
+        "description": "begin/finish/cancel 为同结构在线重建，期间旧库仍可查询；action=reset 立即停止 importer、清空业务索引和未导入队列，保留字段与项目元信息，取消旧重建。reset 同步发布后返回 200/result=reset，在线重建操作返回 202。"
       }
     },
     "/api/v1/projects/{project}/retry": {
@@ -996,51 +965,6 @@
         "additionalProperties": false,
         "description": "id 只允许 name/type；numeric 只允许 name/type/sortable；只读 vno/prefix 回传忽略。其他配置严格校验。所有非 null 原值保存返回。"
       },
-      "CreateProject": {
-        "type": "object",
-        "properties": {
-          "fields": {
-            "type": "array",
-            "maxItems": 256,
-            "items": {
-              "$ref": "#/components/schemas/Field"
-            },
-            "minItems": 1
-          }
-        },
-        "required": [
-          "fields"
-        ],
-        "additionalProperties": false,
-        "description": "fields 按声明顺序分配固定 vno，首字段必须且仅能有一个 type=id。"
-      },
-      "SchemaPatch": {
-        "type": "object",
-        "properties": {
-          "add": {
-            "type": "array",
-            "maxItems": 256,
-            "items": {
-              "$ref": "#/components/schemas/Field"
-            }
-          },
-          "rename": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "string"
-            }
-          },
-          "update": {
-            "type": "object",
-            "additionalProperties": {
-              "$ref": "#/components/schemas/FieldUpdate"
-            }
-          }
-        },
-        "required": [],
-        "additionalProperties": false,
-        "description": "处理顺序 rename → update → add；原子更新。改名保留 vno，旧名字不保留别名。新增字段不自动回填。"
-      },
       "DocumentFields": {
         "type": "object",
         "properties": {
@@ -1226,52 +1150,6 @@
         ],
         "additionalProperties": false
       },
-      "FieldUpdate": {
-        "type": "object",
-        "properties": {
-          "type": {
-            "type": "string",
-            "enum": [
-              "id",
-              "string",
-              "numeric",
-              "title",
-              "body"
-            ],
-            "default": "string",
-            "description": "id 必须为第一项且唯一，只允许 name/type；numeric 只允许 name/type/sortable。title/body 为可覆盖默认值别名。"
-          },
-          "index": {
-            "type": "boolean",
-            "description": "参与不指定字段的默认检索；string 默认 false，title/body 默认 true。与 index_field 独立。"
-          },
-          "tokenizer": {
-            "type": "string",
-            "example": "split(,)",
-            "description": "default/full/none/split(分隔串)/xlen(长度)/xstep(步长,起始长度)。参数长度按 Unicode 码点；仅 string/title/body 可配置。"
-          },
-          "weight": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 63,
-            "description": "索引时的词频权重，通常默认 1、title 默认 5；不是查询时的额外倍率。0 不自动关闭 index_pos。id/numeric 不允许配置。"
-          },
-          "index_pos": {
-            "type": "boolean",
-            "description": "保存词位置，独立于评分。title/body 默认 true（即使显式换了 tokenizer）；普通 string 的 default 分词默认 true，规则分词默认 false；id 固定 false；numeric 禁止此属性。"
-          },
-          "sortable": {
-            "type": "boolean",
-            "description": "建立有序值，支持比较、范围过滤和排序。numeric 默认 true、string/title/body 默认 false；id 禁止配置。"
-          },
-          "index_field": {
-            "type": "boolean",
-            "description": "建立带字段前缀的词项，支持字段检索；string/body 默认 false，title 默认 true。"
-          }
-        },
-        "additionalProperties": false,
-        "description": "部分更新保留未提供的现有有效属性；仅允许展开后行为不变的更新（如别名标签变化）。行为变化返回 409 rebuild_required，目标 schema 重建尚未实现。"
-      },
       "SupplementalIndex": {
         "type": "object",
         "properties": {
@@ -1318,6 +1196,107 @@
         },
         "additionalProperties": false,
         "description": "只能用于 index 非 none 的普通字符串或 title/body 字段，不允许 id/numeric；terms/texts 至少提供一项。"
+      },
+      "Project": {
+        "type": "object",
+        "properties": {
+          "fields": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 256,
+            "items": {
+              "$ref": "#/components/schemas/Field"
+            }
+          },
+          "name": {
+            "type": "string",
+            "readOnly": true
+          },
+          "revision": {
+            "type": "integer",
+            "readOnly": true
+          },
+          "status": {
+            "type": "object",
+            "readOnly": true
+          },
+          "result": {
+            "type": "string",
+            "readOnly": true,
+            "enum": [
+              "created",
+              "unchanged",
+              "reset"
+            ]
+          },
+          "discarded": {
+            "type": "object",
+            "readOnly": true,
+            "properties": {
+              "operations": {
+                "type": "integer"
+              },
+              "documents": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "required": [
+          "name",
+          "fields",
+          "revision"
+        ],
+        "additionalProperties": false,
+        "description": "fields 省略默认值；vno/prefix 只读。revision 用于内部视图失效，不要求客户端 If-Match。"
+      },
+      "ProjectConfiguration": {
+        "type": "object",
+        "properties": {
+          "fields": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 256,
+            "items": {
+              "$ref": "#/components/schemas/Field"
+            }
+          },
+          "name": {
+            "type": "string",
+            "readOnly": true
+          },
+          "revision": {
+            "type": "integer",
+            "readOnly": true
+          },
+          "status": {
+            "type": "object",
+            "readOnly": true
+          },
+          "result": {
+            "type": "string",
+            "readOnly": true,
+            "enum": [
+              "created",
+              "unchanged",
+              "reset"
+            ]
+          },
+          "discarded": {
+            "type": "object",
+            "readOnly": true,
+            "properties": {
+              "operations": {
+                "type": "integer"
+              },
+              "documents": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "additionalProperties": false,
+        "description": "新项目必须提供 fields。已有项目省略 fields 保持配置；提供时是完整定义，规范化后一致不重置，任何实际变化立即重置并作废未导入业务队列。字段顺序、名称、类型标签和属性均参与比较；只读 name/revision/status/result/discarded 和字段 vno/prefix 回传忽略。"
       }
     }
   },
@@ -1330,11 +1309,7 @@
   "tags": [
     {
       "name": "项目",
-      "description": "创建和查看项目"
-    },
-    {
-      "name": "字段",
-      "description": "服务端字段配置，新增与改名保持内部标识稳定"
+      "description": "创建、完整配置更新、立即重置、查询与删除项目"
     },
     {
       "name": "文档",

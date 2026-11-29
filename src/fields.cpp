@@ -285,12 +285,6 @@ json make_fields(const json &fields, unsigned first_vno, bool project) {
         require(result[0]["type"] == "id", "The first field must have type=id");
     return result;
 }
-bool same_field_behavior(json left, json right) {
-    for (auto *field : {&left, &right})
-        if ((*field)["type"] == "title" || (*field)["type"] == "body")
-            (*field)["type"] = "string";
-    return left == right;
-}
 const Field &FieldPlan::at(const std::string &name) const {
     auto found = names.find(name);
     if (found == names.end())

@@ -10,6 +10,10 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <cstdlib>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <cerrno>
+extern char **environ;
 namespace xs {
 namespace {
 std::vector<std::string> split_path(const std::string &path) {
@@ -57,6 +61,113 @@ void writable(const json &db) {
     if (db["mode"] == "canceling")
         throw Error(409, "canceling", "Project rebuild is being canceled");
 }
+json project_response(const std::string &project, const json &schema, const json &extra) {
+    auto result = public_schema(schema);
+    result["name"] = project;
+    result.update(extra);
+    return result;
+}
+class PausedImports {
+    const Config &config_;
+    std::string project_;
+
+  public:
+    PausedImports(const Config &config, const std::string &project)
+        : config_(config), project_(project) {
+        if (!config.pause_importers)
+            throw std::runtime_error("Importer control is unavailable");
+        config.pause_importers(project);
+    }
+    ~PausedImports() { config_.resume_importers(project_); }
+};
+void sync_directory(const fs::path &path) {
+    int fd = open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0)
+        throw std::runtime_error("Cannot open directory for sync");
+    int result = fsync(fd);
+    close(fd);
+    if (result < 0)
+        throw std::runtime_error("Cannot sync directory");
+}
+json reset_project(const Config &config, const std::string &project, Store &store,
+                   ProjectDirectory &directory, json schema) {
+    PausedImports pause(config, project);
+    GenerationGate gate(config.root, true);
+    if (!directory.current())
+        throw Error(404, "project_not_found", "Project was removed or replaced");
+    const auto identity = store.identity();
+    auto main = store.primary(project);
+    const auto name = main["name"].get<std::string>();
+    auto generation = std::to_string(main["next_generation"].get<int>());
+    auto sequence = std::to_string(main["accepted"].get<std::int64_t>());
+    std::string root = config.root.string(), instance = identity, project_arg = project,
+                owner = std::to_string(getpid());
+    std::vector<char *> args{const_cast<char *>(config.executable.c_str()),
+                             const_cast<char *>("--prepare-reset"),
+                             root.data(),
+                             project_arg.data(),
+                             instance.data(),
+                             generation.data(),
+                             sequence.data(),
+                             owner.data(),
+                             nullptr};
+    pid_t pid;
+    int result =
+        posix_spawn(&pid, config.executable.c_str(), nullptr, nullptr, args.data(), environ);
+    if (result)
+        throw Error(503, "reset_prepare_failed", "Cannot start reset preparation");
+    int status;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno == EINTR)
+            continue;
+        throw std::runtime_error("Cannot wait for reset preparation");
+    }
+    if (!directory.current())
+        throw Error(404, "project_not_found", "Project was removed or replaced");
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        throw Error(503, "reset_prepare_failed", "Cannot prepare empty index; inspect server log");
+    store.begin();
+    auto jobs = store.sql("SELECT kind,payload FROM queue WHERE project=? AND db IN "
+                          "(SELECT name FROM databases WHERE role!='log')");
+    jobs.bind(1, project);
+    std::int64_t operations = 0, documents = 0;
+    while (jobs.step()) {
+        ++operations;
+        if (jobs.text(0) == "upsert")
+            documents += json::parse(jobs.text(1)).size();
+        else if (jobs.text(0) == "delete")
+            ++documents;
+    }
+    auto clear = store.sql("DELETE FROM queue WHERE project=? AND db IN "
+                           "(SELECT name FROM databases WHERE role!='log')");
+    clear.bind(1, project).step();
+    auto retire =
+        store.sql("UPDATE databases SET role='retired',retry_epoch=retry_epoch+1,error='' "
+                  "WHERE project=? AND role IN ('archive','auxiliary')");
+    retire.bind(1, project).step();
+    auto update = store.sql("UPDATE databases SET active_generation=next_generation,"
+                            "write_generation=next_generation,next_generation=next_generation+1,"
+                            "mode='normal',error='',retry_epoch=retry_epoch+1,applied=accepted "
+                            "WHERE project=? AND name=?");
+    update.bind(1, project).bind(2, name).step();
+    schema["revision"] = store.project(project)["revision"].get<std::int64_t>() + 1;
+    auto fields = store.sql("UPDATE projects SET schema=? WHERE name=?");
+    fields.bind(1, schema.dump()).bind(2, project).step();
+    store.commit();
+    return project_response(
+        project, schema,
+        {{"result", "reset"},
+         {"discarded", {{"operations", operations}, {"documents", documents}}}});
+}
+void ensure_query_current(const Config &config, const std::string &project,
+                          const std::string &identity, const json &schema) {
+    GenerationGate gate(config.root, false);
+    ProjectDirectory directory(project_directory(config.root, project));
+    Store current(project_directory(config.root, project), false, true);
+    if (!directory.current() || current.identity() != identity ||
+        current.project(project)["revision"] != schema["revision"])
+        throw Error(409, "project_changed", "Project changed during query; retry the request");
+}
 } // namespace
 bool is_query_request(const Request &request) {
     if (request.method == "GET")
@@ -75,7 +186,21 @@ Reply execute(const Config &config, const Request &request) {
     const bool query = is_query_request(request);
     if (!config.coordinator && !query) {
         try {
-            return forward_request(config, request);
+            auto forwarded = request;
+            auto path = split_path(request.path);
+            if (path.size() >= 4 && path[0] == "api" && path[1] == "v1" && path[2] == "projects" &&
+                ((path.size() == 4 && request.method == "DELETE") ||
+                 (path.size() >= 5 &&
+                  (path[4] == "documents" || path[4] == "rebuild" || path[4] == "retry")))) {
+                GenerationGate snapshot(config.root, false);
+                ProjectDirectory directory(project_directory(config.root, path[3]));
+                Store store(project_directory(config.root, path[3]), false, true);
+                forwarded.instance = store.identity();
+                forwarded.revision = store.project(path[3])["revision"].get<std::int64_t>();
+                if (!directory.current())
+                    throw Error(404, "project_not_found", "Project was removed or replaced");
+            }
+            return forward_request(config, forwarded);
         } catch (const std::exception &e) {
             return failure(e);
         }
@@ -125,9 +250,10 @@ Reply execute(const Config &config, const Request &request) {
         require(path.size() >= 4, "Project name is required");
         auto project = path[3];
         valid_name(project);
-        if (path.size() == 4 && method == "PUT") {
+        if (path.size() == 4 && method == "PUT" &&
+            !fs::exists(project_directory(config.root, project))) {
             auto body = body_json(request);
-            keys(body, {"fields"});
+            keys(body, {"fields", "name", "revision", "status", "result", "discarded"});
             require(body.contains("fields"), "fields is required");
             json schema = {{"format", 2}, {"revision", 1}, {"fields", make_fields(body["fields"])}};
             field_plan(schema);
@@ -162,91 +288,49 @@ Reply execute(const Config &config, const Request &request) {
                 fs::remove_all(temporary, error);
                 throw;
             }
-            return Reply::data(201, {{"name", project}, {"schema", schema}});
+            return Reply::data(201, project_response(project, schema, {{"result", "created"}}));
         }
         ProjectDirectory directory(project_directory(config.root, project));
         Store store(project_directory(config.root, project), false, !config.coordinator);
         if (!directory.current())
             throw Error(404, "project_not_found", "Project was removed or replaced");
+        const auto project_instance = store.identity();
+        if (!request.instance.empty() && (request.instance != project_instance ||
+                                          request.revision != store.project(project)["revision"]))
+            throw Error(409, "project_changed",
+                        "Project changed before the write was accepted; retry with current fields");
         if (path.size() == 4 && method == "GET") {
             store.begin(false);
             auto schema = store.project(project);
             auto status = store.project_status(project);
             store.commit();
-            return Reply::data(
-                200, {{"name", project}, {"schema", public_schema(schema)}, {"status", status}});
+            return Reply::data(200, project_response(project, schema, {{"status", status}}));
         }
-        if (path.size() == 5 && path[4] == "schema") {
-            if (method == "GET")
-                return Reply::data(200, store.project(project));
-            if (method == "PATCH") {
-                auto body = body_json(request);
-                keys(body, {"add", "rename", "update"});
-                require(!body.empty(), "No schema changes requested");
-                store.begin();
-                auto schema = store.project(project);
-                if (body.contains("rename")) {
-                    object(body["rename"]);
-                    std::set<std::string> old_names;
-                    for (const auto &f : schema["fields"])
-                        old_names.insert(f["name"].get<std::string>());
-                    for (auto it = body["rename"].begin(); it != body["rename"].end(); ++it) {
-                        require(old_names.count(it.key()), "Unknown field: " + it.key());
-                        require(it.value().is_string(), "New field name must be a string");
-                        valid_field_name(it.value().get<std::string>());
-                    }
-                    for (auto &f : schema["fields"]) {
-                        auto name = f["name"].get<std::string>();
-                        if (body["rename"].contains(name))
-                            f["name"] = body["rename"][name];
-                    }
+        if (path.size() == 4 && method == "PUT") {
+            auto body = body_json(request);
+            keys(body, {"fields", "name", "revision", "status", "result", "discarded"});
+            auto schema = store.project(project);
+            if (body.contains("fields")) {
+                auto candidate = make_fields(body["fields"]);
+                if (candidate != schema["fields"]) {
+                    schema["fields"] = std::move(candidate);
+                    field_plan(schema);
+                    return Reply::data(200,
+                                       reset_project(config, project, store, directory, schema));
                 }
-                if (body.contains("update")) {
-                    object(body["update"]);
-                    for (auto it = body["update"].begin(); it != body["update"].end(); ++it) {
-                        keys(it.value(), {"type", "sortable", "index", "index_field", "tokenizer",
-                                          "weight", "index_pos"});
-                        bool found = false;
-                        for (auto &field : schema["fields"])
-                            if (field["name"] == it.key()) {
-                                auto input = field;
-                                input.erase("vno");
-                                for (auto property = it.value().begin();
-                                     property != it.value().end(); ++property)
-                                    input[property.key()] = property.value();
-                                auto candidate =
-                                    normalize_field(input, field["vno"].get<unsigned>());
-                                if (!same_field_behavior(field, candidate))
-                                    throw Error(409, "rebuild_required",
-                                                "Changing effective field behavior requires a "
-                                                "schema-aware rebuild; not implemented yet");
-                                field = std::move(candidate);
-                                found = true;
-                                break;
-                            }
-                        require(found, "Unknown field in update: " + it.key());
-                    }
-                }
-                if (body.contains("add")) {
-                    auto fields = make_fields(body["add"], schema["fields"].size(), false);
-                    for (auto &field : fields)
-                        schema["fields"].push_back(std::move(field));
-                }
-                std::set<std::string> names;
-                for (const auto &field : schema["fields"])
-                    require(names.insert(field["name"].get<std::string>()).second,
-                            "Duplicate field name");
-                schema["revision"] = schema["revision"].get<std::int64_t>() + 1;
-                field_plan(schema);
-                auto update = store.sql("UPDATE projects SET schema=? WHERE name=?");
-                update.bind(1, schema.dump()).bind(2, project).step();
-                store.commit();
-                return Reply::data(200, schema);
             }
-            if (method == "PUT" || method == "DELETE")
-                throw Error(409, "rebuild_required",
-                            "Type changes and field removal require schema-aware rebuilds, not "
-                            "implemented yet");
+            return Reply::data(200, project_response(project, schema, {{"result", "unchanged"}}));
+        }
+        if (path.size() == 4 && method == "DELETE") {
+            keys(body_json(request), {});
+            PausedImports pause(config, project);
+            GenerationGate gate(config.root, true);
+            if (!directory.current())
+                throw Error(404, "project_not_found", "Project was removed or replaced");
+            fs::rename(project_directory(config.root, project),
+                       config.root / "projects" / (".deleted-" + store.identity()));
+            sync_directory(config.root / "projects");
+            return Reply::data(200, {{"name", project}, {"deleted", true}});
         }
         if (path.size() == 5 && path[4] == "search" && method == "POST") {
             auto body = body_json(request);
@@ -263,7 +347,9 @@ Reply execute(const Config &config, const Request &request) {
             guard.unlock();
             for (int attempt = 0; attempt < 2; ++attempt) {
                 try {
-                    return Reply::data(200, search(config.root, project, schema, selected, body));
+                    auto result = search(config.root, project, schema, selected, body);
+                    ensure_query_current(config, project, project_instance, schema);
+                    return Reply::data(200, result);
                 } catch (const Xapian::DatabaseModifiedError &) {
                     if (attempt)
                         throw;
@@ -296,8 +382,14 @@ Reply execute(const Config &config, const Request &request) {
             auto body = body_json(request);
             keys(body, {"action"});
             auto action = str(body, "action");
-            require(action == "begin" || action == "finish" || action == "cancel",
+            require(action == "begin" || action == "finish" || action == "cancel" ||
+                        action == "reset",
                     "Unknown rebuild action");
+            if (action == "reset") {
+                guard.unlock();
+                return Reply::data(
+                    200, reset_project(config, project, store, directory, store.project(project)));
+            }
             store.begin();
             auto schema = store.project(project);
             auto db = store.database(project, name);
@@ -380,7 +472,9 @@ Reply execute(const Config &config, const Request &request) {
                                               index["active_generation"].get<int>()));
             IndexLease lease(std::move(paths));
             guard.unlock();
-            return Reply::data(200, read_document(config.root, project, schema, indexes, path[5]));
+            auto result = read_document(config.root, project, schema, indexes, path[5]);
+            ensure_query_current(config, project, project_instance, schema);
+            return Reply::data(200, result);
         }
         throw Error(404, "route_not_found", "Route or method not found");
     } catch (const json::exception &e) {

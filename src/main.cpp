@@ -24,12 +24,21 @@ int main(int argc, char **argv) {
     try {
         xs::initialize_process_title(argc, argv);
         signal(SIGPIPE, SIG_IGN);
-        if (argc == 7 && std::string(argv[1]) == "--import") {
+        if (argc == 8 && std::string(argv[1]) == "--prepare-reset") {
+            const std::string root = argv[2], project = argv[3], identity = argv[4];
+            const int generation = std::stoi(argv[5]);
+            const auto sequence = std::stoll(argv[6]);
+            const auto owner = std::stoi(argv[7]);
+            xs::set_process_title("importer reset " + project);
+            return xs::prepare_reset(root, project, identity, generation, sequence, owner);
+        }
+        if (argc == 8 && std::string(argv[1]) == "--import") {
             const std::string root = argv[2], project = argv[3], database = argv[4];
             const auto epoch = std::stoll(argv[5]);
             const std::string identity = argv[6];
+            const auto owner = std::stoi(argv[7]);
             xs::set_process_title("importer " + project + "/" + database);
-            return xs::run_importer(root, project, database, epoch, identity);
+            return xs::run_importer(root, project, database, epoch, identity, owner);
         }
         xs::Config config;
         std::string executable = argv[0];

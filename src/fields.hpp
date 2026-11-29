@@ -35,5 +35,4 @@ struct FieldPlan {
 std::shared_ptr<const FieldPlan> field_plan(const json &schema);
 json normalize_field(const json &input, unsigned vno);
 json public_schema(const json &schema);
-bool same_field_behavior(json left, json right);
 } // namespace xs

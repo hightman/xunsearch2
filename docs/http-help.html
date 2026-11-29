@@ -20,7 +20,7 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <header class="top"><div class="top-inner"><a class="brand" href="/docs/">xunsearch2<span>使用手册 · 0.1.0</span></a><nav aria-label="文档导航"><a href="/docs/" aria-current="page">使用手册</a><a href="/docs/api/">接口调试</a><a href="/openapi.json">OpenAPI JSON</a></nav></div></header>
 <div class="layout">
 <aside class="toc"><details open><summary>文档目录</summary><nav aria-label="章节目录">
-<a href="#overview"><b>01</b>服务能做什么</a><a href="#projects"><b>02</b>项目与内部数据库</a><a href="#quickstart"><b>03</b>从零开始操作</a><a href="#field-design"><b>04</b>如何设计字段</a><a href="#field-types"><b>05</b>五种字段类型</a><a href="#field-properties"><b>06</b>字段属性详解</a><a href="#tokenizers"><b>07</b>分词器与旧版差异</a><a href="#schema-changes"><b>08</b>新增与改名字段</a><a href="#writes"><b>09</b>写入、读取与删除</a><a href="#queries"><b>10</b>查询、过滤与排序</a><a href="#rebuild"><b>11</b>全量重建</a><a href="#architecture"><b>12</b>服务端架构</a><a href="#operations"><b>13</b>运行与排障</a><a href="#limits"><b>14</b>限制与迁移进度</a>
+<a href="#overview"><b>01</b>服务能做什么</a><a href="#projects"><b>02</b>项目与内部数据库</a><a href="#quickstart"><b>03</b>从零开始操作</a><a href="#field-design"><b>04</b>如何设计字段</a><a href="#field-types"><b>05</b>五种字段类型</a><a href="#field-properties"><b>06</b>字段属性详解</a><a href="#tokenizers"><b>07</b>分词器与旧版差异</a><a href="#schema-changes"><b>08</b>配置变更与重置</a><a href="#writes"><b>09</b>写入、读取与删除</a><a href="#queries"><b>10</b>查询、过滤与排序</a><a href="#rebuild"><b>11</b>全量重建</a><a href="#architecture"><b>12</b>服务端架构</a><a href="#operations"><b>13</b>运行与排障</a><a href="#limits"><b>14</b>限制与迁移进度</a>
 </nav></details></aside>
 <main id="main">
 <p class="eyebrow">HTTP 全文检索服务</p><h1>先设计字段，再写入和检索</h1>
@@ -35,7 +35,7 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <h3>项目是对外完整的检索范围</h3>
 <p>一个 project 可以理解为一类业务数据的搜索集合，例如商品 <code>catalog</code> 或文章 <code>articles</code>。同一个项目共享一份 schema，文档 ID 在该项目中唯一。不同项目独立定义字段、独立检索，同一 ID 可以分别出现在不同项目。</p>
 <p>如果商品数据来自多张业务表，先在调用方整理成一篇商品文档；服务端不执行 SQL JOIN。字段结构或检索对象不同的业务通常应分别建项目，而不是把各种数据硬塞进同一份 schema。</p>
-<p class="api-row">项目操作：<a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/listProjects">GET /projects</a><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/createProject">PUT /projects/{project}</a><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/listProjects__project_">GET /projects/{project}</a></p>
+<p class="api-row">项目操作：<a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/listProjects">GET /projects</a><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/putProject">PUT /projects/{project}</a><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/getProject">GET /projects/{project}</a></p>
 <h3>内部可以有多个 Xapian 数据库</h3>
 <p>对外始终按项目检索。服务内部可以把可写主索引、归档索引和日志索引分开保存，调用方不需要选择 <code>db</code>、<code>db-a</code> 或 <code>log</code>，也不存在需要填写 <code>default</code> 的数据库路径。</p>
 <div class="table-wrap"><table><thead><tr><th>内部组成</th><th>用途</th><th>是否参与项目搜索</th></tr></thead><tbody>
@@ -50,7 +50,7 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 </section>
 <section id="quickstart"><h2><small>03</small>从零开始：创建、写入、检索</h2>
 <p>假定服务已在本机 8380 端口运行且未启用鉴权。也可点击每步链接，在 Swagger 中将 project 改为 catalog，按下面的 JSON 执行；使用手册中的 schema 时，主键名为 <code>article_id</code>，不是固定的 id。</p>
-<div class="step"><h3>第一步：创建项目与字段</h3><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/createProject">PUT /projects/{project}</a>
+<div class="step"><h3>第一步：创建项目与字段</h3><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/putProject">PUT /projects/{project}</a>
 <pre><code>curl -X PUT http://127.0.0.1:8380/api/v1/projects/catalog \
   -H 'Content-Type: application/json' \
   -d '{"fields":[
@@ -61,7 +61,7 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
     {"name":"price","type":"numeric"},
     {"name":"published","index":false,"index_field":true,"tokenizer":"xstep(2,4)","sortable":true,"weight":0}
   ]}'</code></pre>
-<p>预期 201，返回 name 与 schema。schema 保留 title/body 别名，同时补齐 index、tokenizer、weight、index_pos、sortable 和只读 vno。首字段必须为唯一的 type=id。重复创建返回 409；已有项目用字段变更接口调整，不能靠再次 PUT 覆盖。</p></div>
+<p>预期 201/result=created，返回顶层 name、fields 和 revision。fields 保留 title/body 标签，省略各类型的默认属性，并返回只读 vno 与适用的 prefix。首字段必须为唯一的 type=id。重复 PUT 相同配置返回 200/result=unchanged，保留已有数据；字段定义有实际变化时返回 200/result=reset，旧业务数据和待导入队列立即作废，随后必须重新提交全量文档。</p></div>
 <div class="step"><h3>第二步：提交两篇文档</h3><a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/postDocuments">POST /projects/{project}/documents</a>
 <pre><code>curl -X POST http://127.0.0.1:8380/api/v1/projects/catalog/documents \
   -H 'Content-Type: application/json' \
@@ -78,7 +78,7 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
   -H 'Content-Type: application/json' \
   -d '{"query":"南京大桥","filters":[{"field":"category","term":"travel"}],"limit":10}'</code></pre>
 <p>导入完成后应命中 p1。hits 中返回 id、weight、fields；这里顶层 id 是统一响应元信息，fields.article_id 才是项目声明的业务主键名。写入不要求重复提供 id。</p></div>
-<div class="step"><h3>第五步：读取文档与字段配置</h3><a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/getDocument">GET /projects/{project}/documents/{id}</a><a class="api-link" href="/docs/api/#/%E5%AD%97%E6%AE%B5/getSchema">GET /projects/{project}/schema</a>
+<div class="step"><h3>第五步：读取文档与字段配置</h3><a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/getDocument">GET /projects/{project}/documents/{id}</a><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/getProject">GET /projects/{project}</a>
 <pre><code>curl http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code></pre>
 <p>返回已提交的非 null 业务原值。不从排序编码反解字段，也不把 _index 的内容当原值返回。不存在、已删除或尚未导入的文档返回 404。</p></div></section>
 <section id="field-design"><h2><small>04</small>先明确每个字段做什么</h2>
@@ -94,7 +94,7 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <tr><td>只索引而不返回原值</td><td>原值省略或 null，使用 _index</td><td>补充文本走目标 tokenizer；非 null 原值则始终保存返回。</td></tr>
 </tbody></table></div>
 <p>没有自动布尔转换：状态可以约定为字符串 Y/N 或 on/off。不要给 numeric 发送 true、"100" 等非数值。数组、多值字段和嵌套业务对象尚未支持。</p>
-<p><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/createProject">PUT /projects/{project}</a><a class="api-link" href="/docs/api/#/%E5%AD%97%E6%AE%B5/getSchema">GET /projects/{project}/schema</a></p></section>
+<p><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/putProject">PUT /projects/{project}</a><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/getProject">GET /projects/{project}</a></p></section>
 <section id="field-types"><h2><small>05</small>基础类型与默认值别名</h2>
 <div class="table-wrap"><table><thead><tr><th>type</th><th>接受的业务值</th><th>默认行为</th></tr></thead><tbody>
 <tr><td>id</td><td>非空 UTF-8 字符串，1～180 字节，无控制字符。</td><td>必须首位且唯一；仅允许 name/type 配置，其他属性不可覆盖。GET 额外返回只读 vno=0、prefix=Q，回传时忽略。</td></tr>
@@ -133,14 +133,14 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <tr><td>原值 null/省略，_index 提供 texts/terms</td><td>不返回该字段原值</td><td>仅建立补充词项；不会因此生成该字段有序值。</td></tr>
 </tbody></table></div>
 <h3 id="slot">vno、字段 prefix 与有序值</h3>
-<p>vno 创建时分配并持久化在 SQLite 项目 schema 中，名称是对外标识。字段改名保留 vno。index_field=true 建立带字段 prefix 的词项；index=true 建立无字段词项。是否产生 prefix 与原值存储位置无关。</p>
+<p>vno 创建时分配并持久化在 SQLite 项目 schema 中，名称是对外标识。字段定义变化时重置业务数据，按新数组顺序重新分配 vno。index_field=true 建立带字段 prefix 的词项；index=true 建立无字段词项。是否产生 prefix 与原值存储位置无关。</p>
 <p>sortable=true 时用同一 vno 作为内部 value slot。即使 sortable=false 也先分配稳定编号，但不会为该文档写入有序值。字段 prefix 使用 A～P 表示 vno 的十六进制位，低位在前，例如 vno=1 为 B、16 为 AB、255 为 PP，最多两个字节。业务主键词项使用独立的 Q 前缀，保留 ID 大小写；Z 留给词干词项。普通词项先转小写，再添加大写字段前缀。补充索引使用字段名指定目标，不需要手工添加 prefix。</p>
-<p>GET 项目的 schema.fields 省略默认配置，同时返回只读 vno；建立字段索引时返回 prefix，主键为 Q，不适用时省略而非 null。只读 vno/prefix 回传时忽略，其余未知配置仍报错。id 只能配置 name/type；numeric 只能配置 name/type/sortable。</p>
+<p>GET 项目的 fields 省略默认配置，同时返回只读 vno；建立字段索引时返回 prefix，主键为 Q，不适用时省略而非 null。只读 vno/prefix 回传时忽略，其余未知配置仍报错。id 只能配置 name/type；numeric 只能配置 name/type/sortable。</p>
 <h3 id="id-field">主键字段可以叫 article_id、sku 等</h3>
 <p>主键是 schema 首个 type=id 业务字段，不要求名为 id。POST 每篇必须提供它；PUT 正文可省略该字段，由 URL 主键值补入，填写则必须完全一致。主键区分大小写，"P1" 与 "p1" 是不同文档。当前结果顶层 id 仍是统一元信息，fields 中按业务名称返回。</p>
 <h3>位置与评分分别控制</h3>
 <p>index_pos=false 失去相应短语/NEAR 条件能力，但仍可评分；weight=0 不评分，但不自动清除位置。有位置的默认分词字段可用引号短语和 NEAR/ADJ 语法；无位置时相应位置条件返回 400，不静默当成普通 AND。规则分词的引号字段输入用于保留完整参数交给 tokenizer，不会把引号自动变成原文短语。</p>
-<p><a class="api-link" href="/docs/api/#/%E5%AD%97%E6%AE%B5/getSchema">GET /projects/{project}/schema</a><a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a></p></section>
+<p><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/getProject">GET /projects/{project}</a><a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a></p></section>
 <section id="tokenizers"><h2><small>07</small>字符串 tokenizer：格式、实例与查询</h2>
 <p>名称沿用 default/full/none/split/xlen/xstep，不提供 chunks/prefixes 或冒号参数形式。省略 tokenizer 就是 default，由本机 xapian-scws2 的默认链路处理。参数采用小括号；解析后缓存为只读执行配置，不逐篇重新解析表达式。</p>
 <div class="table-wrap"><table><thead><tr><th>配置</th><th>行为</th><th>示例</th></tr></thead><tbody>
@@ -155,7 +155,7 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <tr><td>xstep(2,4)</td><td>步长 2，从长度 4 开始，保留最终完整前缀。</td><td>20261128 → 2026、202611、20261128。</td></tr>
 </tbody></table></div>
 <p>split 将第一个左括号与最后一个右括号之间的全部内容作为分隔串，不 trim，不解析引号或嵌套表达式。split() 空分隔串拒绝；split(,) 中的逗号不是多参数分界。仅遵循 JSON 自身转义，例如制表符要用 JSON 的 \t。连续分隔符产生的空 token 会忽略。</p>
-<p>xlen/xstep 省略参数时长度/步长为 2；xstep 省略起始长度时等于步长。数字参数为 1～4096 的正整数，不接受空格、负数、小数或多余参数。读取 schema 会返回规范形式，如 split( )、xlen(2)、xstep(2,2)。长度按 Unicode 码点，不是 UTF-8 字节，也不是组合字符的视觉宽度。</p>
+<p>xlen/xstep 省略参数时长度/步长为 2；xstep 省略起始长度时等于步长。数字参数为 1～4096 的正整数，不接受空格、负数、小数或多余参数。读取项目 fields 会返回规范形式，如 split( )、xlen(2)、xstep(2,2)。长度按 Unicode 码点，不是 UTF-8 字节，也不是组合字符的视觉宽度。</p>
 <p>普通字符串的词项统一 Unicode 小写，主键除外；业务原值与字符串有序值不改大小写。词项不能包含控制字符，单个规则词/补充词最多 180 UTF-8 字节，每字段每段最多 16384 个规则 token；原值上限 256 KiB。长正文宜用 default，不宜 full。</p>
 <h3>字段查询与默认全文查询</h3>
 <p>字段查询的规则与索引一致，例如 tags:red,blue 会用 split(,) 得到两个词并按 AND 匹配。含冒号、空格、括号的整体输入可写 <code>tags:"a:b"</code>。默认分词字段仍支持其正常布尔和位置语法。</p>
@@ -164,24 +164,29 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <p><code>_index.field.texts</code> 使用目标字段的 tokenizer、index、weight、index_pos；只有目标 tokenizer=default 时才走默认 scws2。<code>_index.field.terms</code> 直接添加词，不再切分，不产生位置；详见写入章节。</p>
 <h3>与旧版的区别</h3>
 <p>旧版 full/none/split/xlen/xstep 来自 SDK，xlen/xstep 按字节截取；新版在服务端执行并改为码点长度。旧 split 可通过 PHP 正则切分，新版 split 当前只支持字面分隔串。旧自定义 PHP 类、字段级 scws 复合参数与正则分词尚未迁移，不是本版本支持的配置。</p></section>
-<section id="schema-changes"><h2><small>08</small>字段变更：新增、改名与别名更新</h2>
-<p><a class="api-link" href="/docs/api/#/%E5%AD%97%E6%AE%B5/getSchema">GET /projects/{project}/schema</a><a class="api-link" href="/docs/api/#/%E5%AD%97%E6%AE%B5/patchSchema">PATCH /projects/{project}/schema</a></p>
-<p>PATCH 接受 rename、update、add，按这个顺序在一次事务中处理；update 引用改名后的名字。任何一项无效，整次变更回滚。客户端不能提供 vno。</p>
-<pre><code>curl -X PATCH http://127.0.0.1:8380/api/v1/projects/catalog/schema \
-  -H 'Content-Type: application/json' \
-  -d '{"rename":{"title":"subject"},
-       "add":[{"name":"tags","index":false,"index_field":true,"tokenizer":"split(,)","weight":0}]}'</code></pre>
-<p>subject 保留原 title 的 vno，旧文档直接按新名字返回/查询，旧名字不再接受。主键字段也可改名而不改变文档身份。新增字段分配新编号，不自动为旧文档补齐数据。后续示例以创建时的 title 为名；若已经执行改名，请相应替换为 subject。</p>
-<h3>别名修改比较有效行为</h3>
-<pre><code>{"update":{"subject":{"type":"string"}}}</code></pre>
-<p>update 是针对当前有效配置的部分更新，未给出的属性保持现值；因此把 title 别名改成 string 可保留原 weight=5、index=true、index_field=true、index_pos=true，不会自动套回 string 默认值。仅类型标签变化且有效行为相同可立即更新。不能因为改名为 title/body 就绕过重建。</p>
-<div class="table-wrap"><table><thead><tr><th>变化</th><th>本版本行为</th></tr></thead><tbody>
-<tr><td>新增字段 / 字段改名</td><td>支持。新增无回填，改名不重建。</td></tr>
-<tr><td>只改变 title/body/string 别名标签，有效配置相同</td><td>支持，vno 不变。</td></tr>
-<tr><td>改变有效类型、tokenizer、index、weight、index_pos、sortable</td><td>需要目标 schema 重建，当前返回 409 rebuild_required。非法属性/类型组合先返回 400。</td></tr>
-<tr><td>删除字段 / 更换主键字段身份</td><td>需要结构感知重建，当前不支持。</td></tr>
+<section id="schema-changes"><h2><small>08</small>项目配置变更与立即重置</h2>
+<p><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/getProject">GET /projects/{project}</a><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/putProject">PUT /projects/{project}</a><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/rebuildProject">POST /projects/{project}/rebuild</a><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/deleteProject">DELETE /projects/{project}</a></p>
+<p>项目配置统一用 PUT 维护。新项目必须提供 fields；已有项目省略 fields 时保留定义，提供时必须包含完整字段数组。先验证全部配置，再与现有定义比较；无效请求返回 400，不清空数据。GET 返回的顶层 fields 省略默认值，完整响应可以原样 PUT 回同一项目。</p>
+<div class="table-wrap"><table><thead><tr><th>请求内容</th><th>处理与响应</th></tr></thead><tbody>
+<tr><td>项目不存在，合法完整 fields</td><td>201/result=created；建立项目与持久导入队列。</td></tr>
+<tr><td>已有项目不提供 fields，或定义规范化后一致</td><td>200/result=unchanged；不停止 importer，不清数据，不推进 revision。</td></tr>
+<tr><td>字段名称、数量、顺序、类型标签或属性实际变化</td><td>200/result=reset；同步生效新字段与空业务索引，重新顺序分配 vno，调用方重新提交全量数据。</td></tr>
+<tr><td>POST rebuild，action=reset</td><td>200/result=reset；保留字段定义，但立即清空业务数据并更新内部版本。</td></tr>
+<tr><td>DELETE 项目</td><td>200/deleted=true；撤销整个项目及配置，后台等待旧查询释放后回收文件。项目不存在返回 404。</td></tr>
 </tbody></table></div>
-<p>当前重建仅支持同一 schema。不能通过编辑 SQLite、普通 PATCH 或 type 别名变更让旧词项自动更新。重新提交文档时仍然是整篇替换，需要带齐应保留的非 null 原值以及补充索引。</p></section>
+<p>比较会规范化默认值、tokenizer 参数及 JSON 对象键顺序；允许属性的显式默认值不构成变化，title/body 声明标签的变化则构成变化。已知只读项目项 name/revision/status/result/discarded 与字段项 vno/prefix 回传时忽略；其他未知项报错，id/numeric 不适用属性仍严格拒绝。weight 也写入索引，所以修改它同样需要重置。</p>
+<pre><code># 读取完整配置，再修改 fields；原样回传不会清数据
+curl -s http://127.0.0.1:8380/api/v1/projects/catalog &gt; /tmp/catalog.json
+curl -X PUT http://127.0.0.1:8380/api/v1/projects/catalog \
+  -H 'Content-Type: application/json' --data-binary @/tmp/catalog.json
+
+# 不改变字段，立即清空业务数据
+curl -X POST http://127.0.0.1:8380/api/v1/projects/catalog/rebuild \
+  -H 'Content-Type: application/json' -d '{"action":"reset"}'</code></pre>
+<p>重置先暂停该项目调度并等待 importer 停止，准备保留全局同义词的空库，再以一次元数据事务发布字段和索引视图、作废业务队列。响应 discarded.operations 表示丢弃的队列操作数（含内部控制操作），discarded.documents 表示待导入的文档写入/删除次数，不是去重文档数。此前返回 202 的业务写入在显式重置时也可能作废；它们不会重新出现。日志等独立逻辑库不清空，项目密码和词典等元信息保留。旧文件待读者释放后回收。</p>
+<p>HTTP worker 每次获取一致配置/索引视图，转发写入携带项目实例与字段版本。跨过重置边界的旧写入不按新字段重新解释，返回 409/project_changed；旧查询完成时复核版本，过期结果丢弃。后续新请求使用新字段。并发修改配置由调用方自行串行安排，不要求 If-Match。</p>
+<p>在线 <a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/rebuildProject">rebuild</a> 用于同结构全量重建，保留旧库供查询，finish 才切换；reset 是立即空库。字段变化或手动 reset 会取消该项目正在进行的业务重建及旧发布资格。项目删除会删除全部元信息，与保留配置的 reset 不同。</p>
+</section>
 <section id="writes"><h2><small>09</small>文档与补充索引</h2>
 <p><a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/postDocuments">POST /projects/{project}/documents</a><a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/putDocument">PUT /projects/{project}/documents/{id}</a></p>
 <p>POST 接受一个平铺对象或 1～500 个对象的数组，每篇必须带项目声明的主键业务字段。PUT 从 URL 取主键，正文可省略；提供时必须完全一致。两者均 upsert，整篇替换；省略字段与 null 都不会保留旧版本原值或旧补充索引。没有局部文档 PATCH。</p>
@@ -250,7 +255,7 @@ curl -X DELETE http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code>
 <p>发布后新数据替换整个项目检索集合，原有归档索引退出在线视图。旧文件在所有查询读者释放后回收，不提供用户可选的索引历史。</p>
 <h3>取消与失败</h3>
 <p>尚处于 rebuilding 时可提交 <code>{"action":"cancel"}</code>，丢弃本次未发布的新索引，继续使用旧项目内容。进入 finishing 后不再接受 cancel；取消过渡阶段会拒绝新文档写入，直到 mode 回到 normal。开始前已接受的旧索引写入按顺序处理，不会因为 begin 被直接清空。</p>
-<p>导入错误时先查服务端日志并修复原因，再<a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/retryProject">提交重试</a>。当前重建要求字段结构不变，不支持通过它激活类型变更、字段删除或新 tokenizer 配置。</p>
+<p>导入错误时先查服务端日志并修复原因，再<a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/retryProject">提交重试</a>。begin/finish 在线重建保持字段结构不变；字段配置变更使用项目 PUT 同步重置，再重新提交全量数据。手动立即清空使用同一接口的 action=reset。</p>
 </section>
 <section id="architecture"><h2><small>12</small>服务端架构</h2>
 <p>服务采用多进程 HTTP 入口与单一写入协调者。master 管理进程和监听资源；业务请求由 HTTP worker 解析、查询或转交协调进程处理。</p>
@@ -282,7 +287,8 @@ curl -X DELETE http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code>
 <tr><td>查询线程池</td><td>每 worker 4 线程</td><td>执行查询和读取。默认跨 worker 最多同时执行约 8 个查询类任务，更多请求进入有界队列；不等于只能维持 8 个网络连接。</td></tr>
 <tr><td>IPC 转发线程池</td><td>每 worker 2 线程</td><td>把配置/写入变更转交协调进程并等待结果，不阻塞 HTTP 事件循环。</td></tr>
 <tr><td>coordinator</td><td>1 个进程、1 个 SQLite 写线程</td><td>串行决定变更顺序，持久化 schema、状态与队列；调度 importer，接收提交/失败报告。</td></tr>
-<tr><td>importer</td><td>全局最多同时 4 个</td><td>一个物理索引同时只有一个 writer，不同索引可并行；以有限批次运行，避免长期独占全部调度槽。</td></tr>
+<tr><td>普通 importer</td><td>全局最多同时 4 个</td><td>一个物理索引同时只有一个 writer，不同索引可并行；以有限批次运行，避免长期独占全部调度槽。</td></tr>
+<tr><td>reset 准备进程</td><td>配置重置时短暂出现，最多 1 个</td><td>在绑定的项目目录内准备空索引、复制联合同义词，结束后由协调进程发布；不增加常驻进程。标题为 importer reset 项目名。</td></tr>
 </tbody></table></div>
 <h3>为什么查询和写入不会互相堵住入口</h3>
 <p>HTTP worker 解析完请求后按操作分流：查询在线程池读取索引；变更由 IPC 线程池转交协调进程。master 不做七层路由，客户端也不需要选择查询端口或写入端口。事件循环管理高并发连接，计算并发由进程数和线程数决定，满载通过有界队列与 503 背压控制。</p>
@@ -308,7 +314,7 @@ xunsearch2: write coordinator            # 变更协调和 importer 调度
 xunsearch2: http worker 1          # HTTP 请求与查询
 xunsearch2: http worker 2
 xunsearch2: importer catalog/db    # 指定项目、内部库的索引写入</code></pre>
-<p>协调进程约每 1 秒检查待写队列，有空闲并发名额且该库无导入错误时按需启动 importer；同一内部库最多一个，不同库可并行。每个 importer 最多处理 8 轮批次，队列空或达到轮次上限后退出，仍有积压则由后续调度继续处理。首次启动通常额外等待 0～1 秒，实际可检索延迟还包含进程启动、分词、排队和索引提交，繁忙时可能更久。<code>processes.json</code> 记录 master、协调进程和 HTTP worker 的 PID，importer 可通过父子进程关系及标题识别。</p>
+<p>协调进程约每 1 秒检查待写队列，有空闲并发名额且该库无导入错误时按需启动 importer；同一内部库最多一个，不同库可并行。每个 importer 最多处理 8 轮批次，队列空或达到轮次上限后退出，仍有积压则由后续调度继续处理。首次启动通常额外等待 0～1 秒，实际可检索延迟还包含进程启动、分词、排队和索引提交，繁忙时可能更久。<code>processes.json</code> 记录 master、协调进程和 HTTP worker 的 PID，importer 可通过父子进程关系及标题识别。协调进程退出后，importer 在文档处理和提交前检查父进程并停止，重启由持久队列恢复。</p>
 <h3>数据目录</h3>
 <pre><code>data/
   control.sock             # worker 与协调进程的内部通信
@@ -324,7 +330,7 @@ xunsearch2: importer catalog/db    # 指定项目、内部库的索引写入</co
         import.lock        # 单库 importer 排他锁
         g1/                # 物理 Xapian 索引代次
 </code></pre>
-<p>项目列表以 <code>projects/</code> 下的有效项目目录为准；每个项目独立保存元数据和队列，不依赖根目录的项目目录表。移出或删除项目目录后，新请求不再访问该项目，importer 在文档处理和提交前检查目录身份，协调进程也会停止失效任务。同名新项目具有独立实例身份，旧进度确认不会作用于新项目。运行中直接删除不可恢复；已经进入提交的操作不能保证撤销，已有查询可以完成。项目删除 API 尚未实现。</p>
+<p>项目列表以 <code>projects/</code> 下的有效项目目录为准；每个项目独立保存元数据和队列，不依赖根目录的项目目录表。移出或删除项目目录后，新请求不再访问该项目，importer 在文档处理和提交前检查目录身份，协调进程也会停止失效任务。同名新项目具有独立实例身份，旧进度确认不会作用于新项目。运行中直接删除不可恢复；已经进入提交的操作不能保证撤销，已有查询可以完成。项目删除 API 会先停止 importer 再撤销目录，旧读者释放后回收文件。</p>
 <p>文件布局属于内部实现，不是 API；不要只复制 SQLite 或只复制索引就认为已经获得一致备份。完整在线备份协议尚未实现。备份时应先优雅停止服务，再保存完整数据目录；恢复后核对配置、索引和队列进度。</p>
 <h3>鉴权</h3>
 <pre><code>export XS_ADMIN_USER=admin
@@ -334,11 +340,11 @@ export XS_ADMIN_PASSWORD='替换为你的口令'
 <h3>常见问题怎么查</h3>
 <div class="table-wrap"><table><thead><tr><th>现象</th><th>检查与处理</th></tr></thead><tbody>
 <tr><td>写入 202，但搜不到</td><td>先<a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">查项目状态</a>，确认 error 为空、导入进度追上；再检查目标字段是否开启 index=true，以及查询是否应改用词项过滤或有序值条件。</td></tr>
-<tr><td>返回结果少了某字段</td><td><a href="/docs/api/#/%E5%AD%97%E6%AE%B5/getSchema">读取 schema</a>确认写入时没有省略该字段、传 null 或用整篇覆盖把它删掉；_index 内容本来就不作为原值返回。新增字段不会自动回填。</td></tr>
+<tr><td>返回结果少了某字段</td><td><a href="/docs/api/#/%E9%A1%B9%E7%9B%AE/getProject">读取 schema</a>确认写入时没有省略该字段、传 null 或用整篇覆盖把它删掉；_index 内容本来就不作为原值返回。字段定义变化会立即重置，须重新提交完整数据。</td></tr>
 <tr><td>400 / invalid_request</td><td>检查字段名、类型、未知属性和请求形状。检查 tokenizer 参数、字段数组、数值字符串、只读 vno 和已移除属性。</td></tr>
 <tr><td>401</td><td>核对全局 Basic 凭据；在 Swagger UI 中重新 Authorize。</td></tr>
 <tr><td>404</td><td>检查项目/文档是否存在、文档是否尚未提交。新 API 不使用 databases/default 或 documents:batch 路径。</td></tr>
-<tr><td>409</td><td>检查是否重复创建项目，或项目处于不允许该动作的重建阶段；以错误 code/message 与项目 mode 为准。</td></tr>
+<tr><td>409</td><td>检查是否请求跨过重置边界（project_changed），或项目处于不允许该动作的重建阶段；以错误 code/message 与项目 mode 为准。</td></tr>
 <tr><td>503 或 importer_failed</td><td>检查<a href="/docs/api/#/%E6%9C%8D%E5%8A%A1/healthReady">就绪状态</a>和服务端日志。磁盘满、索引损坏、权限问题等需先修复，再<a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/retryProject">重试保留的队列</a>。不要反复重试掩盖根因。</td></tr>
 <tr><td>503 与 Retry-After</td><td>也可能是线程池、响应或持久队列达到预算。区分背压和导入故障，客户端应限流退避；不自动重放结果未知的写操作。</td></tr>
 </tbody></table></div>
@@ -353,7 +359,7 @@ export XS_ADMIN_PASSWORD='替换为你的口令'
 </tbody></table></div>
 <p>上述字节预算是逻辑内容预算，不是进程 RSS 上限。JSON 解析、Xapian、词典、线程栈和网络缓冲还会使用额外内存。</p>
 <h3>尚未实现的主要能力</h3>
-<p>字段类型变更/删除及待生效 schema；多值数组；项目删除；同义词和项目词典管理；高亮/摘要、facets/collapse、地理与多字段排序；热搜/建议/拼音；自动归档和查询日志生产；项目级权限；持久请求幂等键与每查询硬超时。</p>
+<p>多值数组；同义词和项目词典管理；高亮/摘要、facets/collapse、地理与多字段排序；热搜/建议/拼音；自动归档和查询日志生产；项目级权限；持久请求幂等键与每查询硬超时。</p>
 <p>字段支持 id/string/numeric/title/body；index 与 index_field 独立，tokenizer、index_pos、weight、sortable 分别控制相应能力。摘要截取、任意自定义 tokenizer 和正则切词尚未实现。</p>
 <p>已完成本机功能、并发与恢复测试，但尚未验证生产规模、Linux 长期负载、真实断电和各类文件系统故障。实际部署容量需要用自己的文档、查询和硬件测量。</p>
 </section>

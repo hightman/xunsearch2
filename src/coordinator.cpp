@@ -18,6 +18,7 @@
 #include <atomic>
 #include <iostream>
 #include <cstring>
+#include <future>
 extern char **environ;
 namespace xs {
 namespace {
@@ -28,6 +29,14 @@ class Imports {
     std::condition_variable wake_;
     bool stopping_ = false;
     std::atomic<bool> finished_{false};
+    std::set<std::string> paused_;
+    struct Pause {
+        std::string project;
+        std::shared_ptr<std::promise<void>> done;
+    };
+    std::vector<Pause> pauses_;
+    std::function<bool(json)> report_;
+    std::deque<json> failures_;
     struct Child {
         std::string project, db, identity;
         std::int64_t epoch;
@@ -37,9 +46,45 @@ class Imports {
     std::map<std::pair<std::string, std::string>,
              std::pair<std::int64_t, std::chrono::steady_clock::time_point>>
         backoff_;
+    void flush_failures() {
+        while (!failures_.empty() && report_(failures_.front()))
+            failures_.pop_front();
+    }
     void mark_failed(const Child &child, const std::string &message) {
-        report_import(config_.root, child.project, child.db, "failed", 0, child.epoch,
-                      child.identity, message);
+        failures_.push_back({{"type", "failed"},
+                             {"project", child.project},
+                             {"database", child.db},
+                             {"sequence", 0},
+                             {"epoch", child.epoch},
+                             {"identity", child.identity},
+                             {"error", message}});
+        flush_failures();
+    }
+    bool paused(const std::string &project) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return paused_.count(project);
+    }
+    void process_pauses() {
+        std::vector<Pause> requests;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            requests.swap(pauses_);
+        }
+        for (auto &request : requests) {
+            for (auto it = children_.begin(); it != children_.end();) {
+                if (it->second.project != request.project) {
+                    ++it;
+                    continue;
+                }
+                kill(it->first, SIGTERM);
+                int status;
+                while (waitpid(it->first, &status, 0) < 0 && errno == EINTR) {
+                }
+                backoff_.erase({it->second.project, it->second.db});
+                it = children_.erase(it);
+            }
+            request.done->set_value();
+        }
     }
     void reap() {
         for (auto it = children_.begin(); it != children_.end();) {
@@ -157,6 +202,39 @@ class Imports {
                 }
             }
         }
+        for (const auto &entry : fs::directory_iterator(config_.root / "projects")) {
+            const auto name = entry.path().filename().string();
+            if (name.rfind(".deleted-", 0) != 0 || name.size() != 41 ||
+                !std::all_of(
+                    name.begin() + 9, name.end(),
+                    [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }) ||
+                !entry.is_directory() || entry.is_symlink())
+                continue;
+            std::vector<int> locks;
+            bool busy = false;
+            for (const auto &item : fs::recursive_directory_iterator(entry.path())) {
+                const auto filename = item.path().filename().string();
+                if (filename != "import.lock" && filename.rfind("reader.", 0) != 0)
+                    continue;
+                if (!item.is_regular_file() || item.is_symlink())
+                    continue;
+                int fd = open(item.path().c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+                if (fd < 0) {
+                    busy = true;
+                    break;
+                }
+                if (flock(fd, LOCK_EX | LOCK_NB) < 0) {
+                    close(fd);
+                    busy = true;
+                    break;
+                }
+                locks.push_back(fd);
+            }
+            if (!busy)
+                trash.push_back(entry.path());
+            for (int fd : locks)
+                close(fd);
+        }
         lock.unlock();
         for (const auto &path : trash)
             fs::remove_all(path);
@@ -165,12 +243,14 @@ class Imports {
         std::size_t project_cursor = 0;
         auto next_cleanup = std::chrono::steady_clock::now() + std::chrono::seconds(1);
         while (true) {
+            process_pauses();
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (stopping_)
                     break;
             }
             try {
+                flush_failures();
                 reap();
                 if (children_.size() < static_cast<std::size_t>(config_.importers)) {
                     auto projects = list_projects(config_.root);
@@ -181,6 +261,8 @@ class Imports {
                         ++project_cursor;
                     }
                     for (const auto &project : projects) {
+                        if (paused(project))
+                            continue;
                         if (children_.size() >= static_cast<std::size_t>(config_.importers))
                             break;
                         try {
@@ -206,7 +288,8 @@ class Imports {
                                 if (running)
                                     continue;
                                 std::string root = config_.root.string(),
-                                            epoch = std::to_string(child.epoch);
+                                            epoch = std::to_string(child.epoch),
+                                            owner = std::to_string(getpid());
                                 std::vector<char *> args = {config_.executable.data(),
                                                             const_cast<char *>("--import"),
                                                             root.data(),
@@ -214,6 +297,7 @@ class Imports {
                                                             child.db.data(),
                                                             epoch.data(),
                                                             child.identity.data(),
+                                                            owner.data(),
                                                             nullptr};
                                 pid_t pid;
                                 int code = posix_spawn(&pid, config_.executable.c_str(), nullptr,
@@ -241,13 +325,16 @@ class Imports {
                 std::cerr << "scheduler: " << e.what() << '\n';
             }
             std::unique_lock<std::mutex> lock(mutex_);
-            wake_.wait_for(lock, std::chrono::seconds(1), [this] { return stopping_; });
+            wake_.wait_for(lock, std::chrono::seconds(1),
+                           [this] { return stopping_ || !pauses_.empty(); });
         }
         // Persisted queue remains recoverable. Allow current bounded batches to finish, then
         // terminate.
         auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (!children_.empty() && std::chrono::steady_clock::now() < until) {
+        while ((!children_.empty() || !failures_.empty()) &&
+               std::chrono::steady_clock::now() < until) {
             try {
+                flush_failures();
                 reap();
             } catch (const std::exception &e) {
                 std::cerr << "reap: " << e.what() << '\n';
@@ -266,6 +353,26 @@ class Imports {
     }
 
   public:
+    void pause(const std::string &project) {
+        auto done = std::make_shared<std::promise<void>>();
+        auto ready = done->get_future();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (stopping_)
+                throw Error(503, "coordinator_stopping", "Coordinator is stopping");
+            paused_.insert(project);
+            pauses_.push_back({project, done});
+        }
+        wake_.notify_all();
+        ready.get();
+    }
+    void resume(const std::string &project) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            paused_.erase(project);
+        }
+        wake_.notify_all();
+    }
     void request_stop() {
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -274,7 +381,8 @@ class Imports {
         wake_.notify_all();
     }
     bool finished() const { return finished_.load(); }
-    explicit Imports(const Config &c) : config_(c) {
+    explicit Imports(const Config &c, std::function<bool(json)> report)
+        : config_(c), report_(std::move(report)) {
         thread_ = std::thread([this] { run(); });
     }
     ~Imports() {
@@ -289,7 +397,9 @@ class Imports {
 json apply_message(const Config &config, const json &message) {
     const auto type = str(message, "type");
     if (type == "http") {
-        Request request{str(message, "method"), str(message, "path"), str(message, "body")};
+        Request request{str(message, "method"), str(message, "path"), str(message, "body"),
+                        message.value("instance", std::string()),
+                        message.value("revision", std::int64_t(0))};
         require(!is_query_request(request), "Queries belong to HTTP workers");
         auto reply = execute(config, request);
         return {
@@ -395,7 +505,21 @@ struct IpcServer {
     std::mutex mutex;
     std::deque<Completed> completed;
     std::map<bufferevent *, std::shared_ptr<Connection>> connections;
-    explicit IpcServer(const Config &c) : config(c), writer(1, c.capacity), imports(c) {}
+    explicit IpcServer(const Config &c)
+        : config(c), writer(1, c.capacity), imports(c, [this](json report) {
+              return writer.submit(
+                  [this, report = std::move(report)] {
+                      try {
+                          apply_message(config, report);
+                      } catch (const std::exception &e) {
+                          std::cerr << "importer failure: " << e.what() << '\n';
+                      }
+                  },
+                  1024);
+          }) {
+        config.pause_importers = [this](const std::string &project) { imports.pause(project); };
+        config.resume_importers = [this](const std::string &project) { imports.resume(project); };
+    }
     ~IpcServer() {
         writer.join();
         if (listener)
@@ -593,6 +717,17 @@ int run_coordinator(const Config &config, int listener, int ready_fd) {
     fs::create_directories(config.root / "projects");
     {
         GenerationGate gate(config.root, true);
+    }
+    // A stopped/offline project may have no WAL sidecars. Establish them with a
+    // coordinator-owned connection before read-only workers start using it.
+    for (const auto &project : list_projects(config.root)) {
+        try {
+            Store store(project_directory(config.root, project));
+            store.identity();
+            store.project(project);
+        } catch (const std::exception &e) {
+            std::cerr << "project startup " << project << ": " << e.what() << '\n';
+        }
     }
     IpcServer server(config);
     server.base = event_base_new();

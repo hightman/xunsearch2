@@ -350,9 +350,11 @@ json stored_fields(const json &data, const json &schema) {
 }
 } // namespace
 int run_importer(const fs::path &root, const std::string &project, const std::string &name,
-                 std::int64_t epoch, const std::string &identity) {
+                 std::int64_t epoch, const std::string &identity, int owner) {
     valid_name(project);
     valid_name(name);
+    if (getppid() != owner)
+        return 0;
     const auto project_path = project_directory(root, project);
     if (!fs::exists(project_path / "metadata.sqlite3"))
         return 0;
@@ -380,7 +382,7 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
     try {
         Store store(".", false, true);
         auto current = [&] {
-            return directory.current() && store.identity() == identity &&
+            return getppid() == owner && directory.current() && store.identity() == identity &&
                    store.database(project, name)["retry_epoch"] == epoch;
         };
         Xapian::TermGenerator indexer;
@@ -438,7 +440,7 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
                 if (seq > applied) {
                     if (k == "upsert") {
                         for (const auto &document : job["payload"]) {
-                            if (!directory.current()) {
+                            if (getppid() != owner || !directory.current()) {
                                 close(lock);
                                 return 0;
                             }
@@ -486,6 +488,69 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
     }
     close(lock);
     return 1;
+}
+int prepare_reset(const fs::path &root, const std::string &project, const std::string &identity,
+                  int generation, std::int64_t sequence, int owner) {
+    if (getppid() != owner)
+        return 1;
+    ProjectDirectory directory(project_directory(root, project));
+    directory.enter();
+    Store store(".", false, true);
+    require(store.identity() == identity, "Project instance changed");
+    auto primary = store.primary(project);
+    require(primary["next_generation"] == generation && primary["accepted"] == sequence,
+            "Reset preparation state changed");
+    const auto name = primary["name"].get<std::string>();
+    fs::create_directory(name);
+    int lock = open((fs::path(name) / "import.lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB) < 0) {
+        if (lock >= 0)
+            close(lock);
+        throw std::runtime_error("Index writer is still active");
+    }
+    try {
+        Xapian::Database source;
+        for (const auto &index : store.search_indexes(project)) {
+            auto path = fs::path(index["name"].get<std::string>()) /
+                        ("g" + std::to_string(index["active_generation"].get<int>()));
+            if (fs::exists(path / "iamglass"))
+                source.add_database(Xapian::Database(path.string()));
+        }
+        const auto path = fs::path(name) / ("g" + std::to_string(generation));
+        if (getppid() != owner || !directory.current())
+            throw std::runtime_error("Project was removed");
+        fs::create_directory(path);
+        {
+            Xapian::WritableDatabase target(path.string(), Xapian::DB_CREATE_OR_OVERWRITE);
+            for (auto key = source.synonym_keys_begin(); key != source.synonym_keys_end(); ++key) {
+                std::size_t copied = 0;
+                for (auto term = source.synonyms_begin(*key); term != source.synonyms_end(*key);
+                     ++term) {
+                    if (++copied % 64 == 0 && (getppid() != owner || !directory.current()))
+                        throw std::runtime_error("Reset owner or project was removed");
+                    target.add_synonym(*key, *term);
+                }
+                if (getppid() != owner || !directory.current())
+                    throw std::runtime_error("Project was removed");
+            }
+            if (getppid() != owner || !directory.current())
+                throw std::runtime_error("Project was removed");
+            target.set_metadata("xs.applied", std::to_string(sequence));
+            target.commit();
+        }
+        int parent = open(name.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (parent < 0)
+            throw std::runtime_error("Cannot open reset parent");
+        int result = fsync(parent);
+        close(parent);
+        if (result < 0)
+            throw std::runtime_error("Cannot sync reset parent");
+        close(lock);
+        return getppid() == owner && directory.current() ? 0 : 1;
+    } catch (...) {
+        close(lock);
+        throw;
+    }
 }
 json search(const fs::path &root, const std::string &project, const json &schema,
             const json &databases, const json &body) {

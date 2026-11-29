@@ -133,7 +133,9 @@ Reply forward_request(const Config &config, const Request &request) {
     auto result = coordinator_call(config.root, {{"type", "http"},
                                                  {"method", request.method},
                                                  {"path", request.path},
-                                                 {"body", request.body}});
+                                                 {"body", request.body},
+                                                 {"instance", request.instance},
+                                                 {"revision", request.revision}});
     return {result.at("status").get<int>(), result.at("body").get<std::string>(),
             result.at("content_type").get<std::string>()};
 }

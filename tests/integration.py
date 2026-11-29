@@ -86,6 +86,22 @@ class Service:
                 return json.loads(raw)
             return raw.decode()
 
+    def control(self, message):
+        message = {'rpc_id': 'test-control', **message}
+        body = json.dumps(message).encode()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+            channel.settimeout(10)
+            channel.connect(str(self.root / 'control.sock'))
+            channel.sendall(struct.pack('!I', len(body)) + body)
+            def receive(count):
+                result = b''
+                while len(result) < count:
+                    part = channel.recv(count - len(result))
+                    if not part: raise AssertionError('Control connection closed')
+                    result += part
+                return result
+            return json.loads(receive(struct.unpack('!I', receive(4))[0]))
+
     def metadata(self, path):
         # Maintenance fixtures keep their writer alive while the service is running.
         # Closing an external SQLite writer can unlink WAL files needed by readers.
@@ -150,9 +166,171 @@ class Integration(unittest.TestCase):
         base = self.base if project is None else "/api/v1/projects/" + project
         return self.service.request("PUT", f"{base}/documents/{urllib.parse.quote(id, safe='')}", fields, 202)
 
+    def canonical_schema(self, project='demo'):
+        with self.service.metadata(Path(self.temp.name) / 'projects' / project / 'metadata.sqlite3') as db:
+            return json.loads(db.execute('SELECT schema FROM projects WHERE name=?', (project,)).fetchone()[0])
+
+    def add_fields(self, fields, expected=200):
+        existing = self.service.request('GET', self.base)['fields']
+        return self.service.request('PUT', self.base, {'fields': existing + fields}, expected)
+
+    def test_put_is_idempotent_and_field_changes_reset(self):
+        self.put('old', {'title': '旧数据'})
+        self.wait()
+        snapshot = self.service.request('GET', self.base)
+        fields = snapshot['fields']
+        for body in (snapshot, {}, {'fields': fields}):
+            reply = self.service.request('PUT', self.base, body)
+            self.assertEqual(reply['result'], 'unchanged')
+            self.assertEqual(reply['revision'], snapshot['revision'])
+            self.assertEqual(self.query()['hits'][0]['id'], 'old')
+        fields[0]['vno'] = 200
+        fields[0]['prefix'] = 'forged'
+        self.assertEqual(self.service.request('PUT', self.base, {'fields': fields})['result'], 'unchanged')
+        with (Path(self.temp.name) / 'projects/demo/db/import.lock').open('a+b') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.put('queued', {'title': '尚未入库'})
+            self.assertEqual(self.service.request('PUT', self.base, {'fields': fields})['result'], 'unchanged')
+            # A caller-owned lock must also prevent reset preparation from writing.
+            self.service.request('POST', self.base + '/rebuild', {'action': 'reset'}, 503)
+        fields.append({'name': 'added'})
+        reset = self.service.request('PUT', self.base, {'fields': fields})
+        self.assertEqual(reset['result'], 'reset')
+        self.assertGreaterEqual(reset['discarded']['documents'], 0)
+        self.assertEqual(self.query()['hits'], [])
+        self.assertEqual(self.status()['accepted'], self.status()['applied'])
+        self.put('new', {'title': '新的数据', 'added': '新的字段'})
+        self.wait()
+        self.assertEqual(self.service.request('PUT', self.base, {'fields': fields})['result'], 'unchanged')
+        self.assertEqual([h['id'] for h in self.query()['hits']], ['new'])
+        # Actual changes to labels, weights, ordering and field membership reset.
+        for change in ('weight', 'order', 'remove', 'alias'):
+            current = self.service.request('GET', self.base)['fields']
+            if change == 'weight': current[1]['weight'] = 7
+            elif change == 'order': current[1], current[2] = current[2], current[1]
+            elif change == 'remove': current.pop()
+            else: current[1]['type'] = 'string'
+            reply = self.service.request('PUT', self.base, {'fields': current})
+            self.assertEqual(reply['result'], 'reset', change)
+            self.assertEqual([f['vno'] for f in reply['fields']], list(range(len(current))))
+            self.assertEqual(self.query()['hits'], [])
+            self.put(change, {})
+            self.wait()
+
+    def test_reset_and_delete_wait_for_old_readers_before_reclaim(self):
+        self.put('old', {'title': '旧视图'})
+        self.wait()
+        project = Path(self.temp.name) / 'projects/demo'
+        with (project / 'reader.db.g1.lock').open('a+b') as lease:
+            fcntl.flock(lease, fcntl.LOCK_SH)
+            self.service.request('POST', self.base + '/rebuild', {'action': 'reset'})
+            self.assertEqual(self.query()['hits'], [])
+            time.sleep(1.2)
+            self.assertTrue((project / 'db/g1').is_dir())
+            self.service.request('DELETE', self.base, {})
+            self.service.request('GET', self.base, expected=404)
+            time.sleep(1.2)
+            self.assertTrue(list(project.parent.glob('.deleted-*')))
+        until = time.monotonic() + 5
+        while list(project.parent.glob('.deleted-*')) and time.monotonic() < until:
+            time.sleep(.05)
+        self.assertFalse(list(project.parent.glob('.deleted-*')))
+
+    def test_failed_reset_publication_keeps_old_configuration_and_data(self):
+        self.put('kept', {'title': '保留数据'})
+        self.wait()
+        before = self.service.request('GET', self.base)
+        fields = before['fields'] + [{'name': 'new_field'}]
+        with self.service.metadata(Path(self.temp.name) / 'projects/demo/metadata.sqlite3') as db:
+            db.execute('BEGIN IMMEDIATE')
+            self.service.request('PUT', self.base, {'fields': fields}, 503)
+            db.rollback()
+        after = self.service.request('GET', self.base)
+        self.assertEqual(after, before)
+        self.assertEqual([hit['id'] for hit in self.query()['hits']], ['kept'])
+        reply = self.service.request('PUT', self.base, {'fields': fields})
+        self.assertEqual(reply['result'], 'reset')
+        self.assertEqual(self.query()['hits'], [])
+        self.service.stop()
+        self.service = Service(self.temp.name)
+        self.assertEqual(self.service.request('GET', self.base)['fields'], reply['fields'])
+        self.assertEqual(self.query()['hits'], [])
+
+    def test_reset_rejects_old_forwarded_writes_and_importer_reports(self):
+        old = self.service.request('GET', self.base)
+        with self.service.metadata(Path(self.temp.name) / 'projects/demo/metadata.sqlite3') as db:
+            identity = db.execute("SELECT value FROM metadata WHERE key='instance'").fetchone()[0]
+            epoch = db.execute("SELECT retry_epoch FROM databases WHERE name='db'").fetchone()[0]
+        self.service.request('POST', self.base + '/rebuild', {'action': 'reset'})
+        reply = self.service.control({'type': 'http', 'method': 'PUT', 'path': self.base + '/documents/late',
+                                      'body': json.dumps({'title': '过期写入'}),
+                                      'instance': identity, 'revision': old['revision']})
+        self.assertEqual(reply['status'], 409)
+        self.assertEqual(json.loads(reply['body'])['error']['code'], 'project_changed')
+        deletion = self.service.control({'type': 'http', 'method': 'DELETE', 'path': self.base,
+                                         'body': '{}', 'instance': identity, 'revision': old['revision']})
+        self.assertEqual(deletion['status'], 409)
+        self.service.request('GET', self.base)
+        progress = self.service.control({'type': 'applied', 'project': 'demo', 'database': 'db',
+                                         'identity': identity, 'epoch': epoch, 'sequence': 999999})
+        self.assertTrue(progress['obsolete'])
+        self.assertEqual(self.query()['hits'], [])
+        self.assertEqual(self.status()['accepted'], self.status()['applied'])
+
+    def test_reset_preserves_combined_synonyms_and_project_metadata(self):
+        self.put('online', {'title': '在线'})
+        self.wait()
+        self.seed_internal('db-a', [{'id': 'archived', 'title': '归档'}])
+        self.seed_internal('log', [{'id': 'logged', 'title': '日志'}], role='log')
+        project = Path(self.temp.name) / 'projects/demo'
+        fixture = Path(BINARY).parent / 'index_fixture'
+        for name, synonyms in [('db', {'shared': ['first'], 'a': ['b']}),
+                               ('db-a', {'shared': ['second'], 'c': ['d']})]:
+            subprocess.run([str(fixture), 'write', str(project / name / 'g1'), json.dumps(synonyms)],
+                           check=True, capture_output=True, timeout=10)
+        (project / 'dict.txt').write_text('保留词典文件\n')
+        with self.service.metadata(project / 'metadata.sqlite3') as db:
+            db.execute("INSERT INTO metadata(key,value) VALUES('test.setting','kept')")
+        self.service.request('POST', self.base + '/rebuild', {'action': 'reset'})
+        with self.service.metadata(project / 'metadata.sqlite3') as db:
+            generation = db.execute("SELECT active_generation FROM databases WHERE name='db'").fetchone()[0]
+            self.assertEqual(db.execute("SELECT value FROM metadata WHERE key='test.setting'").fetchone()[0], 'kept')
+        result = subprocess.run([str(fixture), 'read', str(project / 'db' / f'g{generation}')],
+                                check=True, capture_output=True, timeout=10)
+        self.assertEqual(json.loads(result.stdout), {'documents': 0,
+                         'synonyms': {'shared': ['first', 'second'], 'a': ['b'], 'c': ['d']}})
+        self.assertEqual((project / 'dict.txt').read_text(), '保留词典文件\n')
+        logged = subprocess.run([str(fixture), 'read', str(project / 'log/g1')],
+                                check=True, capture_output=True, timeout=10)
+        self.assertEqual(json.loads(logged.stdout)['documents'], 1)
+        self.assertEqual(self.query()['hits'], [])
+
+    def test_reset_cancels_online_rebuild_and_project_delete(self):
+        self.put('online', {'title': '在线'})
+        self.wait()
+        self.service.request('POST', self.base + '/rebuild', {'action': 'begin'}, 202)
+        self.put('replacement', {'title': '重建'})
+        reply = self.service.request('POST', self.base + '/rebuild', {'action': 'reset'})
+        self.assertEqual(reply['result'], 'reset')
+        self.assertEqual(self.query()['hits'], [])
+        self.assertEqual(self.status()['mode'], 'normal')
+        self.service.request('POST', self.base + '/rebuild', {'action': 'finish'}, 409)
+        self.put('new', {'title': '重置后'})
+        self.wait()
+        self.service.request('DELETE', self.base, {})
+        self.service.request('GET', self.base, expected=404)
+        self.assertEqual(self.service.request('GET', '/api/v1/projects')['projects'], [])
+        self.service.request('PUT', self.base, {'fields': FIELDS}, 201)
+        self.wait()
+        self.assertEqual(self.query()['hits'], [])
+        until = time.monotonic() + 5
+        while list((Path(self.temp.name) / 'projects').glob('.deleted-*')) and time.monotonic() < until:
+            time.sleep(.05)
+        self.assertFalse(list((Path(self.temp.name) / 'projects').glob('.deleted-*')))
+
     def seed_internal(self, name, documents, role="archive"):
         # Maintenance fixture: construct privately, then publish its role after import completes.
-        schema = self.service.request("GET", self.base + "/schema")
+        schema = self.canonical_schema()
         slots = {field["name"]: str(field["vno"]) for field in schema["fields"]}
         payload = [{"id": document["id"], "values": {slots[key]: value for key, value in document.items()}} for document in documents]
         path = Path(self.temp.name) / "projects/demo/metadata.sqlite3"
@@ -174,21 +352,21 @@ class Integration(unittest.TestCase):
     def query(self, query="", **options):
         return self.service.request("POST", self.base + "/search", {"query": query, **options})
 
-    def test_chinese_fields_rename_and_storage(self):
+    def test_chinese_fields_reset_and_storage(self):
         self.put("1", {"title": "南京市长江大桥", "body": "中文全文检索", "tag": "Travel", "price": 20})
         self.wait()
         self.assertEqual([h["id"] for h in self.query("南京大桥")["hits"]], ["1"])
         self.assertEqual(len(self.query('"南京大桥"')["hits"]), 1)
         self.assertEqual(len(self.query("title:南京大桥")["hits"]), 1)
-        before = self.service.request("GET", self.base + "/schema")
-        after = self.service.request("PATCH", self.base + "/schema", {"rename": {"title": "subject"}, "add": [{"name": "extra", "type": "string", "index": True, "index_field": True}]})
-        self.assertEqual(before["fields"][1]["vno"], after["fields"][1]["vno"])
-        self.assertEqual(len(self.query("subject:南京大桥")["hits"]), 1)
-        doc = self.service.request("GET", self.base + "/documents/1")
-        self.assertEqual(doc["fields"]["subject"], "南京市长江大桥")
-        self.assertNotIn("title", doc["fields"])
-        self.assertNotIn("extra", doc["fields"])
-        self.assertEqual(self.query("extra:新字段")["hits"], [])
+        before = self.service.request("GET", self.base)
+        fields = before['fields']
+        fields[1]['name'] = 'subject'
+        fields.append({'name': 'extra', 'index': True, 'index_field': True})
+        after = self.service.request('PUT', self.base, {'fields': fields})
+        self.assertEqual(after['result'], 'reset')
+        self.assertEqual(self.query()['hits'], [])
+        self.service.request('GET', self.base + '/documents/1', expected=404)
+        self.assertEqual(self.query('extra:新字段')['hits'], [])
         self.put("2", {"subject": "新数据", "extra": "新字段"})
         self.wait()
         self.assertEqual(len(self.query("extra:新字段")["hits"]), 1)
@@ -240,8 +418,8 @@ class Integration(unittest.TestCase):
         self.service.request("POST", path + "/documents", {"sku": "wrapped", "fields": {"title": "old"}}, 400)
         result = self.service.request("POST", path + "/search", {"query": "sku:A-1"})
         self.assertEqual([hit["id"] for hit in result["hits"]], ["A-1"])
-        self.service.request("PATCH", path + "/schema", {"rename": {"sku": "product_id"}})
-        self.assertEqual(self.service.request("GET", path + "/documents/A-1")["fields"]["product_id"], "A-1")
+        self.service.request('PUT', path, {'fields': [{'name': 'product_id', 'type': 'id'}, {'name': 'title', 'type': 'title'}]})
+        self.service.request('GET', path + '/documents/A-1', expected=404)
         self.service.request("POST", path + "/documents", {"sku": "old-name"}, 400)
         self.service.request("POST", path + "/documents", {"product_id": "p3", "title": "新名称"}, 202)
         self.wait("products")
@@ -255,8 +433,8 @@ class Integration(unittest.TestCase):
             {'name': 'other', 'type': 'title', 'index': False, 'index_field': True, 'weight': 2, 'index_pos': False, 'tokenizer': 'full'},
             {'name': 'hidden'}, {'name': 'price', 'type': 'numeric'},
         ]
-        schema = self.service.request('PUT', path, {'fields': fields}, 201)['schema']
-        actual = {f['name']: f for f in schema['fields']}
+        schema = self.service.request('PUT', path, {'fields': fields}, 201)
+        actual = {f['name']: f for f in self.canonical_schema('defaults')['fields']}
         self.assertEqual([f['vno'] for f in schema['fields']], list(range(6)))
         self.assertEqual((actual['headline']['type'], actual['headline']['index'], actual['headline']['weight'], actual['headline']['index_pos']), ('title', True, 5, True))
         self.assertEqual((actual['summary']['index'], actual['summary']['weight'], actual['summary']['index_pos']), (True, 1, True))
@@ -265,7 +443,7 @@ class Integration(unittest.TestCase):
         self.assertTrue(actual['price']['sortable'])
         self.assertNotIn('index', actual['price'])
         self.assertNotIn('stored', actual['headline'])
-        visible = self.service.request('GET', path)['schema']['fields']
+        visible = self.service.request('GET', path)['fields']
         self.assertEqual(visible[0], {'name': 'key', 'type': 'id', 'vno': 0, 'prefix': 'Q'})
         self.assertEqual(visible[1], {'name': 'headline', 'type': 'title', 'vno': 1, 'prefix': 'B'})
         self.assertNotIn('prefix', visible[2])
@@ -275,7 +453,7 @@ class Integration(unittest.TestCase):
         visible[0]['vno'] = 999
         visible[0]['prefix'] = 'ignored'
         copied = self.service.request('PUT', '/api/v1/projects/copied', {'fields': visible}, 201)
-        self.assertEqual(copied['schema']['fields'], schema['fields'])
+        self.assertEqual(copied['fields'], schema['fields'])
         for property in ['index', 'index_field', 'sortable', 'weight', 'tokenizer', 'index_pos']:
             invalid_id = {'name': 'key', 'type': 'id', property: actual['key'][property]}
             self.service.request('PUT', '/api/v1/projects/bad_id', {'fields': [invalid_id]}, 400)
@@ -287,11 +465,13 @@ class Integration(unittest.TestCase):
             self.service.request('PUT', '/api/v1/projects/bad_index',
                                  {'fields': [{'name': 'key', 'type': 'id'},
                                              {'name': 'value', 'index': bad_index}]}, 400)
-        # Updating the alias alone preserves all current effective settings.
-        changed = self.service.request('PATCH', path + '/schema', {'update': {'headline': {'type': 'string'}}})
-        self.assertEqual(changed['fields'][1]['type'], 'string')
-        self.service.request('PATCH', path + '/schema', {'update': {'headline': {'weight': 3}}}, 409)
-        self.assertEqual(self.service.request('GET', path + '/schema')['revision'], changed['revision'])
+        fields[1]['type'] = 'string'
+        changed = self.service.request('PUT', path, {'fields': fields})
+        self.assertEqual(changed['result'], 'reset')
+        fields[1]['weight'] = 3
+        weighted = self.service.request('PUT', path, {'fields': fields})
+        self.assertEqual(weighted['result'], 'reset')
+        self.assertGreater(weighted['revision'], changed['revision'])
         for invalid in (
             [], [{'name': 'title', 'type': 'title'}],
             [{'name': 'x', 'type': 'id'}, {'name': 'y', 'type': 'id'}],
@@ -304,8 +484,8 @@ class Integration(unittest.TestCase):
             [{'name': 'id', 'type': 'id'}, {'name': 'x', 'type': 'keyword'}],
         ):
             self.service.request('PUT', '/api/v1/projects/invalid', {'fields': invalid}, 400)
-        self.service.request('PATCH', path + '/schema', {'rename': {'headline': '_headline'}}, 400)
-        self.service.request('PATCH', path + '/schema', {'add': [{'name': '_extra'}]}, 400)
+        self.service.request('PUT', path, {'fields': [{'name': '_headline', 'type': 'id'}]}, 400)
+        self.service.request('PUT', path, {'fields': fields + [{'name': '_extra'}]}, 400)
 
     def test_field_capacity_and_prefix_namespace(self):
         path = '/api/v1/projects/fieldlimit'
@@ -316,14 +496,13 @@ class Integration(unittest.TestCase):
                 field.update(index=False, index_field=True, tokenizer='full')
             fields.append(field)
         self.service.request('PUT', path, {'fields': fields}, 201)
-        schema = self.service.request('GET', path + '/schema')
+        schema = self.service.request('GET', path)
         self.assertEqual(len(schema['fields']), 256)
         self.assertEqual(schema['fields'][-1]['vno'], 255)
         self.service.request('PUT', '/api/v1/projects/overflow',
                              {'fields': fields + [{'name': 'overflow'}]}, 400)
-        self.service.request('PATCH', path + '/schema',
-                             {'add': [{'name': 'overflow'}]}, 400)
-        self.assertEqual(self.service.request('GET', path + '/schema'), schema)
+        self.service.request('PUT', path, {'fields': fields + [{'name': 'overflow'}]}, 400)
+        self.assertEqual(self.service.request('GET', path), schema)
         self.service.request('POST', path + '/documents', [
             {'key': 'AbC', 'f1': 'B23', 'f255': 'ÜBER',
              '_index': {'f255': {'terms': ['EXTRA']}}},
@@ -380,7 +559,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(response['status'], 200)
         self.assertTrue(response['obsolete'])
         self.assertEqual(self.status(), before)
-        stale = subprocess.run([BINARY, '--import', self.temp.name, 'demo', 'db', '0', old_identity],
+        stale = subprocess.run([BINARY, '--import', self.temp.name, 'demo', 'db', '0', old_identity, str(os.getpid())],
                                capture_output=True, timeout=10)
         self.assertEqual(stale.returncode, 0, stale.stderr)
         self.put('new', {'title': '新的项目实例'})
@@ -429,14 +608,14 @@ class Integration(unittest.TestCase):
         self.assertEqual(self.service.request('GET', '/api/v1/projects')['projects'], [])
 
     def test_tokenizers_codepoints_and_same_query_analysis(self):
-        self.service.request('PATCH', self.base + '/schema', {'add': [
+        self.add_fields([
             {'name': 'splitter', 'index': False, 'index_field': True, 'tokenizer': 'split(,)', 'weight': 0},
             {'name': 'colon', 'index': False, 'index_field': True, 'tokenizer': 'split(:)', 'weight': 0},
             {'name': 'chunks', 'index': False, 'index_field': True, 'tokenizer': 'xlen(2)', 'weight': 0},
             {'name': 'steps', 'index': False, 'index_field': True, 'tokenizer': 'xstep(2,4)', 'weight': 0},
             {'name': 'fulltext', 'index': True, 'index_field': True, 'tokenizer': 'full', 'weight': 2},
             {'name': 'silent', 'index': False, 'index_field': True, 'tokenizer': 'none'},
-        ]})
+        ])
         self.put('rules', {'splitter': 'red,blue', 'colon': 'a:b', 'chunks': '南京长江大桥', 'steps': '20261128', 'fulltext': '完整词语', 'silent': '不产生词'})
         self.wait()
         for query in ['splitter:red,blue', 'colon:"a:b"', 'chunks:南京长江', 'steps:202611', 'fulltext:完整词语']:
@@ -449,14 +628,14 @@ class Integration(unittest.TestCase):
         self.assertEqual([h['id'] for h in self.query('南京' * 100)['hits']], ['long_default'])
         self.assertEqual(self.query('silent:不产生词')['hits'], [])
         for definition in ['split()', 'xlen(0)', 'xlen(2,3)', 'xstep(1,0)', 'xstep(1,2,3)', 'chunks(2)', 'prefixes(2)', 'full(x)', 'xlen(2', 'default()', 'split:,']:
-            self.service.request('PATCH', self.base + '/schema', {'add': [{'name': 'invalid', 'index': False, 'index_field': True, 'tokenizer': definition}]}, 400)
+            self.add_fields([{'name': 'invalid', 'index': False, 'index_field': True, 'tokenizer': definition}], expected=400)
 
     def test_index_routes_and_sortable_are_independent(self):
-        self.service.request('PATCH', self.base + '/schema', {'add': [
+        self.add_fields([
             {'name': 'self_only', 'index': False, 'index_field': True}, {'name': 'mixed_only', 'index': True, 'index_field': False},
             {'name': 'none_only'}, {'name': 'ordered', 'sortable': True},
             {'name': 'date', 'sortable': True, 'index': False, 'index_field': True, 'tokenizer': 'xstep(2,4)', 'weight': 0},
-        ]})
+        ])
         self.put('first', {'self_only': '独立检索', 'mixed_only': '联合检索', 'none_only': '不可检索', 'ordered': '', 'date': '20260101'})
         self.put('second', {'ordered': 'b', 'date': '20261128'})
         self.put('missing', {'ordered': None})
@@ -477,11 +656,11 @@ class Integration(unittest.TestCase):
         self.assertNotIn('ordered', self.service.request('GET', self.base + '/documents/missing')['fields'])
 
     def test_positions_weight_and_supplemental_index(self):
-        self.service.request('PATCH', self.base + '/schema', {'add': [
+        self.add_fields([
             {'name': 'nopos', 'type': 'title', 'index': False, 'index_field': True, 'index_pos': False},
             {'name': 'boolpos', 'type': 'title', 'index': False, 'index_field': True, 'weight': 0},
             {'name': 'tag_terms', 'index': False, 'index_field': True, 'tokenizer': 'split(,)', 'weight': 0},
-        ]})
+        ])
         self.put('extras', {'title': '原始标题', 'body': None, 'nopos': 'alpha beta', 'boolpos': 'alpha beta', 'tag_terms': None,
                             '_index': {'title': {'terms': ['金陵', {'term': 'nanjing', 'weight': 2}], 'texts': ['六朝古都旅游']},
                                        'body': {'texts': ['仅用于索引的补充正文']}, 'tag_terms': {'texts': ['red,blue'], 'terms': ['/a', '/a/b', '/a/b/c']}}})
@@ -711,9 +890,9 @@ class Integration(unittest.TestCase):
         spec = self.service.request("GET", "/openapi.json")
         self.assertEqual(spec["openapi"], "3.0.3")
         self.assertTrue(spec["paths"])
-        self.service.request("PATCH", self.base + "/schema", {"rename": {"title": "body"}}, 400)
-        self.assertEqual(self.service.request("GET", self.base + "/schema")["revision"], 1)
-        self.service.request("PUT", self.base + "/schema", {"fields": []}, 409)
+        self.service.request("PATCH", self.base + "/schema", {}, 404)
+        self.assertEqual(self.service.request("GET", self.base)["revision"], 1)
+        self.service.request("PUT", self.base + "/schema", {"fields": []}, 404)
         self.service.request("POST", self.base + "/search", {"limit": 101}, 400)
         self.service.request("POST", self.base + "/search", {"databases": ["db"]}, 400)
         self.service.request("GET", self.base + "/databases", expected=404)

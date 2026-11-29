@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <algorithm>
 #include <cmath>
+#include <functional>
 namespace xs {
 using json = nlohmann::json;
 namespace fs = std::filesystem;
@@ -54,6 +55,8 @@ struct Reply {
 };
 struct Request {
     std::string method, path, body;
+    std::string instance;
+    std::int64_t revision = 0;
 };
 // A query pins only the generations it actually reads, not every database in the service.
 class IndexLease {
@@ -85,6 +88,7 @@ struct Config {
     int supervisor_pid = 0;
     std::string executable;
     std::string auth_user, auth_password;
+    std::function<void(const std::string &)> pause_importers, resume_importers;
 };
 Reply execute(const Config &config, const Request &request);
 bool is_query_request(const Request &request);
@@ -93,7 +97,9 @@ int run_http(const Config &config, int listener, int ready_fd);
 int run_master(const Config &config, int root_lock);
 int run_coordinator(const Config &config, int listener, int ready_fd);
 int run_importer(const fs::path &root, const std::string &project, const std::string &db,
-                 std::int64_t epoch, const std::string &identity);
+                 std::int64_t epoch, const std::string &identity, int owner);
+int prepare_reset(const fs::path &root, const std::string &project, const std::string &identity,
+                  int generation, std::int64_t sequence, int owner);
 json search(const fs::path &root, const std::string &project, const json &schema,
             const json &databases, const json &query);
 json read_document(const fs::path &root, const std::string &project, const json &schema,
