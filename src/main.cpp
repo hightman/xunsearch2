@@ -24,13 +24,23 @@ int main(int argc, char **argv) {
     try {
         xs::initialize_process_title(argc, argv);
         signal(SIGPIPE, SIG_IGN);
-        if (argc == 8 && std::string(argv[1]) == "--prepare-reset") {
+        if (argc == 9 && std::string(argv[1]) == "--prepare-reset") {
             const std::string root = argv[2], project = argv[3], identity = argv[4];
             const int generation = std::stoi(argv[5]);
             const auto sequence = std::stoll(argv[6]);
             const auto owner = std::stoi(argv[7]);
+            const std::string delta_id = argv[8];
             xs::set_process_title("importer reset " + project);
-            return xs::prepare_reset(root, project, identity, generation, sequence, owner);
+            return xs::prepare_reset(root, project, identity, generation, sequence, owner,
+                                     delta_id);
+        }
+        if (argc == 9 && std::string(argv[1]) == "--publish-index") {
+            const std::string root = argv[2], project = argv[3], name = argv[4], identity = argv[5],
+                              publication = argv[7];
+            const auto epoch = std::stoll(argv[6]);
+            const auto owner = std::stoi(argv[8]);
+            xs::set_process_title("importer publish " + project);
+            return xs::publish_index(root, project, name, identity, epoch, publication, owner);
         }
         if (argc == 9 && std::string(argv[1]) == "--import") {
             const std::string root = argv[2], project = argv[3], database = argv[4];

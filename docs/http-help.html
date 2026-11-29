@@ -37,10 +37,10 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <p>如果商品数据来自多张业务表，先在调用方整理成一篇商品文档；服务端不执行 SQL JOIN。字段结构或检索对象不同的业务通常应分别建项目，而不是把各种数据硬塞进同一份 schema。</p>
 <p class="api-row">项目操作：<a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/listProjects">GET /projects</a><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/putProject">PUT /projects/{project}</a><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/getProject">GET /projects/{project}</a></p>
 <h3>内部可以有多个 Xapian 数据库</h3>
-<p>对外始终按项目检索。服务内部可以把可写主索引、归档索引和日志索引分开保存，调用方不需要选择 <code>db</code>、<code>db-a</code> 或 <code>log</code>，也不存在需要填写 <code>default</code> 的数据库路径。</p>
+<p>对外始终按项目检索。服务内部可以把可写主索引、归档索引和日志索引分开保存，调用方不需要选择 <code>db</code>、<code>db_a</code> 或 <code>log</code>，也不存在需要填写 <code>default</code> 的数据库路径。</p>
 <div class="table-wrap"><table><thead><tr><th>内部组成</th><th>用途</th><th>是否参与项目搜索</th></tr></thead><tbody>
 <tr><td>主索引（primary）</td><td>接收项目的文档写入；新项目内部名称为 db。</td><td>是。</td></tr>
-<tr><td>归档索引（archive）</td><td>保存项目的其他有效检索数据，与主索引共享 schema。</td><td>自动联合检索。主索引中的同 ID 新版本优先，删除标记会遮蔽旧版本。</td></tr>
+<tr><td>归档索引（archive）</td><td>保存项目的其他有效检索数据，与主索引共享 schema。</td><td>自动联合检索。更新时直接删除存量库中的同 ID 旧记录，再写入实时库；删除覆盖两个库。</td></tr>
 <tr><td>日志索引（log）</td><td>为日志及后续搜索统计能力预留的独立组成。</td><td>否，不混入业务搜索结果。</td></tr>
 <tr><td>重建中的临时索引</td><td>接收调用方重新提交的全量文档。</td><td>发布前不参与在线搜索。</td></tr>
 </tbody></table></div>
@@ -252,7 +252,7 @@ curl -X DELETE http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code>
 <p>开始后先通过文档接口提交项目的完整数据集，确认所有写入请求已被接受；<strong>不要在未提交全量数据时直接结束，否则新项目内容可能为空</strong>。提交完成后再执行：</p>
 <pre><code>curl -X POST http://127.0.0.1:8380/api/v1/projects/catalog/rebuild \
   -H 'Content-Type: application/json' -d '{"action":"finish"}'</code></pre>
-<p>发布后新数据替换整个项目检索集合，原有归档索引退出在线视图。旧文件在所有查询读者释放后回收，不提供用户可选的索引历史。</p>
+<p>发布时将 db_re 切换为新的 db_a，同时建立空的 db；新数据替换整个项目检索集合。旧文件在所有查询读者释放后回收，不提供用户可选的索引历史。</p>
 <h3>取消与失败</h3>
 <p>尚处于 rebuilding 时可提交 <code>{"action":"cancel"}</code>，丢弃本次未发布的新索引，继续使用旧项目内容。进入 finishing 后不再接受 cancel；取消过渡阶段会拒绝新文档写入，直到 mode 回到 normal。开始前已接受的旧索引写入按顺序处理，不会因为 begin 被直接清空。</p>
 <p>导入错误时先查服务端日志并修复原因，再<a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/retryProject">提交重试</a>。begin/finish 在线重建保持字段结构不变；字段配置变更使用项目 PUT 同步重置，再重新提交全量数据。手动立即清空使用同一接口的 action=reset。</p>
@@ -338,11 +338,16 @@ xunsearch2: importer catalog/db    # 指定项目、内部库的索引写入</co
       metadata.sqlite3-shm # SQLite 共享内存
       publish.lock         # 本项目的切换与回收协调锁
       reader.db.g1.lock    # 本项目的查询读者锁
-      db/
-        import.lock        # 单库 importer 排他锁
-        g1/                # 物理 Xapian 索引代次
+      db.import.lock       # db/db_a 共用的单写者锁
+      db/                  # 实时索引，新项目立即存在
+      db_a/                # 可选存量索引，完整重建发布后出现
+      db_re/               # 在线重建临时索引，按需存在
+      log/                 # 内部日志索引，日志能力启用时创建
+      dict.txt             # 项目词典副本，词典管理实现后使用
 </code></pre>
 <p>项目列表以 <code>projects/</code> 下的有效项目目录为准；每个项目独立保存元数据和队列，不依赖根目录的项目目录表。移出或删除项目目录后，新请求不再访问该项目，importer 在文档处理和提交前检查目录身份，协调进程也会停止失效任务。同名新项目具有独立实例身份，旧进度确认不会作用于新项目。运行中直接删除不可恢复；已经进入提交的操作不能保证撤销，已有查询可以完成。项目删除 API 会先停止 importer 再撤销目录，旧读者释放后回收文件。查询只打开已准备好的锁文件，不在项目移除过程中重新创建它们；缺少发布锁时返回 503，优雅停止并重启可重新准备运行锁。目录和元数据文件被替换时，旧 importer 会停止。</p>
+<p>实时库与存量库由同一个 importer 串行修改。两个 Xapian 库没有共同事务，跨库提交前持久记录 db.pending：先提交存量库删除，再提交实时库与检查点，最后删除日志并确认队列。恢复未完成时查询返回 503/index_recovering，避免读取删除已完成但新记录尚未写入的中间状态；队列保留用于幂等重放。</p>
+<p>发布计划先持久化，再按物理索引身份移动目录，最后以一个元数据事务发布完整新视图。中断后按计划继续，旧视图通过身份定位保持可读。切换期间可能出现 .prepared-* 和 .retired-* 临时目录；后者只为在途读者保留，读者释放后自动回收，不是历史版本。自动达到阈值的归档调度仍在开发。</p>
 <p>文件布局属于内部实现，不是 API；不要只复制 SQLite 或只复制索引就认为已经获得一致备份。完整在线备份协议尚未实现。备份时应先优雅停止服务，再保存完整数据目录；恢复后核对配置、索引和队列进度。</p>
 <h3>鉴权</h3>
 <pre><code>export XS_ADMIN_USER=admin

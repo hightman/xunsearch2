@@ -1,4 +1,5 @@
 #include "storage.hpp"
+#include "index_storage.hpp"
 #include "ipc.hpp"
 #include "worker_pool.hpp"
 #include <event2/event.h>
@@ -133,80 +134,84 @@ class Imports {
     }
     void cleanup() {
         std::vector<fs::path> trash;
-        struct Entry {
-            std::string project, db;
-            std::set<int> keep;
-            bool retired = false;
-        };
         for (const auto &project : list_projects(config_.root)) {
             try {
-                ProjectDirectory directory(project_directory(config_.root, project));
+                const auto path = project_directory(config_.root, project);
+                ProjectDirectory directory(path);
                 ProjectGate gate(directory, true);
-                std::vector<Entry> entries;
-                Store store(project_directory(config_.root, project), false, true);
-                store.begin(false);
-                auto s = store.sql("SELECT project,name,active_generation,write_generation,role "
-                                   "FROM databases WHERE error=''");
-                while (s.step()) {
-                    Entry e{s.text(0),
-                            s.text(1),
-                            {static_cast<int>(s.number(2)), static_cast<int>(s.number(3))}};
-                    e.retired = s.text(4) == "retired";
-                    if (e.retired)
-                        e.keep.clear();
-                    auto q =
-                        store.sql("SELECT DISTINCT generation FROM queue WHERE project=? AND db=?");
-                    q.bind(1, e.project).bind(2, e.db);
-                    while (q.step())
-                        e.keep.insert(static_cast<int>(q.number(0)));
-                    entries.push_back(std::move(e));
-                }
-                store.commit();
-                for (const auto &e : entries) {
-                    auto dir = config_.root / "projects" / e.project / e.db;
-                    if (!fs::exists(dir))
-                        continue;
-                    if (e.retired) {
-                        int fd =
-                            open((dir / "import.lock").c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW);
-                        if (fd < 0 && errno != ENOENT)
-                            throw std::runtime_error("Cannot inspect retired index writer");
-                        if (fd >= 0) {
-                            const int result = flock(fd, LOCK_EX | LOCK_NB);
+                Store store(path, false, true);
+                std::vector<json> reports;
+                std::set<std::string> referenced;
+                bool busy = false;
+                struct WriterLocks {
+                    std::vector<int> fds;
+                    ~WriterLocks() {
+                        for (int fd : fds)
                             close(fd);
-                            if (result < 0)
-                                continue;
+                    }
+                } writers;
+                for (const auto &state : store.databases(project)) {
+                    const auto &layout = state["layout"];
+                    // All UUIDs in a manifest (including prepared publications) are protected.
+                    std::function<void(const json &)> collect = [&](const json &value) {
+                        if (value.is_string())
+                            referenced.insert(value.get<std::string>());
+                        else if (value.is_structured())
+                            for (const auto &item : value)
+                                collect(item);
+                    };
+                    collect(layout);
+                    int writer = open((path / (str(state, "name") + ".import.lock")).c_str(),
+                                      O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+                    if (writer >= 0) {
+                        if (flock(writer, LOCK_EX | LOCK_NB) < 0) {
+                            close(writer);
+                            busy = true;
+                        } else
+                            writers.fds.push_back(writer);
+                    } else if (errno != ENOENT)
+                        busy = true;
+                    if (layout.contains("publication"))
+                        continue;
+                    json removed = json::array();
+                    for (const auto &entry : layout.value("retired", json::array())) {
+                        if (!index_in_use(reader_lock_path(config_.root, project,
+                                                           str(state, "name"),
+                                                           entry["generation"].get<int>()))) {
+                            trash.push_back(path / retired_path(str(entry, "id")));
+                            removed.push_back(entry["id"]);
                         }
                     }
-                    std::vector<fs::path> children;
-                    for (const auto &item : fs::directory_iterator(dir))
-                        if (item.is_directory() && !item.is_symlink())
-                            children.push_back(item.path());
-                    for (const auto &path : children) {
-                        auto name = path.filename().string();
-                        const bool retired = name.rfind("retired-g", 0) == 0;
-                        const auto numeric =
-                            retired ? name.substr(8)
-                                    : (name.size() > 1 && name[0] == 'g' ? name.substr(1)
-                                                                         : std::string());
-                        if (numeric.empty())
-                            continue;
-                        if (!std::all_of(numeric.begin(), numeric.end(),
-                                         [](char c) { return c >= '0' && c <= '9'; }))
-                            continue;
-                        if (retired) {
-                            trash.push_back(path);
-                            continue;
-                        }
-                        int generation = std::stoi(numeric);
-                        if (!e.keep.count(generation) && !index_in_use(path)) {
-                            auto retired_path = dir / ("retired-" + name);
-                            fs::rename(path, retired_path);
-                            trash.push_back(std::move(retired_path));
-                        }
-                    }
+                    if (!removed.empty())
+                        reports.push_back({{"type", "gc"},
+                                           {"project", project},
+                                           {"database", state["name"]},
+                                           {"identity", store.identity()},
+                                           {"removed", removed}});
                 }
+                if (!busy)
+                    for (const auto &item : fs::directory_iterator(path)) {
+                        auto name = item.path().filename().string();
+                        if (name.rfind(".prepared-", 0) == 0 && name.size() == 42 &&
+                            !referenced.count(name.substr(10)) && item.is_directory() &&
+                            !item.is_symlink())
+                            trash.push_back(item.path());
+                    }
+                // Delete while holding the original project's gate: a same-name replacement
+                // must never become the target of cleanup collected from old metadata.
+                for (const auto &item : trash) {
+                    if (!directory.current())
+                        break;
+                    fs::remove_all(item);
+                }
+                if (!trash.empty() && directory.current())
+                    sync_index_directory(path);
+                trash.clear();
+                if (directory.current())
+                    for (const auto &report : reports)
+                        report_(report);
             } catch (const std::exception &e) {
+                trash.clear();
                 std::cerr << "project cleanup " << project << ": " << e.what() << '\n';
             }
         }
@@ -226,7 +231,8 @@ class Imports {
             bool busy = false;
             for (const auto &item : fs::recursive_directory_iterator(entry.path())) {
                 const auto filename = item.path().filename().string();
-                if (filename != "import.lock" && filename.rfind("reader.", 0) != 0)
+                if (filename.find(".import.lock") == std::string::npos &&
+                    filename.rfind("reader.", 0) != 0)
                     continue;
                 if (!item.is_regular_file() || item.is_symlink())
                     continue;
@@ -280,10 +286,11 @@ class Imports {
                             Store store(project_directory(config_.root, project), false, true);
                             auto identity = store.identity();
                             auto s = store.sql(
-                                "SELECT q.project,q.db,d.retry_epoch,d.writer_nonce FROM queue q "
-                                "JOIN databases d "
-                                "ON d.project=q.project AND d.name=q.db WHERE d.error='' GROUP BY "
-                                "q.project,q.db ORDER BY min(q.id)");
+                                "SELECT d.project,d.name,d.retry_epoch,d.writer_nonce FROM "
+                                "databases d "
+                                "LEFT JOIN queue q ON d.project=q.project AND d.name=q.db "
+                                "WHERE d.error='' AND d.role!='retired' GROUP BY d.project,d.name "
+                                "ORDER BY min(q.id)");
                             while (children_.size() < static_cast<std::size_t>(config_.importers) &&
                                    s.step()) {
                                 Child child{s.text(0),      s.text(1), identity,
@@ -298,10 +305,15 @@ class Imports {
                                     if (pair.second.project == child.project &&
                                         pair.second.db == child.db)
                                         running = true;
-                                if (running || import_reason(config_.import_policy,
-                                                             store.pending(child.project, child.db),
-                                                             wall_time_ms())
-                                                   .empty())
+                                if (running ||
+                                    (store.database(child.project, child.db)["mode"] !=
+                                         "publishing" &&
+                                     !fs::exists(project_directory(config_.root, project) /
+                                                 (child.db + ".pending")) &&
+                                     import_reason(config_.import_policy,
+                                                   store.pending(child.project, child.db),
+                                                   wall_time_ms())
+                                         .empty()))
                                     continue;
                                 std::string root = config_.root.string(),
                                             epoch = std::to_string(child.epoch),
@@ -436,8 +448,31 @@ json apply_message(const Config &config, const json &message) {
         return {
             {"status", reply.status}, {"body", reply.body}, {"content_type", reply.content_type}};
     }
-    require(type == "claim" || type == "applied" || type == "publish" || type == "cancel" ||
-                type == "failed",
+    if (type == "gc") {
+        const auto project = str(message, "project"), name = str(message, "database");
+        valid_name(project);
+        valid_name(name);
+        Store store(project_directory(config.root, project));
+        if (store.identity() != str(message, "identity"))
+            return {{"status", 200}, {"obsolete", true}};
+        store.begin();
+        auto layout = store.database(project, name)["layout"];
+        json keep = json::array();
+        for (const auto &entry : layout.value("retired", json::array())) {
+            bool removed = false;
+            for (const auto &id : message["removed"])
+                if (id == entry["id"])
+                    removed = true;
+            if (!removed)
+                keep.push_back(entry);
+        }
+        layout["retired"] = keep;
+        save_layout(store, project, name, layout);
+        store.commit();
+        return {{"status", 200}};
+    }
+    require(type == "prepare_publication" || type == "claim" || type == "applied" ||
+                type == "publish" || type == "cancel" || type == "failed",
             "Unknown IPC operation");
     auto project = str(message, "project"), name = str(message, "database");
     valid_name(project);
@@ -504,37 +539,40 @@ json apply_message(const Config &config, const json &message) {
         auto progress =
             store.sql("UPDATE databases SET applied=max(applied,?) WHERE project=? AND name=?");
         progress.bind(1, id).bind(2, project).bind(3, name).step();
+    } else if (type == "publish") {
+        finish_publication(store, project, name, str(message, "publication"));
+        project_directory_handle.remove_file(name + ".pending");
     } else {
         auto q = store.sql("SELECT generation,kind FROM queue WHERE id=? AND project=? AND db=?");
         q.bind(1, id).bind(2, project).bind(3, name);
-        if (q.step()) {
-            require(q.text(1) == type, "Control operation mismatch");
-            auto first = store.sql("SELECT min(id) FROM queue WHERE project=? AND db=?");
-            first.bind(1, project).bind(2, name);
-            first.step();
-            require(first.number(0) == id, "Earlier operations are not committed");
-            auto s = store.sql(type == "publish"
-                                   ? "UPDATE databases SET "
-                                     "active_generation=?,mode='normal',applied=max(applied,?) "
-                                     "WHERE project=? AND name=?"
-                                   : "UPDATE databases SET mode='normal',applied=max(applied,?) "
-                                     "WHERE project=? AND name=?");
-            if (type == "publish")
-                s.bind(1, q.number(0)).bind(2, id).bind(3, project).bind(4, name).step();
-            else
-                s.bind(1, id).bind(2, project).bind(3, name).step();
-            if (type == "publish" && state["role"] == "primary") {
-                auto obsolete =
-                    store.sql("DELETE FROM queue WHERE project=? AND db IN (SELECT name FROM "
-                              "databases WHERE project=? AND role='archive')");
-                obsolete.bind(1, project).bind(2, project).step();
-                auto retire = store.sql("UPDATE databases SET role='retired',error='' WHERE "
-                                        "project=? AND role='archive'");
-                retire.bind(1, project).step();
-            }
-            auto del = store.sql("DELETE FROM queue WHERE id=?");
-            del.bind(1, id).step();
+        require(q.step(), "Missing control operation");
+        require(q.text(1) == (type == "prepare_publication" ? "publish" : "cancel"),
+                "Control operation mismatch");
+        auto first = store.sql("SELECT min(id) FROM queue WHERE project=? AND db=?");
+        first.bind(1, project).bind(2, name);
+        first.step();
+        require(first.number(0) == id, "Earlier operations are not committed");
+        if (type == "prepare_publication") {
+            auto plan = rebuild_publication(store, state, str(message, "delta"), id);
+            auto layout = state["layout"];
+            layout["publication"] = plan;
+            save_layout(store, project, name, layout);
+            auto update =
+                store.sql("UPDATE databases SET mode='publishing' WHERE project=? AND name=?");
+            update.bind(1, project).bind(2, name).step();
+            store.commit();
+            return {{"status", 200}, {"publication", plan}};
         }
+        auto layout = state["layout"];
+        const auto rebuild = layout.at("rebuild");
+        layout["retired"].push_back(rebuild);
+        layout.erase("rebuild");
+        save_layout(store, project, name, layout);
+        auto update = store.sql(
+            "UPDATE databases SET mode='normal',applied=max(applied,?) WHERE project=? AND name=?");
+        update.bind(1, id).bind(2, project).bind(3, name).step();
+        auto del = store.sql("DELETE FROM queue WHERE id=?");
+        del.bind(1, id).step();
     }
     store.commit();
     return {{"status", 200}};

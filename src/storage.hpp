@@ -17,6 +17,7 @@ class ProjectDirectory {
     bool current() const;
     void enter() const;
     void touch(const std::string &name) const;
+    void remove_file(const std::string &name) const;
 };
 class Statement {
     sqlite3_stmt *stmt_ = nullptr;

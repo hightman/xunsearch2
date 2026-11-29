@@ -44,8 +44,8 @@ std::string prefix(unsigned slot);
 json make_fields(const json &fields, unsigned first_vno = 0, bool project = true);
 json encode_document(const std::string &id, const json &values, const json &schema);
 json encode_fields(const json &values, const json &schema);
-fs::path database_path(const fs::path &root, const std::string &project, const std::string &db,
-                       int generation);
+fs::path reader_lock_path(const fs::path &root, const std::string &project, const std::string &db,
+                          int generation);
 struct Reply {
     int status = 200;
     std::string body;
@@ -104,7 +104,10 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
                  std::int64_t epoch, const std::string &identity, int owner,
                  const std::string &writer_nonce);
 int prepare_reset(const fs::path &root, const std::string &project, const std::string &identity,
-                  int generation, std::int64_t sequence, int owner);
+                  int generation, std::int64_t sequence, int owner, const std::string &delta_id);
+int publish_index(const fs::path &root, const std::string &project, const std::string &name,
+                  const std::string &identity, std::int64_t epoch, const std::string &publication,
+                  int owner);
 json search(const fs::path &root, const std::string &project, const json &schema,
             const json &databases, const json &query);
 json read_document(const fs::path &root, const std::string &project, const json &schema,

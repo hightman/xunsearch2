@@ -2,6 +2,7 @@
 #include "resources.hpp"
 #include "ipc.hpp"
 #include "fields.hpp"
+#include "index_storage.hpp"
 #include <event2/http.h>
 #include <xapian.h>
 #include <shared_mutex>
@@ -55,6 +56,9 @@ Reply accepted(std::int64_t seq) {
     return Reply::data(202, {{"accepted", true}, {"sequence", seq}});
 }
 void writable(const json &db) {
+    if (db.contains("layout") && db["layout"].contains("publication") &&
+        db["layout"]["publication"]["kind"] == "reset")
+        throw Error(409, "resetting", "Project reset is being published");
     if (db["error"] != "")
         throw Error(503, "importer_failed",
                     "Project index processing failed; inspect status and retry");
@@ -98,67 +102,50 @@ json reset_project(const Config &config, const std::string &project, Store &stor
     const auto identity = store.identity();
     auto main = store.primary(project);
     const auto name = main["name"].get<std::string>();
-    auto generation = std::to_string(main["next_generation"].get<int>());
-    auto sequence = std::to_string(main["accepted"].get<std::int64_t>());
-    std::string root = config.root.string(), instance = identity, project_arg = project,
-                owner = std::to_string(getpid());
-    std::vector<char *> args{const_cast<char *>(config.executable.c_str()),
-                             const_cast<char *>("--prepare-reset"),
-                             root.data(),
-                             project_arg.data(),
-                             instance.data(),
-                             generation.data(),
-                             sequence.data(),
-                             owner.data(),
-                             nullptr};
-    pid_t pid;
-    int result =
-        posix_spawn(&pid, config.executable.c_str(), nullptr, nullptr, args.data(), environ);
-    if (result)
-        throw Error(503, "reset_prepare_failed", "Cannot start reset preparation");
-    int status;
-    while (waitpid(pid, &status, 0) < 0) {
-        if (errno == EINTR)
-            continue;
-        throw std::runtime_error("Cannot wait for reset preparation");
-    }
-    if (!directory.current())
-        throw Error(404, "project_not_found", "Project was removed or replaced");
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
-        throw Error(503, "reset_prepare_failed", "Cannot prepare empty index; inspect server log");
-    store.begin();
-    auto jobs = store.sql("SELECT kind,payload FROM queue WHERE project=? AND db IN "
-                          "(SELECT name FROM databases WHERE role!='log')");
-    jobs.bind(1, project);
-    std::int64_t operations = 0, documents = 0;
-    while (jobs.step()) {
-        ++operations;
-        if (jobs.text(0) == "upsert")
-            documents += json::parse(jobs.text(1)).size();
-        else if (jobs.text(0) == "delete")
-            ++documents;
-    }
-    auto clear = store.sql("DELETE FROM queue WHERE project=? AND db IN "
-                           "(SELECT name FROM databases WHERE role!='log')");
-    clear.bind(1, project).step();
-    auto retire =
-        store.sql("UPDATE databases SET role='retired',retry_epoch=retry_epoch+1,error='' "
-                  "WHERE project=? AND role IN ('archive','auxiliary')");
-    retire.bind(1, project).step();
-    auto update = store.sql(
-        "UPDATE databases SET active_generation=next_generation,"
-        "write_generation=next_generation,next_generation=next_generation+1,"
-        "mode='normal',error='',retry_epoch=retry_epoch+1,writer_nonce='',applied=accepted "
-        "WHERE project=? AND name=?");
-    update.bind(1, project).bind(2, name).step();
+    const auto delta_id = store.new_id();
+    auto spawn = [&](std::vector<std::string> values) {
+        std::vector<char *> args{const_cast<char *>(config.executable.c_str())};
+        for (auto &value : values)
+            args.push_back(value.data());
+        args.push_back(nullptr);
+        pid_t pid;
+        if (posix_spawn(&pid, config.executable.c_str(), nullptr, nullptr, args.data(), environ))
+            throw Error(503, "reset_prepare_failed", "Cannot start reset preparation");
+        int status;
+        while (waitpid(pid, &status, 0) < 0) {
+            if (errno != EINTR)
+                throw std::runtime_error("Cannot wait for reset helper");
+        }
+        if (!directory.current())
+            throw Error(404, "project_not_found", "Project was removed or replaced");
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+            throw Error(503, "reset_prepare_failed", "Cannot publish reset; inspect server log");
+    };
+    spawn({"--prepare-reset", config.root.string(), project, identity,
+           std::to_string(main["next_generation"].get<int>()),
+           std::to_string(main["accepted"].get<std::int64_t>()), std::to_string(getpid()),
+           delta_id});
     schema["revision"] = store.project(project)["revision"].get<std::int64_t>() + 1;
-    auto fields = store.sql("UPDATE projects SET schema=? WHERE name=?");
-    fields.bind(1, schema.dump()).bind(2, project).step();
+    auto plan =
+        reset_publication(store, main, delta_id, schema, project_directory(config.root, project));
+    auto layout = main["layout"];
+    layout["publication"] = plan;
+    store.begin();
+    save_layout(store, project, name, layout);
+    auto update =
+        store.sql("UPDATE databases SET mode='publishing',next_generation=next_generation+1,"
+                  "retry_epoch=retry_epoch+1,writer_nonce='',error='' WHERE project=? AND name=?");
+    update.bind(1, project).bind(2, name).step();
     store.commit();
-    return project_response(
-        project, schema,
-        {{"result", "reset"},
-         {"discarded", {{"operations", operations}, {"documents", documents}}}});
+    spawn({"--publish-index", config.root.string(), project, name, identity,
+           std::to_string(main["retry_epoch"].get<std::int64_t>() + 1), str(plan, "id"),
+           std::to_string(getpid())});
+    store.begin();
+    auto discarded = finish_publication(store, project, name, str(plan, "id"));
+    store.commit();
+    directory.remove_file(name + ".pending");
+    directory.remove_file(name + ".pending.tmp");
+    return project_response(project, schema, {{"result", "reset"}, {"discarded", discarded}});
 }
 void ensure_query_current(const Config &config, const std::string &project,
                           const std::string &identity, const json &schema) {
@@ -272,16 +259,18 @@ Reply execute(const Config &config, const Request &request) {
                     store.begin();
                     auto record = store.sql("INSERT INTO projects(name,schema) VALUES(?,?)");
                     record.bind(1, project).bind(2, schema.dump()).step();
-                    auto db = store.sql(
-                        "INSERT INTO databases(project,name,role) VALUES(?,'db','primary')");
-                    db.bind(1, project).step();
-                    store.enqueue(project, "db", 1, "init", json::object(), schema);
+                    auto layout = initial_layout(store);
+                    auto db = store.sql("INSERT INTO databases(project,name,role,layout) "
+                                        "VALUES(?,'db','primary',?)");
+                    db.bind(1, project).bind(2, layout.dump()).step();
+                    create_index(fs::path(temporary) / "db", str(layout, "delta"), 1, 0);
                     store.commit();
                 }
                 {
                     ProjectDirectory staged(temporary);
                     staged.touch("publish.lock");
                     staged.touch("reader.db.g1.lock");
+                    staged.touch("db.import.lock");
                 }
                 fs::rename(temporary, destination);
                 int parent =
@@ -353,8 +342,9 @@ Reply execute(const Config &config, const Request &request) {
             store.commit();
             std::vector<fs::path> paths;
             for (const auto &db : selected)
-                paths.push_back(database_path(config.root, project, db["name"].get<std::string>(),
-                                              db["active_generation"].get<int>()));
+                paths.push_back(reader_lock_path(config.root, project,
+                                                 db["name"].get<std::string>(),
+                                                 db["active_generation"].get<int>()));
             IndexLease lease(std::move(paths));
             guard.reset();
             for (int attempt = 0; attempt < 2; ++attempt) {
@@ -419,6 +409,9 @@ Reply execute(const Config &config, const Request &request) {
                                    "write_generation=?,next_generation=next_generation+1,mode='"
                                    "rebuilding' WHERE project=? AND name=?");
                 s.bind(1, generation).bind(2, project).bind(3, name).step();
+                auto layout = db["layout"];
+                layout["rebuild"] = {{"generation", generation}, {"id", store.new_id()}};
+                save_layout(store, project, name, layout);
                 kind = "init";
             } else {
                 if (db["mode"] != "rebuilding")
@@ -482,9 +475,9 @@ Reply execute(const Config &config, const Request &request) {
             valid_id(path[5]);
             std::vector<fs::path> paths;
             for (const auto &index : indexes)
-                paths.push_back(database_path(config.root, project,
-                                              index["name"].get<std::string>(),
-                                              index["active_generation"].get<int>()));
+                paths.push_back(reader_lock_path(config.root, project,
+                                                 index["name"].get<std::string>(),
+                                                 index["active_generation"].get<int>()));
             IndexLease lease(std::move(paths));
             guard.reset();
             auto result = read_document(config.root, project, schema, indexes, path[5]);

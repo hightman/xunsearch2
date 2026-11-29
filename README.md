@@ -52,7 +52,7 @@ ctest --test-dir build --output-on-failure
 - 内部多库、项目内唯一的字符串主键（1～180 UTF-8 字节，无控制字符）；首字段必须 type=id，业务名称任意。POST /documents 接受包含业务主键的单个对象或数组，PUT 正文主键可省略，提供时必须与 URL 一致。整篇 upsert、幂等 delete、读取已提交的存储字段及整批校验/事务写入。
 - default/full/none/split(...)/xlen(...)/xstep(...) 字段分词、码点长度；`_index.terms/texts` 补充索引，texts 按字段 tokenizer 处理。中文布尔/位置查询、字段查询、词项过滤、有序值等值/范围过滤、单字段排序和分页。默认 AND，自动联合项目有效索引并排除内部日志，结果提供计数估计上下界，不暴露库名。
 - 每个项目目录自包含配置、状态和队列，目录发现与实例身份隔离防止旧 importer 影响同名新项目；SQLite WAL/FULL 持久队列；SQLite 写事务集中在协调进程，HTTP worker 与 importer 只读元数据。每库一个独立 importer、不同库并行；Xapian 提交与内部检查点同事务，importer 报告提交进度后由协调进程回收队列。失败阻塞该库后续写入，支持状态查看与显式重试。
-- 沿用旧版写入路由的同结构重建；查询一直读旧库，finish 后切换，cancel 不发布新库，旧目录使用结束后清理。
+- 平级 db/db_a/db_re：新项目建立 db，同结构在线重建写入 db_re，查询继续使用旧组合；finish 发布 db_a 与空 db，cancel 保留在线数据。直接删除归档旧 ID，跨库提交日志和持久发布计划支持中断恢复，旧读者释放后回收临时目录。
 - 多个 HTTP worker 各有 libevent 事件循环与查询/IPC 转发线程池。变更经 Unix socket 交给协调进程，持久化确认后由原 worker 返回 202；网络事件线程不等待 IPC。支持有界排队、字节预算、503 背压、断连清理与单实例锁。
 - 项目内发布锁与跨进程索引读者锁保护重建回收，一个项目切换不锁住其他项目查询；查询进程退出自动释放读锁；运行目录的 `processes.json` 与响应头 `X-Xunsearch-Worker` 提供进程诊断。
 - 进程内默认分词词典仅加载一次，各查询通过 `scws2_clone` 共享只读词典，保持上下文独立；模板克隆加锁，分词不持锁。importer 全程复用 TermGenerator，并为每篇文档重置位置。

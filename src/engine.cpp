@@ -2,6 +2,8 @@
 #include "scws_context.hpp"
 #include "ipc.hpp"
 #include "fields.hpp"
+#include "document_index.hpp"
+#include "index_storage.hpp"
 #include <xapian.h>
 #include <sys/file.h>
 #include <fcntl.h>
@@ -14,76 +16,6 @@
 #include <cctype>
 namespace xs {
 namespace {
-std::string value_encoding(const Field &field, const json &value) {
-    // A fixed presence byte makes the empty string distinct from an absent value.
-    return std::string(1, '\x01') + (field.numeric()
-                                         ? Xapian::sortable_serialise(value.get<double>())
-                                         : value.get<std::string>());
-}
-void index_text(Xapian::Document &doc, Xapian::TermGenerator &tg, const Field &field,
-                const std::string &text, const std::string &term_prefix) {
-    if (field.tokenizer.kind == TokenKind::Default) {
-        if (field.index_pos)
-            tg.index_text(text, field.weight, term_prefix);
-        else
-            tg.index_text_without_positions(text, field.weight, term_prefix);
-    } else {
-        for (const auto &token : tokenize(field.tokenizer, text)) {
-            auto term = term_prefix + Xapian::Unicode::tolower(token);
-            if (field.index_pos) {
-                tg.increase_termpos(1);
-                doc.add_posting(term, tg.get_termpos(), field.weight);
-            } else
-                doc.add_term(term, field.weight);
-        }
-    }
-    tg.increase_termpos(100);
-}
-void index_document(Xapian::WritableDatabase &db, Xapian::TermGenerator &tg, const json &schema,
-                    const json &payload, const std::string &database) {
-    const auto plan = field_plan(schema);
-    Xapian::Document doc;
-    tg.set_document(doc);
-    tg.set_termpos(0);
-    json stored = json::object();
-    auto route = [&](const Field &f, const std::string &text) {
-        if (f.self())
-            index_text(doc, tg, f, text, prefix(f.vno));
-        if (f.mixed())
-            index_text(doc, tg, f, text, "");
-    };
-    for (const auto &f : plan->fields) {
-        auto key = std::to_string(f.vno);
-        if (payload["values"].contains(key)) {
-            const auto &value = payload["values"][key];
-            if (f.primary())
-                doc.add_boolean_term(key_term(value.get<std::string>()));
-            else if (!f.numeric() && (f.self() || f.mixed()))
-                route(f, value.get<std::string>());
-            if (f.sortable) {
-                doc.add_value(f.vno, value_encoding(f, value));
-                doc.add_boolean_term(presence_term(f.vno));
-            }
-            stored[key] = value;
-        }
-        if (payload.contains("extra") && payload["extra"].contains(key)) {
-            const auto &extra = payload["extra"][key];
-            for (const auto &item : extra["terms"]) {
-                const auto term = Xapian::Unicode::tolower(item["term"].get<std::string>());
-                auto weight = f.weight * item["weight"].get<unsigned>();
-                if (f.self())
-                    doc.add_term(prefix(f.vno) + term, weight);
-                if (f.mixed())
-                    doc.add_term(term, weight);
-            }
-            for (const auto &text : extra["texts"])
-                route(f, text.get<std::string>());
-        }
-    }
-    const auto id = payload["id"].get<std::string>();
-    doc.set_data(json({{"id", id}, {"database", database}, {"values", stored}}).dump());
-    db.replace_document(key_term(id), doc);
-}
 class TokenFieldProcessor : public Xapian::FieldProcessor {
     Field field_;
     std::shared_ptr<const std::map<std::string, std::string>> raw_;
@@ -303,40 +235,20 @@ void check_positions(const Xapian::Query &query, const FieldPlan &plan) {
 }
 struct IndexView {
     std::vector<Xapian::Database> indexes;
-    std::vector<std::string> names;
     Xapian::Database combined;
     IndexView(const fs::path &root, const std::string &project, const json &states) {
+        ProjectDirectory directory(project_directory(root, project));
+        ProjectGate gate(directory, false);
         for (const auto &state : states) {
-            auto name = state["name"].get<std::string>();
-            auto path = database_path(root, project, name, state["active_generation"].get<int>());
-            if (!fs::exists(path / "iamglass")) {
-                if (state["role"] == "archive")
-                    throw Error(503, "project_index_unavailable",
-                                "A project index component is unavailable");
-                continue;
+            const auto name = state["name"].get<std::string>();
+            if (pending_write(project_directory(root, project), state))
+                throw Error(503, "index_recovering", "Index write recovery is pending");
+            for (const auto &component : online_components(state)) {
+                const auto path = locate_index(project_directory(root, project), component);
+                indexes.emplace_back(path.string());
+                combined.add_database(indexes.back());
             }
-            indexes.emplace_back(path.string());
-            names.push_back(name);
-            combined.add_database(indexes.back());
         }
-    }
-};
-class ProjectMatchDecider : public Xapian::MatchDecider {
-    const IndexView &view_;
-
-  public:
-    explicit ProjectMatchDecider(const IndexView &view) : view_(view) {}
-    bool operator()(const Xapian::Document &doc) const override {
-        auto data = json::parse(doc.get_data());
-        auto source = data.at("database").get<std::string>();
-        auto id = data.at("id").get<std::string>();
-        for (std::size_t i = 0; i < view_.names.size(); ++i) {
-            if (view_.names[i] == source)
-                return true;
-            if (view_.indexes[i].term_exists(key_term(id)))
-                return false;
-        }
-        throw Error(503, "project_index_unavailable", "Unrecognized project index provenance");
     }
 };
 json stored_fields(const json &data, const json &schema) {
@@ -368,12 +280,10 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
     // This single-threaded child stays anchored to the opened project inode.
     // Relative writes cannot recreate a removed project or enter a same-name replacement.
     directory.enter();
-    auto parent = fs::path(name);
     if (!directory.current())
         return 0;
-    fs::create_directory(parent);
     int lock =
-        open((parent / "import.lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+        open((name + ".import.lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (lock < 0)
         throw std::runtime_error("Cannot open importer lock");
     if (flock(lock, LOCK_EX | LOCK_NB) != 0) {
@@ -394,13 +304,35 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
             close(lock);
             return 0;
         }
+        auto rpc = [&](const std::string &type, std::int64_t sequence,
+                       json extra = json::object()) {
+            extra.update({{"type", type},
+                          {"project", project},
+                          {"database", name},
+                          {"sequence", sequence},
+                          {"epoch", epoch},
+                          {"identity", identity},
+                          {"writer_nonce", writer_nonce}});
+            auto result = coordinator_call(root, extra);
+            if (result.value("status", 500) != 200 || result.value("obsolete", false))
+                throw std::runtime_error("Index actor became obsolete");
+            return result;
+        };
+        auto publish = [&](const json &plan) {
+            {
+                ProjectGate gate(directory, true);
+                move_publication(directory, ".", plan, current);
+            }
+            rpc("publish", plan["sequence"].get<std::int64_t>(), {{"publication", plan["id"]}});
+        };
         Xapian::TermGenerator indexer;
         configure_scws2(indexer);
-        // Bound each process run so a busy database cannot permanently occupy an importer slot.
-        for (int batch = 0; batch < 8; ++batch) {
-            if (!current()) {
-                close(lock);
-                return 0;
+        // Bound each run so a busy library cannot monopolize an importer slot.
+        for (int batch = 0; batch < 8 && current(); ++batch) {
+            auto state = store.database(project, name);
+            if (state["layout"].contains("publication")) {
+                publish(state["layout"]["publication"]);
+                continue;
             }
             json jobs = json::array();
             {
@@ -420,68 +352,123 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
                         break;
                 }
             }
-            if (jobs.empty())
+            if (jobs.empty()) {
+                // A crash after both native commits but before journal removal leaves no
+                // uncommitted data when SQL has already acknowledged the same checkpoint.
+                if (fs::exists(name + ".pending")) {
+                    ProjectGate gate(directory, true);
+                    if (!current())
+                        break;
+                    Xapian::Database delta(locate_index(".", online_components(state)[0]).string());
+                    require(std::stoll(delta.get_metadata("xs.applied")) >=
+                                state["accepted"].get<std::int64_t>(),
+                            "Incomplete write journal");
+                    clear_journal(name + ".pending");
+                }
                 break;
-            int generation = jobs[0]["generation"].get<int>();
-            auto kind = jobs[0]["kind"].get<std::string>();
-            auto id = jobs[0]["id"].get<std::int64_t>();
-            if (kind == "publish" || kind == "cancel") {
-                // The control job is ordered after all prior changes for this database.
-                report_import(root, project, name, kind, id, epoch, identity, writer_nonce);
+            }
+            const auto generation = jobs[0]["generation"].get<int>();
+            const auto kind = jobs[0]["kind"].get<std::string>();
+            const auto sequence = jobs[0]["id"].get<std::int64_t>();
+            if (kind == "publish") {
+                const auto delta_id = store.new_id();
+                create_index(prepared_path(delta_id), delta_id, generation, sequence);
+                const auto rebuild_id = str(state["layout"]["rebuild"], "id");
+                auto rebuild = locate_index(".", {rebuild_id, name + "_re", generation});
+                {
+                    std::vector<fs::path> sources;
+                    for (const auto &component : online_components(state))
+                        sources.push_back(locate_index(".", component));
+                    Xapian::WritableDatabase target(rebuild.string(), Xapian::DB_OPEN);
+                    replace_synonyms(target, sources);
+                    target.set_metadata("xs.applied", std::to_string(sequence));
+                    target.commit();
+                }
+                auto result = rpc("prepare_publication", sequence, {{"delta", delta_id}});
+                publish(result.at("publication"));
                 continue;
             }
-            auto path = parent / ("g" + std::to_string(generation));
-            if (!current()) {
-                close(lock);
-                return 0;
+            if (kind == "cancel") {
+                const auto &rebuild = state["layout"]["rebuild"];
+                const auto id = str(rebuild, "id");
+                {
+                    ProjectGate gate(directory, true);
+                    if (!current())
+                        break;
+                    auto source = fs::path(name + "_re"), target = retired_path(id);
+                    if (index_identity(source) == id) {
+                        fs::rename(source, target);
+                        sync_index_directory(".");
+                    }
+                }
+                rpc("cancel", sequence);
+                continue;
             }
-            const auto reader = "reader." + name + ".g" + std::to_string(generation) + ".lock";
-            if (!fs::exists(reader))
-                directory.touch(reader);
-            fs::create_directory(path);
-            Xapian::WritableDatabase db(path.string(), Xapian::DB_CREATE_OR_OPEN);
-            auto marker = db.get_metadata("xs.applied");
-            std::int64_t applied = marker.empty() ? 0 : std::stoll(marker);
-            std::int64_t last = applied;
+            const bool online = generation == state["active_generation"].get<int>();
+            const auto &layout = state["layout"];
+            const auto physical_id =
+                online ? str(layout, "delta") : str(layout.at("rebuild"), "id");
+            const auto path = fs::path(online ? name : name + "_re");
+            if (!current())
+                break;
+            if (!fs::exists(path / "iamglass")) {
+                require(kind == "init", "Missing active native index");
+                create_index(path, physical_id, generation, 0);
+            }
+            require(index_identity(path) == physical_id, "Native index identity changed");
+            directory.touch("reader." + name + ".g" + std::to_string(generation) + ".lock");
+            Xapian::WritableDatabase db(path.string(), Xapian::DB_OPEN);
+            std::unique_ptr<Xapian::WritableDatabase> archive;
+            if (online && layout.contains("archive"))
+                archive = std::make_unique<Xapian::WritableDatabase>(
+                    locate_index(".", online_components(state)[1]).string(), Xapian::DB_OPEN);
+            const auto applied = std::stoll(db.get_metadata("xs.applied"));
+            auto last = applied;
             db.begin_transaction();
+            if (archive)
+                archive->begin_transaction();
             for (const auto &job : jobs) {
-                auto k = job["kind"].get<std::string>();
+                const auto k = job["kind"].get<std::string>();
                 if (job["generation"].get<int>() != generation || k == "publish" || k == "cancel")
                     break;
-                auto seq = job["id"].get<std::int64_t>();
+                const auto seq = job["id"].get<std::int64_t>();
                 if (seq > applied) {
                     if (k == "upsert") {
                         for (const auto &document : job["payload"]) {
-                            if (getppid() != owner || !directory.current()) {
-                                close(lock);
-                                return 0;
-                            }
+                            if (getppid() != owner || !directory.current())
+                                throw std::runtime_error("Index owner or project was removed");
+                            if (archive)
+                                archive->delete_document(
+                                    key_term(document["id"].get<std::string>()));
                             index_document(db, indexer, job["schema"], document, name);
                         }
                     } else if (k == "delete") {
-                        const auto id = job["payload"]["id"].get<std::string>();
-                        Xapian::Document tombstone;
-                        tombstone.add_boolean_term(key_term(id));
-                        tombstone.add_boolean_term("\x02T");
-                        tombstone.set_data(json({{"id", id},
-                                                 {"database", name},
-                                                 {"deleted", true},
-                                                 {"values", json::object()}})
-                                               .dump());
-                        db.replace_document(key_term(id), tombstone);
+                        const auto term = key_term(job["payload"]["id"].get<std::string>());
+                        if (archive)
+                            archive->delete_document(term);
+                        db.delete_document(term);
                     } else if (k != "init")
                         throw std::runtime_error("Unknown queue operation");
                 }
                 last = std::max(last, seq);
             }
-            if (!current()) {
-                close(lock);
-                return 0;
+            {
+                ProjectGate gate(directory, true);
+                if (!current())
+                    break;
+                if (archive)
+                    write_journal(name + ".pending", {{"delta", physical_id},
+                                                      {"archive", layout["archive"]},
+                                                      {"generation", generation},
+                                                      {"sequence", last}});
+                // Archive first, then delta+checkpoint. Retained queue makes replay idempotent.
+                if (archive)
+                    archive->commit_transaction();
+                db.set_metadata("xs.applied", std::to_string(last));
+                db.commit_transaction();
+                clear_journal(name + ".pending");
             }
-            db.set_metadata("xs.applied", std::to_string(last));
-            db.commit_transaction();
-            // Index commit and checkpoint are atomic; SQL acknowledgement can safely be retried.
-            report_import(root, project, name, "applied", last, epoch, identity, writer_nonce);
+            rpc("applied", last);
         }
         close(lock);
         return 0;
@@ -504,7 +491,7 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
     return 1;
 }
 int prepare_reset(const fs::path &root, const std::string &project, const std::string &identity,
-                  int generation, std::int64_t sequence, int owner) {
+                  int generation, std::int64_t sequence, int owner, const std::string &delta_id) {
     if (getppid() != owner)
         return 1;
     ProjectDirectory directory(project_directory(root, project));
@@ -515,57 +502,50 @@ int prepare_reset(const fs::path &root, const std::string &project, const std::s
     require(primary["next_generation"] == generation && primary["accepted"] == sequence,
             "Reset preparation state changed");
     const auto name = primary["name"].get<std::string>();
-    fs::create_directory(name);
-    int lock = open((fs::path(name) / "import.lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    int lock =
+        open((name + ".import.lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB) < 0) {
         if (lock >= 0)
             close(lock);
         throw std::runtime_error("Index writer is still active");
     }
     try {
-        Xapian::Database source;
-        for (const auto &index : store.search_indexes(project)) {
-            auto path = fs::path(index["name"].get<std::string>()) /
-                        ("g" + std::to_string(index["active_generation"].get<int>()));
-            if (fs::exists(path / "iamglass"))
-                source.add_database(Xapian::Database(path.string()));
-        }
-        const auto path = fs::path(name) / ("g" + std::to_string(generation));
-        if (getppid() != owner || !directory.current())
-            throw std::runtime_error("Project was removed");
-        fs::create_directory(path);
+        std::vector<fs::path> sources;
+        for (const auto &component : online_components(primary))
+            sources.push_back(locate_index(".", component));
+        const auto path = prepared_path(delta_id);
+        create_index(path, delta_id, generation, sequence);
         {
-            Xapian::WritableDatabase target(path.string(), Xapian::DB_CREATE_OR_OVERWRITE);
-            for (auto key = source.synonym_keys_begin(); key != source.synonym_keys_end(); ++key) {
-                std::size_t copied = 0;
-                for (auto term = source.synonyms_begin(*key); term != source.synonyms_end(*key);
-                     ++term) {
-                    if (++copied % 64 == 0 && (getppid() != owner || !directory.current()))
-                        throw std::runtime_error("Reset owner or project was removed");
-                    target.add_synonym(*key, *term);
-                }
-                if (getppid() != owner || !directory.current())
-                    throw std::runtime_error("Project was removed");
-            }
+            Xapian::WritableDatabase target(path.string(), Xapian::DB_OPEN);
+            replace_synonyms(target, sources);
             if (getppid() != owner || !directory.current())
-                throw std::runtime_error("Project was removed");
-            target.set_metadata("xs.applied", std::to_string(sequence));
+                throw std::runtime_error("Reset owner or project was removed");
             target.commit();
         }
         directory.touch("reader." + name + ".g" + std::to_string(generation) + ".lock");
-        int parent = open(name.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (parent < 0)
-            throw std::runtime_error("Cannot open reset parent");
-        int result = fsync(parent);
-        close(parent);
-        if (result < 0)
-            throw std::runtime_error("Cannot sync reset parent");
         close(lock);
         return getppid() == owner && directory.current() ? 0 : 1;
     } catch (...) {
         close(lock);
         throw;
     }
+}
+int publish_index(const fs::path &root, const std::string &project, const std::string &name,
+                  const std::string &identity, std::int64_t epoch, const std::string &publication,
+                  int owner) {
+    ProjectDirectory directory(project_directory(root, project));
+    directory.enter();
+    Store store(".", false, true);
+    auto current = [&] {
+        const auto state = store.database(project, name);
+        return getppid() == owner && directory.current() && store.identity() == identity &&
+               state["retry_epoch"] == epoch && state["layout"].contains("publication") &&
+               state["layout"]["publication"]["id"] == publication;
+    };
+    require(current(), "Publication became obsolete");
+    move_publication(directory, ".", store.database(project, name)["layout"]["publication"],
+                     current);
+    return 0;
 }
 json search(const fs::path &root, const std::string &project, const json &schema,
             const json &databases, const json &body) {
@@ -661,11 +641,8 @@ json search(const fs::path &root, const std::string &project, const json &schema
         require(order == "asc" || order == "desc", "sort.order must be asc or desc");
         enquire.set_sort_by_value_then_relevance(field.vno, order == "desc");
     }
-    query = Xapian::Query(Xapian::Query::OP_AND_NOT, query, Xapian::Query("\x02T"));
     enquire.set_query(query);
-    ProjectMatchDecider decider(view);
-    auto matches =
-        enquire.get_mset(offset, limit, 0, nullptr, view.indexes.size() > 1 ? &decider : nullptr);
+    auto matches = enquire.get_mset(offset, limit);
     json hits = json::array();
     std::size_t bytes = 0;
     for (auto it = matches.begin(); it != matches.end(); ++it) {
@@ -694,8 +671,6 @@ json read_document(const fs::path &root, const std::string &project, const json 
         if (it == index.postlist_end(key_term(id)))
             continue;
         auto data = json::parse(index.get_document(*it).get_data());
-        if (data.value("deleted", false))
-            break;
         return {{"id", id}, {"fields", stored_fields(data, schema)}};
     }
     throw Error(404, "document_not_found", "Document not found");

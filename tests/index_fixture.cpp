@@ -4,6 +4,20 @@
 
 int main(int argc, char **argv) {
     try {
+        if (argc == 6 && std::string(argv[1]) == "create") {
+            Xapian::WritableDatabase db(argv[2], Xapian::DB_CREATE);
+            db.set_metadata("xs.index_id", argv[3]);
+            db.set_metadata("xs.generation", argv[4]);
+            db.set_metadata("xs.applied", argv[5]);
+            db.commit();
+            return 0;
+        }
+        if (argc == 4 && std::string(argv[1]) == "delete") {
+            Xapian::WritableDatabase db(argv[2], Xapian::DB_OPEN);
+            db.delete_document(std::string("Q") + argv[3]);
+            db.commit();
+            return 0;
+        }
         if (argc == 4 && std::string(argv[1]) == "write") {
             auto synonyms = nlohmann::json::parse(argv[3]);
             Xapian::WritableDatabase db(argv[2], Xapian::DB_OPEN);

@@ -21,12 +21,6 @@ int lock_file(const fs::path &path, int operation) {
     }
     return fd;
 }
-fs::path reader_lock(const fs::path &path) {
-    auto db = path.parent_path();
-    auto project = db.parent_path();
-    return project /
-           ("reader." + db.filename().string() + "." + path.filename().string() + ".lock");
-}
 [[noreturn]] void sql_error(sqlite3 *db) {
     int code = sqlite3_errcode(db);
     if (code == SQLITE_BUSY || code == SQLITE_LOCKED)
@@ -101,6 +95,16 @@ void ProjectDirectory::touch(const std::string &name) const {
     if (synced < 0 || fsync(fd_) < 0)
         throw std::runtime_error("Cannot sync project lock file");
 }
+void ProjectDirectory::remove_file(const std::string &name) const {
+    require(!name.empty() && name != "." && name != ".." && name.find('/') == std::string::npos,
+            "Invalid project file name");
+    if (!current())
+        throw Error(404, "project_not_found", "Project was removed or replaced");
+    if (unlinkat(fd_, name.c_str(), 0) < 0 && errno != ENOENT)
+        throw std::runtime_error("Cannot remove project runtime file");
+    if (fsync(fd_) < 0)
+        throw std::runtime_error("Cannot sync project runtime files");
+}
 void ProjectDirectory::enter() const {
     if (!current() || fchdir(fd_) != 0)
         throw Error(404, "project_not_found", "Project directory was removed or replaced");
@@ -138,7 +142,7 @@ void ProjectGate::unlock() {
 IndexLease::IndexLease(std::vector<fs::path> paths) {
     try {
         for (const auto &path : paths)
-            locks_.push_back(lock_file(reader_lock(path), LOCK_SH));
+            locks_.push_back(lock_file(path, LOCK_SH));
     } catch (...) {
         for (int fd : locks_)
             close(fd);
@@ -150,7 +154,7 @@ IndexLease::~IndexLease() {
         close(fd);
 }
 bool index_in_use(const fs::path &path) {
-    int fd = open(reader_lock(path).c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+    int fd = open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0 && errno == ENOENT)
         return false;
     if (fd < 0)
@@ -164,7 +168,7 @@ bool index_in_use(const fs::path &path) {
     if (result < 0 && saved != EWOULDBLOCK && saved != EAGAIN)
         throw std::runtime_error("Cannot inspect index readers");
     if (result == 0)
-        fs::remove(reader_lock(path)); // Caller holds the exclusive generation gate.
+        fs::remove(path); // Caller holds the exclusive generation gate.
     return result != 0;
 }
 Statement::Statement(sqlite3 *db, const char *sql) {
@@ -239,7 +243,8 @@ Store::Store(const fs::path &root, bool initialize, bool readonly)
                     next_generation INTEGER NOT NULL DEFAULT 2, mode TEXT NOT NULL DEFAULT 'normal',
                     accepted INTEGER NOT NULL DEFAULT 0, applied INTEGER NOT NULL DEFAULT 0,
                     error TEXT NOT NULL DEFAULT '', retry_epoch INTEGER NOT NULL DEFAULT 0,
-                    writer_nonce TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT 'auxiliary', PRIMARY KEY(project,name));
+                    writer_nonce TEXT NOT NULL DEFAULT '', layout TEXT NOT NULL DEFAULT '{}',
+                    role TEXT NOT NULL DEFAULT 'auxiliary', PRIMARY KEY(project,name));
                 CREATE TABLE IF NOT EXISTS queue(
                     id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, db TEXT NOT NULL,
                     generation INTEGER NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, schema TEXT NOT NULL,
@@ -308,7 +313,7 @@ json Store::project(const std::string &name) {
 json Store::database(const std::string &project, const std::string &name) {
     auto s = sql("SELECT "
                  "active_generation,write_generation,next_generation,mode,accepted,applied,error,"
-                 "role,retry_epoch,writer_nonce "
+                 "role,retry_epoch,writer_nonce,layout "
                  "FROM databases WHERE project=? AND name=?");
     s.bind(1, project).bind(2, name);
     if (!s.step())
@@ -323,7 +328,8 @@ json Store::database(const std::string &project, const std::string &name) {
             {"error", s.text(6)},
             {"role", s.text(7)},
             {"retry_epoch", s.number(8)},
-            {"writer_nonce", s.text(9)}};
+            {"writer_nonce", s.text(9)},
+            {"layout", json::parse(s.text(10))}};
 }
 json Store::databases(const std::string &project) {
     auto s = sql("SELECT name FROM databases WHERE project=? ORDER BY name");
@@ -341,7 +347,7 @@ json Store::primary(const std::string &project) {
     return database(project, s.text(0));
 }
 json Store::search_indexes(const std::string &project) {
-    auto s = sql("SELECT name FROM databases WHERE project=? AND role IN ('primary','archive') "
+    auto s = sql("SELECT name FROM databases WHERE project=? AND role='primary' "
                  "ORDER BY CASE role WHEN 'primary' THEN 0 ELSE 1 END,name");
     s.bind(1, project);
     json result = json::array();
@@ -351,7 +357,7 @@ json Store::search_indexes(const std::string &project) {
 }
 json Store::project_status(const std::string &project, const ImportPolicy &policy) {
     auto main = primary(project);
-    auto failed = sql("SELECT 1 FROM databases WHERE project=? AND role IN ('primary','archive') "
+    auto failed = sql("SELECT 1 FROM databases WHERE project=? AND role='primary' "
                       "AND error!='' LIMIT 1");
     failed.bind(1, project);
     const bool blocked = failed.step();
@@ -440,9 +446,10 @@ void valid_name(const std::string &name) {
         require((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_',
                 "Name must use a-z, 0-9, - or _");
 }
-fs::path database_path(const fs::path &root, const std::string &project, const std::string &db,
-                       int generation) {
-    return root / "projects" / project / db / ("g" + std::to_string(generation));
+fs::path reader_lock_path(const fs::path &root, const std::string &project, const std::string &db,
+                          int generation) {
+    return project_directory(root, project) /
+           ("reader." + db + ".g" + std::to_string(generation) + ".lock");
 }
 Reply failure(const std::exception &e) {
     const auto *error = dynamic_cast<const Error *>(&e);

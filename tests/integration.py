@@ -187,7 +187,7 @@ class Integration(unittest.TestCase):
         fields[0]['vno'] = 200
         fields[0]['prefix'] = 'forged'
         self.assertEqual(self.service.request('PUT', self.base, {'fields': fields})['result'], 'unchanged')
-        with (Path(self.temp.name) / 'projects/demo/db/import.lock').open('a+b') as lock:
+        with (Path(self.temp.name) / 'projects/demo/db.import.lock').open('a+b') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             self.put('queued', {'title': '尚未入库'})
             self.assertEqual(self.service.request('PUT', self.base, {'fields': fields})['result'], 'unchanged')
@@ -221,12 +221,13 @@ class Integration(unittest.TestCase):
         self.put('old', {'title': '旧视图'})
         self.wait()
         project = Path(self.temp.name) / 'projects/demo'
+        retired = self.retired_delta()
         with (project / 'reader.db.g1.lock').open('a+b') as lease:
             fcntl.flock(lease, fcntl.LOCK_SH)
             self.service.request('POST', self.base + '/rebuild', {'action': 'reset'})
             self.assertEqual(self.query()['hits'], [])
             time.sleep(1.2)
-            self.assertTrue((project / 'db/g1').is_dir())
+            self.assertTrue(retired.is_dir())
             self.service.request('DELETE', self.base, {})
             self.service.request('GET', self.base, expected=404)
             time.sleep(1.2)
@@ -280,13 +281,13 @@ class Integration(unittest.TestCase):
     def test_reset_preserves_combined_synonyms_and_project_metadata(self):
         self.put('online', {'title': '在线'})
         self.wait()
-        self.seed_internal('db-a', [{'id': 'archived', 'title': '归档'}])
+        self.seed_internal('db_a', [{'id': 'archived', 'title': '归档'}])
         self.seed_internal('log', [{'id': 'logged', 'title': '日志'}], role='log')
         project = Path(self.temp.name) / 'projects/demo'
         fixture = Path(BINARY).parent / 'index_fixture'
         for name, synonyms in [('db', {'shared': ['first'], 'a': ['b']}),
-                               ('db-a', {'shared': ['second'], 'c': ['d']})]:
-            subprocess.run([str(fixture), 'write', str(project / name / 'g1'), json.dumps(synonyms)],
+                               ('db_a', {'shared': ['second'], 'c': ['d']})]:
+            subprocess.run([str(fixture), 'write', str(project / name), json.dumps(synonyms)],
                            check=True, capture_output=True, timeout=10)
         (project / 'dict.txt').write_text('保留词典文件\n')
         with self.service.metadata(project / 'metadata.sqlite3') as db:
@@ -295,12 +296,12 @@ class Integration(unittest.TestCase):
         with self.service.metadata(project / 'metadata.sqlite3') as db:
             generation = db.execute("SELECT active_generation FROM databases WHERE name='db'").fetchone()[0]
             self.assertEqual(db.execute("SELECT value FROM metadata WHERE key='test.setting'").fetchone()[0], 'kept')
-        result = subprocess.run([str(fixture), 'read', str(project / 'db' / f'g{generation}')],
+        result = subprocess.run([str(fixture), 'read', str(project / 'db')],
                                 check=True, capture_output=True, timeout=10)
         self.assertEqual(json.loads(result.stdout), {'documents': 0,
                          'synonyms': {'shared': ['first', 'second'], 'a': ['b'], 'c': ['d']}})
         self.assertEqual((project / 'dict.txt').read_text(), '保留词典文件\n')
-        logged = subprocess.run([str(fixture), 'read', str(project / 'log/g1')],
+        logged = subprocess.run([str(fixture), 'read', str(project / 'log')],
                                 check=True, capture_output=True, timeout=10)
         self.assertEqual(json.loads(logged.stdout)['documents'], 1)
         self.assertEqual(self.query()['hits'], [])
@@ -328,14 +329,31 @@ class Integration(unittest.TestCase):
             time.sleep(.05)
         self.assertFalse(list((Path(self.temp.name) / 'projects').glob('.deleted-*')))
 
+    def retired_delta(self):
+        with self.service.metadata(Path(self.temp.name) / 'projects/demo/metadata.sqlite3') as db:
+            layout = json.loads(db.execute("SELECT layout FROM databases WHERE name='db'").fetchone()[0])
+        return Path(self.temp.name) / 'projects/demo' / ('.retired-' + layout['delta'])
+
     def seed_internal(self, name, documents, role="archive"):
-        # Maintenance fixture: construct privately, then publish its role after import completes.
+        if role == 'archive':
+            previous = [hit['fields'] for hit in self.query(limit=100)['hits']]
+            self.service.request('POST', self.base + '/rebuild', {'action': 'begin'}, 202)
+            self.service.request('POST', self.base + '/documents', documents, 202)
+            self.service.request('POST', self.base + '/rebuild', {'action': 'finish'}, 202)
+            self.wait(mode='normal')
+            if previous:
+                self.service.request('POST', self.base + '/documents', previous, 202)
+                self.wait()
+            return
         schema = self.canonical_schema()
         slots = {field["name"]: str(field["vno"]) for field in schema["fields"]}
         payload = [{"id": document["id"], "values": {slots[key]: value for key, value in document.items()}} for document in documents]
         path = Path(self.temp.name) / "projects/demo/metadata.sqlite3"
+        import uuid
+        layout = {'delta': uuid.uuid4().hex, 'retired': []}
         with self.service.metadata(path) as db:
-            db.execute("INSERT INTO databases(project,name,role) VALUES('demo',?,'auxiliary')", (name,))
+            db.execute("INSERT INTO databases(project,name,role,layout) VALUES('demo',?,?,?)", (name, role, json.dumps(layout)))
+            db.execute("INSERT INTO queue(project,db,generation,kind,payload,schema) VALUES('demo',?,1,'init','{}',?)", (name, json.dumps(schema)))
             cursor = db.execute("INSERT INTO queue(project,db,generation,kind,payload,schema) VALUES('demo',?,1,'upsert',?,?)", (name, json.dumps(payload), json.dumps(schema)))
             db.execute("UPDATE databases SET accepted=? WHERE project='demo' AND name=?", (cursor.lastrowid, name))
         until = time.monotonic() + 10
@@ -343,14 +361,89 @@ class Integration(unittest.TestCase):
             with self.service.metadata(path) as db:
                 accepted, applied, error = db.execute("SELECT accepted,applied,error FROM databases WHERE project='demo' AND name=?", (name,)).fetchone()
                 self.assertFalse(error, error)
-                if applied >= accepted:
-                    db.execute("UPDATE databases SET role=? WHERE project='demo' AND name=?", (role, name))
-                    return
+                if applied >= accepted: return
             time.sleep(0.03)
         self.fail("Internal fixture import did not drain")
 
     def query(self, query="", **options):
         return self.service.request("POST", self.base + "/search", {"query": query, **options})
+
+    def test_flat_layout_and_repeated_archive_updates_leave_no_tombstones(self):
+        project = Path(self.temp.name) / 'projects/demo'
+        self.assertTrue((project / 'db/iamglass').is_file())
+        self.assertFalse((project / 'db_a').exists())
+        self.seed_internal('db_a', [{'id': 'same', 'title': '归档旧版本'}, {'id': 'kept', 'title': '保留'}])
+        fixture = Path(BINARY).parent / 'index_fixture'
+        def count(name):
+            result = subprocess.run([str(fixture), 'read', str(project / name)], check=True, capture_output=True)
+            return json.loads(result.stdout)['documents']
+        self.assertEqual(count('db_a'), 2)
+        self.assertEqual(count('db'), 0)
+        self.put('same', {'title': '新版'})
+        self.wait()
+        self.assertEqual(count('db_a'), 1)
+        self.assertEqual(count('db'), 1)
+        self.service.request('DELETE', self.base + '/documents/same', {}, 202)
+        self.wait()
+        self.assertEqual(count('db'), 0)
+        self.service.request('DELETE', self.base + '/documents/kept', {}, 202)
+        self.wait()
+        self.assertEqual(count('db_a'), 0)
+        self.assertEqual(self.query()['hits'], [])
+
+    def test_cross_database_interrupted_commit_replays_before_queries(self):
+        self.seed_internal('db_a', [{'id': 'same', 'title': '旧记录'}])
+        project = Path(self.temp.name) / 'projects/demo'
+        with (project / 'db.import.lock').open('r+b') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            sequence = self.put('same', {'title': '恢复后的新记录'})['sequence']
+            self.service.stop()
+            with closing(sqlite3.connect(project / 'metadata.sqlite3')) as db:
+                layout = json.loads(db.execute("SELECT layout FROM databases WHERE name='db'").fetchone()[0])
+            fixture = Path(BINARY).parent / 'index_fixture'
+            subprocess.run([str(fixture), 'delete', str(project / 'db_a'), 'same'], check=True, capture_output=True)
+            # Crash window: archive committed deletion, delta/checkpoint not committed.
+            (project / 'db.pending').write_text(json.dumps({'delta': layout['delta'], 'sequence': sequence}))
+            self.service = Service(self.temp.name)
+            self.service.request('POST', self.base + '/search', {'query': ''}, 503)
+        self.wait()
+        self.assertEqual([h['id'] for h in self.query()['hits']], ['same'])
+        self.assertEqual(self.query()['hits'][0]['fields']['title'], '恢复后的新记录')
+        self.assertFalse((project / 'db.pending').exists())
+        self.assertEqual(self.query('旧记录')['hits'], [])
+
+    def test_publication_recovers_without_queue_after_partial_moves(self):
+        import uuid
+        self.put('old', {'title': '完整旧视图'})
+        self.wait()
+        self.service.stop()
+        project = Path(self.temp.name) / 'projects/demo'
+        fixture = Path(BINARY).parent / 'index_fixture'
+        delta = uuid.uuid4().hex
+        with closing(sqlite3.connect(project / 'metadata.sqlite3')) as db, db:
+            layout, generation, sequence = db.execute("SELECT layout,next_generation,accepted FROM databases WHERE name='db'").fetchone()
+            layout = json.loads(layout)
+            schema = json.loads(db.execute("SELECT schema FROM projects WHERE name='demo'").fetchone()[0])
+            schema['revision'] += 1
+            old = layout['delta']
+            plan = {'id': uuid.uuid4().hex, 'kind': 'reset', 'generation': generation,
+                    'delta': delta, 'sequence': sequence, 'schema': schema,
+                    'retired': [{'id': old, 'generation': 1}],
+                    'moves': [{'id': old, 'from': 'db', 'to': '.retired-' + old},
+                              {'id': delta, 'from': '.prepared-' + delta, 'to': 'db'}]}
+            layout['publication'] = plan
+            db.execute("UPDATE databases SET layout=?,mode='publishing',next_generation=next_generation+1,retry_epoch=retry_epoch+1,writer_nonce='' WHERE name='db'", (json.dumps(layout),))
+        subprocess.run([str(fixture), 'create', str(project / ('.prepared-' + delta)), delta, str(generation), str(sequence)], check=True, capture_output=True)
+        (project / f'reader.db.g{generation}.lock').touch()
+        (project / 'db').rename(project / ('.retired-' + old))
+        with (project / 'db.import.lock').open('r+b') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.service = Service(self.temp.name)
+            self.assertEqual([h['id'] for h in self.query()['hits']], ['old'])
+        self.wait(mode='normal')
+        self.assertEqual(self.query()['hits'], [])
+        self.assertTrue((project / 'db/iamglass').exists())
+        self.assertEqual(self.service.request('GET', self.base)['revision'], schema['revision'])
 
     def test_chinese_fields_reset_and_storage(self):
         self.put("1", {"title": "南京市长江大桥", "body": "中文全文检索", "tag": "Travel", "price": 20})
@@ -376,7 +469,7 @@ class Integration(unittest.TestCase):
         self.put("empty", {"title": "共同关键词", "tag": "", "price": -9223372036854775808})
         self.put("missing", {"title": "共同关键词"})
         self.wait()
-        self.seed_internal("db-a", [
+        self.seed_internal("db_a", [
             {"id": "archived", "title": "共同关键词", "tag": "mixed", "price": 10, "rating": 1.0, "enabled": "N"},
             {"id": "same", "title": "过期关键词", "tag": "mixed", "price": -1},
         ])
@@ -530,9 +623,11 @@ class Integration(unittest.TestCase):
                 epoch, nonce = db.execute("SELECT retry_epoch,writer_nonce FROM databases WHERE name='db'").fetchone()
             return {'project': 'demo', 'database': 'db', 'identity': identity,
                     'epoch': epoch, 'writer_nonce': nonce, 'sequence': 0}
+        self.put('new', {'title': '初始导入实例'})
+        self.wait()
         old = actor()
         self.assertEqual(len(old['writer_nonce']), 32)
-        with (path.parent / 'db/import.lock').open('r+b') as lock:
+        with (path.parent / 'db.import.lock').open('r+b') as lock:
             until = time.monotonic() + 5
             while time.monotonic() < until:
                 try:
@@ -646,8 +741,8 @@ class Integration(unittest.TestCase):
         self.service.request('PUT', '/api/v1/projects/other', {'fields': FIELDS}, 201)
         self.wait('other')
         root = Path(self.temp.name)
-        with (root / 'projects/demo/db/import.lock').open('a+b') as first, \
-             (root / 'projects/other/db/import.lock').open('a+b') as second:
+        with (root / 'projects/demo/db.import.lock').open('a+b') as first, \
+             (root / 'projects/other/db.import.lock').open('a+b') as second:
             fcntl.flock(first, fcntl.LOCK_EX)
             fcntl.flock(second, fcntl.LOCK_EX)
             with self.service.metadata(root / 'projects/demo/metadata.sqlite3') as db:
@@ -662,7 +757,7 @@ class Integration(unittest.TestCase):
 
     def test_importer_stops_when_project_directory_is_removed(self):
         project = Path(self.temp.name) / 'projects/demo'
-        with (project / 'db/import.lock').open('a+b') as lock:
+        with (project / 'db.import.lock').open('a+b') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             self.service.request('POST', self.base + '/documents',
                                  [{'id': str(i), 'title': '南京市长江大桥' * 100}
@@ -793,8 +888,9 @@ class Integration(unittest.TestCase):
 
     def test_rebuild_keeps_old_searches_and_switches(self):
         route = self.base + "/rebuild"
+        retired = self.retired_delta()
         # Begin must not discard an already accepted but not yet imported write.
-        with open(Path(self.temp.name) / "projects/demo/db/import.lock", "a+b") as lock:
+        with open(Path(self.temp.name) / "projects/demo/db.import.lock", "a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             self.put("old", {"title": "旧文档"})
             self.service.request("POST", route, {"action": "begin"}, 202)
@@ -807,7 +903,7 @@ class Integration(unittest.TestCase):
         self.wait(mode="normal")
         self.assertEqual([h["id"] for h in self.query()["hits"]], ["new"])
         until = time.monotonic() + 5
-        retired = Path(self.temp.name) / "projects/demo/db/g1"
+
         while retired.exists() and time.monotonic() < until:
             time.sleep(0.05)
         self.assertFalse(retired.exists(), "Retired index was kept as history")
@@ -828,6 +924,7 @@ class Integration(unittest.TestCase):
         self.service.request("POST", path, [{"id": f"old-{i}", "title": "旧数据"} for i in range(30)], 202)
         self.wait()
         route = self.base + "/rebuild"
+        retired = self.retired_delta()
         stop = threading.Event()
 
         def reader():
@@ -849,7 +946,7 @@ class Integration(unittest.TestCase):
                 self.service.request("POST", path, [{"id": f"new-{i}", "title": "新数据"} for i in range(30)], 202)
                 self.service.request("POST", route, {"action": "finish"}, 202)
                 self.wait(mode="normal")
-                retired = Path(self.temp.name) / "projects/demo/db/g1"
+
                 until = time.monotonic() + 6
                 while retired.exists() and time.monotonic() < until:
                     time.sleep(0.05)
@@ -859,7 +956,7 @@ class Integration(unittest.TestCase):
             self.assertTrue(all(future.result() > 0 for future in readers))
 
     def test_pending_writes_survive_server_crash(self):
-        lockpath = Path(self.temp.name) / "projects/demo/db/import.lock"
+        lockpath = Path(self.temp.name) / "projects/demo/db.import.lock"
         with open(lockpath, "a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             sequence = self.put("pending", {"title": "重启恢复"})["sequence"]
@@ -910,7 +1007,7 @@ class Integration(unittest.TestCase):
         other = "/api/v1/projects/other"
         self.service.request("PUT", other, {"fields": FIELDS}, 201)
         self.wait("other")
-        with open(Path(self.temp.name) / "projects/demo/db/import.lock", "a+b") as lock:
+        with open(Path(self.temp.name) / "projects/demo/db.import.lock", "a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             seq = self.put("pending", {"title": "等待写入"})["sequence"]
             self.put("independent", {"title": "另一个项目"}, "other")
@@ -1040,7 +1137,7 @@ class Integration(unittest.TestCase):
     def test_coordinator_restart_preserves_queue_and_queries(self):
         registry = Path(self.temp.name) / "processes.json"
         before = json.loads(registry.read_text())
-        with open(Path(self.temp.name) / "projects/demo/db/import.lock", "a+b") as lock:
+        with open(Path(self.temp.name) / "projects/demo/db.import.lock", "a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             self.put("pending", {"title": "协调进程恢复"})
             self.service.expected_coordinator_exits += 1
@@ -1105,6 +1202,7 @@ class Integration(unittest.TestCase):
         self.put("old", {"title": "旧数据"})
         self.wait()
         reader = Path(self.temp.name) / "projects/demo/reader.db.g1.lock"
+        old = self.retired_delta()
         with open(reader, "a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_SH)
             route = self.base + "/rebuild"
@@ -1113,7 +1211,7 @@ class Integration(unittest.TestCase):
             self.service.request("POST", route, {"action": "finish"}, 202)
             self.wait(mode="normal")
             time.sleep(1.2)
-            old = Path(self.temp.name) / "projects/demo/db/g1"
+
             self.assertTrue(old.exists(), "Coordinator removed a generation still held by another process")
             self.assertEqual([h["id"] for h in self.query()["hits"]], ["new"])
         until = time.monotonic() + 5
@@ -1123,7 +1221,7 @@ class Integration(unittest.TestCase):
 
     def test_import_failure_stops_and_retry(self):
         self.service.stop()
-        generation = Path(self.temp.name) / "projects/demo/db/g1"
+        generation = Path(self.temp.name) / "projects/demo/db"
         # A malformed backend marker makes the importer fail without dropping its queue.
         broken = generation / "iamglass"
         original = broken.read_bytes()
