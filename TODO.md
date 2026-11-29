@@ -23,6 +23,14 @@
 - [x] 原生编码/容量检查，HTTP 最后一个字段、词项大小写、主键更新删除和容量拒绝验证。
 - [x] OpenAPI、内嵌手册及本地样例同步。
 
+### 已完成批次：字段属性与响应
+
+- [x] index/index_field 布尔开关，id/numeric 严格属性校验。
+- [x] GET 项目的字段默认值省略、只读 vno/prefix，输入忽略这两个只读属性。
+- [x] 精简字段再创建项目的规范化等价测试，Unicode 词项、字段路由及容量回归。
+
+相同项目 PUT 的幂等、字段变化重置和字段 PATCH 移除归属 P0.3，尚未完成；不以字段表示规范化测试代替这些接口行为。
+
 ## 分词、词典与同义词
 
 - [ ] **同义词管理**：项目级 REST API 增删查、清空及批量配置，以 Xapian 原生同义词表为唯一持久数据源；从当前有效 db 与已存在的 db_a 联合读取（无 db_a 时只读 db），不维护 TXT 或 SQLite 镜像，需要文本时按需导出。只管理无字段前缀的全局同义词，不提供字段专属定义，不因 VNO 重分配转换词表。归档合并、发布及重建不能丢失配置。
@@ -115,11 +123,11 @@
 - [ ] **字段 prefix 与主键词项**：普通字段采用 A～P 的十六进制字符编码，延续低位在前规则（0=A、15=P、16=AB、255=PP），去掉控制字节与冒号；Z 保留用于 Xapian stemming。业务主键独立使用 Q + 原始 ID，区分大小写，不走普通字段词项前缀；内部标记不占 A～P/Q/Z 命名空间。索引、查询、删除、补充词和同义词路径统一适配并验证不碰撞。
 - [ ] **词项小写约定**：所有自定义 tokenizer 的普通词项及 _index 补充词，在索引和查询两端统一 Unicode::tolower，再添加大写 prefix，不得把 prefix 一起转小写；默认 xapian-scws2 维持同样文本归一规则，存储原值与业务 ID 保持原样。不能依赖 Document::add_term 自动转小写，它会保存原始字节。
 - [ ] **字段容量与 VNO**：每项目最多 256 个业务字段，包含第一项主键；内部 VNO 限定为 0～255，普通字段 A～P 前缀最多 2 字节，主键仍使用独立 Q 前缀。不因 Xapian 底层允许更大 valueno 而放宽应用上限；校验、编号分配、OpenAPI、文档及边界测试统一执行 256 限制。重置后按新字段数组顺序重新分配 VNO，不累积旧编号；主键第一项为 0，其他字段顺次分配。使用新索引版本隔离旧任务；全局同义词没有字段 prefix，无需随 VNO 转换。
-- [ ] **词项索引开关**：用两个布尔属性 index/index_field 替代 none/self/mixed/both；index 表示参与无字段前缀的默认检索，index_field 表示带字段前缀的检索，互不作为总开关。string 默认 false/false，title 默认 true/true，body 默认 true/false；tokenizer、weight、index_pos 和 _index 按两个开关路由，完整更新文档与验证。
-- [ ] **weight 命名与语义**：保留 weight，不改为 index_weight，也不增加别名。它在索引时影响词项 WDF，同时作用于默认索引和字段索引；不是字段查询解析时额外乘上的倍率，也不保证评分线性成比例。修改 weight 按字段定义变化重置数据，需在字段文档中说明。
-- [ ] **numeric 属性边界**：可写属性仅 name/type/sortable，只读 vno/prefix 原样提交时忽略；sortable 默认 true；显式提交 index、index_field、index_pos、tokenizer、weight 等不适用属性即报参数错误，不静默忽略，GET 也不返回这些属性。string 仍可独立设置 sortable=true。
-- [ ] **id 固定规则**：字段数组第一项必须为唯一 type=id，业务字段名可自定义；可写属性仅 name/type，其他可配置属性即使等于固定值也拒绝，只读 vno/prefix 提交时忽略。内部固定为 index=false、index_field=true、full、weight=0、index_pos=false、sortable=false；GET 返回 name/type/vno/prefix，主键 prefix 为 Q，客户端不能据此覆盖内部身份。
-- [ ] **GET 字段简洁表示**：GET /projects/{name} 的 fields 保留 name/type，并返回只读 vno/prefix，配置属性仅返回偏离有效默认值的部分。prefix 选用简短名称，不再并列 term_prefix 别名；id 为 Q，有字段词项索引的文本字段为 VNO 的 A～P 编码，numeric 或 index_field=false 的文本字段直接省略 prefix，不返回 null；vno 仍返回。按 id/string/numeric/title/body 及 tokenizer 等其他配置推导默认值，而非与统一常量比较；保留 title/body 声明标签。显式指定但等于默认值的属性也省略，非默认的 false/0 不能因其是假值而丢掉。内部完整规范化 schema 与对外简洁表示分离。
+- [x] **词项索引开关**：用两个布尔属性 index/index_field 替代 none/self/mixed/both；index 表示参与无字段前缀的默认检索，index_field 表示带字段前缀的检索，互不作为总开关。string 默认 false/false，title 默认 true/true，body 默认 true/false；tokenizer、weight、index_pos 和 _index 按两个开关路由，完整更新文档与验证。
+- [x] **weight 命名与语义**：保留 weight，不改为 index_weight，也不增加别名。它在索引时影响词项 WDF，同时作用于默认索引和字段索引；不是字段查询解析时额外乘上的倍率，也不保证评分线性成比例。修改 weight 按字段定义变化重置数据，需在字段文档中说明。
+- [x] **numeric 属性边界**：可写属性仅 name/type/sortable，只读 vno/prefix 原样提交时忽略；sortable 默认 true；显式提交 index、index_field、index_pos、tokenizer、weight 等不适用属性即报参数错误，不静默忽略，GET 也不返回这些属性。string 仍可独立设置 sortable=true。
+- [x] **id 固定规则**：字段数组第一项必须为唯一 type=id，业务字段名可自定义；可写属性仅 name/type，其他可配置属性即使等于固定值也拒绝，只读 vno/prefix 提交时忽略。内部固定为 index=false、index_field=true、full、weight=0、index_pos=false、sortable=false；GET 返回 name/type/vno/prefix，主键 prefix 为 Q，客户端不能据此覆盖内部身份。
+- [x] **GET 字段简洁表示**：GET /projects/{name} 的 fields 保留 name/type，并返回只读 vno/prefix，配置属性仅返回偏离有效默认值的部分。prefix 选用简短名称，不再并列 term_prefix 别名；id 为 Q，有字段词项索引的文本字段为 VNO 的 A～P 编码，numeric 或 index_field=false 的文本字段直接省略 prefix，不返回 null；vno 仍返回。按 id/string/numeric/title/body 及 tokenizer 等其他配置推导默认值，而非与统一常量比较；保留 title/body 声明标签。显式指定但等于默认值的属性也省略，非默认的 false/0 不能因其是假值而丢掉。内部完整规范化 schema 与对外简洁表示分离。
 - [ ] **只读回传边界**：PUT 自动忽略 GET 响应中的已知只读派生项，不能按传入 vno/prefix 建索引；修改这些值也不能触发字段重置。此放行不扩大为静默忽略拼错/未知配置属性，也不取消 numeric 和 id 的可写属性限制。项目级只读状态项同样须在 GET→PUT 路径明确定义，不混入 fields 配置比较。
 - [ ] **字段表示往返一致**：GET 返回的简洁 fields 重新 PUT 应判定 unchanged，既不重置也不推进字段版本；对允许配置的属性，省略默认值或显式默认值的等价定义结果一致；id 额外可配置属性和 numeric 不适用属性仍按严格校验拒绝；只读 vno/prefix 自动忽略，不参与变化比较。覆盖类型别名、相关属性共同决定默认值，以及默认值省略后的再次读取。
 - [ ] 整次 PUT 原子校验和执行；准备失败不能先破坏原数据。重置成功返回前须已停止相关旧 importer、作废旧队列，并一致发布新配置、空索引和搜索进程可见状态；不先返回成功再异步完成重置。旧文件可延后清理。返回区分 created/unchanged/updated/reset，明确 reset 后须重新导入并报告作废操作数量，不能仅返回 rebuild_required。

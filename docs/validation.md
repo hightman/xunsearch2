@@ -160,3 +160,11 @@ Release 构建通过，本地 8380 样例重启后返回的手册与源码字节
 Release 与 ASan/UBSan 的全部 28 项 HTTP 集成测试、scws_context 和 fields 原生检查通过；CTest 分别耗时 81.03 秒、82.77 秒。原生 fields 检查验证所有 256 个前缀唯一、边界编码及越界拒绝；HTTP 新用例覆盖 256 字段创建、257 字段拒绝、末尾字段查询与补充词、Unicode 小写、前缀隔离及大小写敏感主键删除。既有并发、重建、importer 故障和重启恢复用例同时通过。
 
 本地 8380 样例重新建立 demo 三篇文档，默认/字段检索及 ID 读取正常，内嵌文档和 OpenAPI 的容量信息已核对。使用 xapian-delve 实际查看词表，标题为 B 前缀、分类为 D、日期为 F，主键为 Q1/Q2/Q3。以上验证平台为 macOS arm64；未将本批次视为布尔索引属性、统一 PUT/reset 或项目独立存储已经完成。
+
+## 字段布尔索引与精简表示（2026-11-29）
+
+index/index_field 为独立布尔值，id 仅可配置 name/type，numeric 仅可配置 name/type/sortable；vno/prefix 回传忽略。GET 项目的 schema.fields 按类型和 tokenizer 关联默认值精简，保留非默认 false/0，主键返回 Q，未建立字段词项时省略 prefix。原生检查覆盖默认值相关性、严格属性拒绝、伪造只读编号忽略及完整字段规范化往返。
+
+Release 和 ASan/UBSan 的全部 28 项 HTTP 用例及两个原生检查通过，CTest 分别耗时 81.07 秒和 82.46 秒。HTTP 用例增加精简输出、只读字段回传后创建等价项目、id 即使提交默认属性也拒绝，以及 numeric 不适用属性拒绝检查。字段索引路由、补充词、位置、并发和恢复回归全部通过。
+
+本地 8380 样例使用布尔字段配置重新建立；已实际核验 title:南京大桥 命中、精简字段和 prefix 的返回/省略。完整 PUT 配置维护及重置仍按 TODO 后续批次实现。

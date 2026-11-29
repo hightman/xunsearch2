@@ -54,7 +54,45 @@ int main() {
         check(xs::make_fields(xs::json::array({{{"name", "last"}}}), 255, false)[0]["vno"] == 255,
               "Last appended field was rejected");
         rejected([] { xs::make_fields(xs::json::array({{{"name", "overflow"}}}), 256, false); });
-        std::cout << "Field encoding and capacity checks passed\n";
+        auto declarations = xs::json::array({
+            {{"name", "id"}, {"type", "id"}, {"vno", 88}, {"prefix", "not-used"}},
+            {{"name", "title"}, {"type", "title"}},
+            {{"name", "body"}, {"type", "body"}},
+            {{"name", "tag"}, {"index_field", true}, {"tokenizer", "full"}, {"weight", 0}},
+            {{"name", "price"}, {"type", "numeric"}},
+            {{"name", "raw"}},
+        });
+        auto canonical = xs::make_fields(declarations);
+        check(canonical[0]["vno"] == 0 && canonical[1]["index"] == true &&
+                  canonical[1]["index_field"] == true && canonical[2]["index_field"] == false,
+              "Index boolean defaults are incorrect");
+        auto visible = xs::public_schema({{"format", 2}, {"fields", canonical}});
+        check(visible["fields"][0] ==
+                  xs::json({{"name", "id"}, {"type", "id"}, {"vno", 0}, {"prefix", "Q"}}),
+              "Primary key presentation is not concise");
+        check(visible["fields"][1]["prefix"] == "B" && !visible["fields"][1].contains("weight") &&
+                  !visible["fields"][2].contains("prefix") &&
+                  !visible["fields"][4].contains("prefix") &&
+                  !visible["fields"][4].contains("sortable") &&
+                  visible["fields"][3]["weight"] == 0 &&
+                  !visible["fields"][3].contains("index_pos"),
+              "Conditional field defaults were not omitted correctly");
+        check(xs::make_fields(visible["fields"]) == canonical,
+              "Visible fields do not round trip to the canonical schema");
+        for (auto property :
+             {"index", "index_field", "sortable", "weight", "index_pos", "tokenizer"}) {
+            auto id = xs::json{{"name", "id"}, {"type", "id"}};
+            id[property] = canonical[0][property];
+            rejected([&] { xs::normalize_field(id, 0); });
+        }
+        for (auto property : {"index", "index_field", "weight", "index_pos", "tokenizer"}) {
+            auto numeric = xs::json{{"name", "price"}, {"type", "numeric"}};
+            numeric[property] = canonical[1][property];
+            rejected([&] { xs::normalize_field(numeric, 1); });
+        }
+        rejected([] { xs::normalize_field({{"name", "bad"}, {"index", "both"}}, 1); });
+        rejected([] { xs::normalize_field({{"name", "bad"}, {"index_field", 1}}, 1); });
+        std::cout << "Field encoding, capacity and presentation checks passed\n";
         return 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

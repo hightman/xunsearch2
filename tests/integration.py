@@ -26,10 +26,10 @@ FIELDS = [
     {"name": "id", "type": "id"},
     {"name": "title", "type": "title"},
     {"name": "body", "type": "body"},
-    {"name": "tag", "type": "string", "index": "self", "tokenizer": "full", "sortable": True, "weight": 0},
+    {"name": "tag", "type": "string", "index": False, "index_field": True, "tokenizer": "full", "sortable": True, "weight": 0},
     {"name": "price", "type": "numeric"},
     {"name": "rating", "type": "numeric"},
-    {"name": "enabled", "type": "string", "index": "self", "tokenizer": "full", "sortable": True, "weight": 0},
+    {"name": "enabled", "type": "string", "index": False, "index_field": True, "tokenizer": "full", "sortable": True, "weight": 0},
 ]
 
 
@@ -168,7 +168,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(len(self.query('"南京大桥"')["hits"]), 1)
         self.assertEqual(len(self.query("title:南京大桥")["hits"]), 1)
         before = self.service.request("GET", self.base + "/schema")
-        after = self.service.request("PATCH", self.base + "/schema", {"rename": {"title": "subject"}, "add": [{"name": "extra", "type": "string", "index": "both"}]})
+        after = self.service.request("PATCH", self.base + "/schema", {"rename": {"title": "subject"}, "add": [{"name": "extra", "type": "string", "index": True, "index_field": True}]})
         self.assertEqual(before["fields"][1]["vno"], after["fields"][1]["vno"])
         self.assertEqual(len(self.query("subject:南京大桥")["hits"]), 1)
         doc = self.service.request("GET", self.base + "/documents/1")
@@ -239,19 +239,41 @@ class Integration(unittest.TestCase):
         fields = [
             {'name': 'key', 'type': 'id'}, {'name': 'headline', 'type': 'title'},
             {'name': 'summary', 'type': 'body'},
-            {'name': 'other', 'type': 'title', 'index': 'self', 'weight': 2, 'index_pos': False, 'tokenizer': 'full'},
+            {'name': 'other', 'type': 'title', 'index': False, 'index_field': True, 'weight': 2, 'index_pos': False, 'tokenizer': 'full'},
             {'name': 'hidden'}, {'name': 'price', 'type': 'numeric'},
         ]
         schema = self.service.request('PUT', path, {'fields': fields}, 201)['schema']
         actual = {f['name']: f for f in schema['fields']}
         self.assertEqual([f['vno'] for f in schema['fields']], list(range(6)))
-        self.assertEqual((actual['headline']['type'], actual['headline']['index'], actual['headline']['weight'], actual['headline']['index_pos']), ('title', 'both', 5, True))
-        self.assertEqual((actual['summary']['index'], actual['summary']['weight'], actual['summary']['index_pos']), ('mixed', 1, True))
-        self.assertEqual((actual['other']['index'], actual['other']['weight'], actual['other']['index_pos']), ('self', 2, False))
-        self.assertEqual(actual['hidden']['index'], 'none')
+        self.assertEqual((actual['headline']['type'], actual['headline']['index'], actual['headline']['weight'], actual['headline']['index_pos']), ('title', True, 5, True))
+        self.assertEqual((actual['summary']['index'], actual['summary']['weight'], actual['summary']['index_pos']), (True, 1, True))
+        self.assertEqual((actual['other']['index'], actual['other']['weight'], actual['other']['index_pos']), (False, 2, False))
+        self.assertEqual(actual['hidden']['index'], False)
         self.assertTrue(actual['price']['sortable'])
         self.assertNotIn('index', actual['price'])
         self.assertNotIn('stored', actual['headline'])
+        visible = self.service.request('GET', path)['schema']['fields']
+        self.assertEqual(visible[0], {'name': 'key', 'type': 'id', 'vno': 0, 'prefix': 'Q'})
+        self.assertEqual(visible[1], {'name': 'headline', 'type': 'title', 'vno': 1, 'prefix': 'B'})
+        self.assertNotIn('prefix', visible[2])
+        self.assertNotIn('prefix', visible[-1])
+        self.assertNotIn('sortable', visible[-1])
+        self.assertEqual(visible[3]['index'], False)
+        visible[0]['vno'] = 999
+        visible[0]['prefix'] = 'ignored'
+        copied = self.service.request('PUT', '/api/v1/projects/copied', {'fields': visible}, 201)
+        self.assertEqual(copied['schema']['fields'], schema['fields'])
+        for property in ['index', 'index_field', 'sortable', 'weight', 'tokenizer', 'index_pos']:
+            invalid_id = {'name': 'key', 'type': 'id', property: actual['key'][property]}
+            self.service.request('PUT', '/api/v1/projects/bad_id', {'fields': [invalid_id]}, 400)
+        for property in ['index', 'index_field', 'weight', 'tokenizer', 'index_pos']:
+            invalid_numeric = {'name': 'price', 'type': 'numeric', property: actual['headline'][property]}
+            self.service.request('PUT', '/api/v1/projects/bad_number',
+                                 {'fields': [{'name': 'key', 'type': 'id'}, invalid_numeric]}, 400)
+        for bad_index in ['both', 1, None]:
+            self.service.request('PUT', '/api/v1/projects/bad_index',
+                                 {'fields': [{'name': 'key', 'type': 'id'},
+                                             {'name': 'value', 'index': bad_index}]}, 400)
         # Updating the alias alone preserves all current effective settings.
         changed = self.service.request('PATCH', path + '/schema', {'update': {'headline': {'type': 'string'}}})
         self.assertEqual(changed['fields'][1]['type'], 'string')
@@ -262,7 +284,7 @@ class Integration(unittest.TestCase):
             [{'name': 'x', 'type': 'id'}, {'name': 'y', 'type': 'id'}],
             [{'name': '_id', 'type': 'id'}],
             [{'name': 'id', 'type': 'id', 'weight': 1}],
-            [{'name': 'id', 'type': 'id'}, {'name': 'x', 'type': 'numeric', 'index': 'none'}],
+            [{'name': 'id', 'type': 'id'}, {'name': 'x', 'type': 'numeric', 'index': False, 'index_field': False}],
             [{'name': 'id', 'type': 'id'}, {'name': 'x', 'stored': True}],
             [{'name': 'id', 'type': 'id'}, {'name': 'x', 'with_pos': True}],
             [{'name': 'id', 'type': 'id'}, {'name': 'x', 'comparable': True}],
@@ -278,7 +300,7 @@ class Integration(unittest.TestCase):
         for number in range(1, 256):
             field = {'name': f'f{number}'}
             if number in (1, 17, 255):
-                field.update(index='self', tokenizer='full')
+                field.update(index=False, index_field=True, tokenizer='full')
             fields.append(field)
         self.service.request('PUT', path, {'fields': fields}, 201)
         schema = self.service.request('GET', path + '/schema')
@@ -308,12 +330,12 @@ class Integration(unittest.TestCase):
 
     def test_tokenizers_codepoints_and_same_query_analysis(self):
         self.service.request('PATCH', self.base + '/schema', {'add': [
-            {'name': 'splitter', 'index': 'self', 'tokenizer': 'split(,)', 'weight': 0},
-            {'name': 'colon', 'index': 'self', 'tokenizer': 'split(:)', 'weight': 0},
-            {'name': 'chunks', 'index': 'self', 'tokenizer': 'xlen(2)', 'weight': 0},
-            {'name': 'steps', 'index': 'self', 'tokenizer': 'xstep(2,4)', 'weight': 0},
-            {'name': 'fulltext', 'index': 'both', 'tokenizer': 'full', 'weight': 2},
-            {'name': 'silent', 'index': 'self', 'tokenizer': 'none'},
+            {'name': 'splitter', 'index': False, 'index_field': True, 'tokenizer': 'split(,)', 'weight': 0},
+            {'name': 'colon', 'index': False, 'index_field': True, 'tokenizer': 'split(:)', 'weight': 0},
+            {'name': 'chunks', 'index': False, 'index_field': True, 'tokenizer': 'xlen(2)', 'weight': 0},
+            {'name': 'steps', 'index': False, 'index_field': True, 'tokenizer': 'xstep(2,4)', 'weight': 0},
+            {'name': 'fulltext', 'index': True, 'index_field': True, 'tokenizer': 'full', 'weight': 2},
+            {'name': 'silent', 'index': False, 'index_field': True, 'tokenizer': 'none'},
         ]})
         self.put('rules', {'splitter': 'red,blue', 'colon': 'a:b', 'chunks': '南京长江大桥', 'steps': '20261128', 'fulltext': '完整词语', 'silent': '不产生词'})
         self.wait()
@@ -327,13 +349,13 @@ class Integration(unittest.TestCase):
         self.assertEqual([h['id'] for h in self.query('南京' * 100)['hits']], ['long_default'])
         self.assertEqual(self.query('silent:不产生词')['hits'], [])
         for definition in ['split()', 'xlen(0)', 'xlen(2,3)', 'xstep(1,0)', 'xstep(1,2,3)', 'chunks(2)', 'prefixes(2)', 'full(x)', 'xlen(2', 'default()', 'split:,']:
-            self.service.request('PATCH', self.base + '/schema', {'add': [{'name': 'invalid', 'index': 'self', 'tokenizer': definition}]}, 400)
+            self.service.request('PATCH', self.base + '/schema', {'add': [{'name': 'invalid', 'index': False, 'index_field': True, 'tokenizer': definition}]}, 400)
 
     def test_index_routes_and_sortable_are_independent(self):
         self.service.request('PATCH', self.base + '/schema', {'add': [
-            {'name': 'self_only', 'index': 'self'}, {'name': 'mixed_only', 'index': 'mixed'},
+            {'name': 'self_only', 'index': False, 'index_field': True}, {'name': 'mixed_only', 'index': True, 'index_field': False},
             {'name': 'none_only'}, {'name': 'ordered', 'sortable': True},
-            {'name': 'date', 'sortable': True, 'index': 'self', 'tokenizer': 'xstep(2,4)', 'weight': 0},
+            {'name': 'date', 'sortable': True, 'index': False, 'index_field': True, 'tokenizer': 'xstep(2,4)', 'weight': 0},
         ]})
         self.put('first', {'self_only': '独立检索', 'mixed_only': '联合检索', 'none_only': '不可检索', 'ordered': '', 'date': '20260101'})
         self.put('second', {'ordered': 'b', 'date': '20261128'})
@@ -356,9 +378,9 @@ class Integration(unittest.TestCase):
 
     def test_positions_weight_and_supplemental_index(self):
         self.service.request('PATCH', self.base + '/schema', {'add': [
-            {'name': 'nopos', 'type': 'title', 'index': 'self', 'index_pos': False},
-            {'name': 'boolpos', 'type': 'title', 'index': 'self', 'weight': 0},
-            {'name': 'tag_terms', 'index': 'self', 'tokenizer': 'split(,)', 'weight': 0},
+            {'name': 'nopos', 'type': 'title', 'index': False, 'index_field': True, 'index_pos': False},
+            {'name': 'boolpos', 'type': 'title', 'index': False, 'index_field': True, 'weight': 0},
+            {'name': 'tag_terms', 'index': False, 'index_field': True, 'tokenizer': 'split(,)', 'weight': 0},
         ]})
         self.put('extras', {'title': '原始标题', 'body': None, 'nopos': 'alpha beta', 'boolpos': 'alpha beta', 'tag_terms': None,
                             '_index': {'title': {'terms': ['金陵', {'term': 'nanjing', 'weight': 2}], 'texts': ['六朝古都旅游']},

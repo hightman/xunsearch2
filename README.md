@@ -48,7 +48,7 @@ ctest --test-dir build --output-on-failure
 
 ## 已实现范围
 
-- 服务端字段模型：id/string/numeric，title/body 为可显式覆盖的 string 默认值别名；最多 256 字段（含主键），固定 vno 与字段改名。普通字段使用 1～2 字节 A～P 前缀，业务主键使用 Q 前缀。index、tokenizer、index_pos、weight、sortable 独立，禁止业务字段以 `_` 开头。所有非 null 原值保存返回，没有 stored 配置。
+- 服务端字段模型：id/string/numeric，title/body 为可显式覆盖的 string 默认值别名；最多 256 字段（含主键），固定 vno 与字段改名。普通字段使用 1～2 字节 A～P 前缀，业务主键使用 Q 前缀。index/index_field 两个布尔开关，与 tokenizer、index_pos、weight、sortable 独立，禁止业务字段以 `_` 开头。所有非 null 原值保存返回，没有 stored 配置。
 - 内部多库、项目内唯一的字符串主键（1～180 UTF-8 字节，无控制字符）；首字段必须 type=id，业务名称任意。POST /documents 接受包含业务主键的单个对象或数组，PUT 正文主键可省略，提供时必须与 URL 一致。整篇 upsert、幂等 delete、读取已提交的存储字段及整批校验/事务写入。
 - default/full/none/split(...)/xlen(...)/xstep(...) 字段分词、码点长度；`_index.terms/texts` 补充索引，texts 按字段 tokenizer 处理。中文布尔/位置查询、字段查询、词项过滤、有序值等值/范围过滤、单字段排序和分页。默认 AND，自动联合项目有效索引并排除内部日志，结果提供计数估计上下界，不暴露库名。
 - SQLite WAL/FULL 持久队列；SQLite 写事务集中在协调进程，HTTP worker 与 importer 只读元数据。每库一个独立 importer、不同库并行；Xapian 提交与内部检查点同事务，importer 报告提交进度后由协调进程回收队列。失败阻塞该库后续写入，支持状态查看与显式重试。

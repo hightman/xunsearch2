@@ -144,7 +144,8 @@ Reply execute(const Config &config, const Request &request) {
             auto schema = store.project(project);
             auto status = store.project_status(project);
             store.commit();
-            return Reply::data(200, {{"name", project}, {"schema", schema}, {"status", status}});
+            return Reply::data(
+                200, {{"name", project}, {"schema", public_schema(schema)}, {"status", status}});
         }
         if (path.size() == 5 && path[4] == "schema") {
             if (method == "GET")
@@ -174,8 +175,8 @@ Reply execute(const Config &config, const Request &request) {
                 if (body.contains("update")) {
                     object(body["update"]);
                     for (auto it = body["update"].begin(); it != body["update"].end(); ++it) {
-                        keys(it.value(),
-                             {"type", "sortable", "index", "tokenizer", "weight", "index_pos"});
+                        keys(it.value(), {"type", "sortable", "index", "index_field", "tokenizer",
+                                          "weight", "index_pos"});
                         bool found = false;
                         for (auto &field : schema["fields"])
                             if (field["name"] == it.key()) {

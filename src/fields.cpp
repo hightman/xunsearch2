@@ -56,7 +56,7 @@ void validate_value(const Field &field, const json &value) {
         boundaries(text);
         if (field.primary())
             valid_id(text);
-        else if (field.index != "none" && field.tokenizer.kind != TokenKind::Default)
+        else if ((field.self() || field.mixed()) && field.tokenizer.kind != TokenKind::Default)
             tokenize(field.tokenizer, text);
     }
 }
@@ -188,8 +188,13 @@ std::vector<std::string> tokenize(const Tokenizer &tokenizer, const std::string 
     }
     return result;
 }
-json normalize_field(const json &input, unsigned vno) {
-    keys(input, {"name", "type", "sortable", "index", "tokenizer", "weight", "index_pos"});
+json normalize_field(const json &provided, unsigned vno) {
+    object(provided);
+    json input = provided;
+    input.erase("vno");
+    input.erase("prefix");
+    keys(input,
+         {"name", "type", "sortable", "index", "index_field", "tokenizer", "weight", "index_pos"});
     auto name = str(input, "name");
     valid_field_name(name);
     require(!input.contains("type") || input["type"].is_string(), "type must be a string");
@@ -197,46 +202,71 @@ json normalize_field(const json &input, unsigned vno) {
     require(type == "id" || type == "string" || type == "numeric" || type == "title" ||
                 type == "body",
             "Unsupported field type: " + type);
-    for (const auto *key : {"sortable", "index_pos"})
-        require(!input.contains(key) || input[key].is_boolean(),
-                std::string(key) + " must be boolean");
-    json result = {{"name", name},
-                   {"type", type},
-                   {"vno", vno},
-
-                   {"sortable", input.value("sortable", type == "numeric")}};
+    json result = {{"name", name}, {"type", type}, {"vno", vno}};
+    if (type == "id") {
+        keys(input, {"name", "type"});
+        require(vno == 0, "The id field must be the first and only primary key field");
+        result.update({{"sortable", false},
+                       {"index", false},
+                       {"index_field", true},
+                       {"tokenizer", "full"},
+                       {"weight", 0},
+                       {"index_pos", false}});
+        return result;
+    }
+    require(!input.contains("sortable") || input["sortable"].is_boolean(),
+            "sortable must be boolean");
+    result["sortable"] = input.value("sortable", type == "numeric");
     if (type == "numeric") {
-        for (const auto *key : {"index", "tokenizer", "weight", "index_pos"})
+        for (const auto *key : {"index", "index_field", "tokenizer", "weight", "index_pos"})
             require(!input.contains(key), std::string(key) + " is not applicable to numeric");
         return result;
     }
-    require(!input.contains("index") || input["index"].is_string(), "index must be a string");
+    for (const auto *key : {"index", "index_field", "index_pos"})
+        require(!input.contains(key) || input[key].is_boolean(),
+                std::string(key) + " must be boolean");
     require(!input.contains("tokenizer") || input["tokenizer"].is_string(),
             "tokenizer must be a string");
-    auto index = input.value("index", type == "id"      ? std::string("self")
-                                      : type == "title" ? std::string("both")
-                                      : type == "body"  ? std::string("mixed")
-                                                        : std::string("none"));
-    require(index == "none" || index == "self" || index == "mixed" || index == "both",
-            "index must be none, self, mixed or both");
-    auto tokenizer = parse_tokenizer(
-        input.value("tokenizer", type == "id" ? std::string("full") : std::string("default")));
+    auto tokenizer = parse_tokenizer(input.value("tokenizer", std::string("default")));
     require(!input.contains("weight") || (input["weight"].is_number_integer() &&
                                           input["weight"] >= 0 && input["weight"] <= 63),
             "weight must be 0..63");
-    unsigned weight = input.value("weight", type == "id" ? 0 : type == "title" ? 5 : 1);
-    bool positions =
-        input.value("index_pos", type == "title" || type == "body" ||
-                                     (type != "id" && tokenizer.kind == TokenKind::Default));
-    if (type == "id") {
-        require(vno == 0, "The id field must be the first and only primary key field");
-        require(index == "self" && tokenizer.kind == TokenKind::Full && weight == 0 && !positions,
-                "id requires self/full, weight=0, index_pos=false");
-    }
-    result["index"] = index;
+    result["index"] = input.value("index", type == "title" || type == "body");
+    result["index_field"] = input.value("index_field", type == "title");
     result["tokenizer"] = tokenizer.canonical;
-    result["weight"] = weight;
-    result["index_pos"] = positions;
+    result["weight"] = input.value("weight", type == "title" ? 5 : 1);
+    result["index_pos"] = input.value("index_pos", type == "title" || type == "body" ||
+                                                       tokenizer.kind == TokenKind::Default);
+    return result;
+}
+json public_schema(const json &schema) {
+    json result = schema;
+    result.erase("format");
+    result["fields"] = json::array();
+    for (const auto &field : schema.at("fields")) {
+        const unsigned vno = field.at("vno");
+        json compact = field;
+        compact.erase("vno");
+        if (field["type"] == "id") {
+            compact = {{"name", field["name"]}, {"type", "id"}};
+        } else {
+            for (const auto *key :
+                 {"index", "index_field", "tokenizer", "weight", "index_pos", "sortable"}) {
+                if (!compact.contains(key))
+                    continue;
+                auto candidate = compact;
+                candidate.erase(key);
+                if (normalize_field(candidate, vno) == field)
+                    compact = std::move(candidate);
+            }
+        }
+        compact["vno"] = vno;
+        if (field["type"] == "id")
+            compact["prefix"] = "Q";
+        else if (field.value("index_field", false))
+            compact["prefix"] = prefix(vno);
+        result["fields"].push_back(std::move(compact));
+    }
     return result;
 }
 json make_fields(const json &fields, unsigned first_vno, bool project) {
@@ -286,11 +316,13 @@ std::shared_ptr<const FieldPlan> field_plan(const json &schema) {
         f.sortable = item["sortable"];
         if (!f.numeric()) {
             f.index = item["index"];
+            f.index_field = item["index_field"];
             f.weight = item["weight"];
             f.index_pos = item["index_pos"];
             f.tokenizer = parse_tokenizer(item["tokenizer"]);
         } else {
-            f.index = "none";
+            f.index = false;
+            f.index_field = false;
             f.weight = 0;
             f.index_pos = false;
         }
@@ -338,7 +370,7 @@ json encode_document(const std::string &id, const json &values, const json &sche
         object(values["_index"]);
         for (auto it = values["_index"].begin(); it != values["_index"].end(); ++it) {
             const auto &f = plan->at(it.key());
-            require(!f.primary() && !f.numeric() && f.index != "none",
+            require(!f.primary() && !f.numeric() && (f.self() || f.mixed()),
                     "Supplemental indexing requires an indexed string field");
             keys(it.value(), {"terms", "texts"});
             require(!it.value().empty(), "Empty supplemental index entry");

@@ -58,7 +58,7 @@ void index_document(Xapian::WritableDatabase &db, Xapian::TermGenerator &tg, con
             const auto &value = payload["values"][key];
             if (f.primary())
                 doc.add_boolean_term(key_term(value.get<std::string>()));
-            else if (!f.numeric() && f.index != "none")
+            else if (!f.numeric() && (f.self() || f.mixed()))
                 route(f, value.get<std::string>());
             if (f.sortable) {
                 doc.add_value(f.vno, value_encoding(f, value));
@@ -498,7 +498,7 @@ json search(const fs::path &root, const std::string &project, const json &schema
                 require(!filter.contains("value") && !filter.contains("from") &&
                             !filter.contains("to"),
                         "Cannot combine term with value/range");
-                require(f.self(), "term filtering requires index=self or both");
+                require(f.self(), "term filtering requires index_field=true");
                 auto term = str(filter, "term");
                 valid_literal_term(term);
                 condition = Xapian::Query(

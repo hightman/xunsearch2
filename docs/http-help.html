@@ -57,9 +57,9 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
     {"name":"article_id","type":"id"},
     {"name":"title","type":"title"},
     {"name":"body","type":"body"},
-    {"name":"category","index":"self","tokenizer":"full","weight":0},
+    {"name":"category","index":false,"index_field":true,"tokenizer":"full","weight":0},
     {"name":"price","type":"numeric"},
-    {"name":"published","index":"self","tokenizer":"xstep(2,4)","sortable":true,"weight":0}
+    {"name":"published","index":false,"index_field":true,"tokenizer":"xstep(2,4)","sortable":true,"weight":0}
   ]}'</code></pre>
 <p>预期 201，返回 name 与 schema。schema 保留 title/body 别名，同时补齐 index、tokenizer、weight、index_pos、sortable 和只读 vno。首字段必须为唯一的 type=id。重复创建返回 409；已有项目用字段变更接口调整，不能靠再次 PUT 覆盖。</p></div>
 <div class="step"><h3>第二步：提交两篇文档</h3><a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/postDocuments">POST /projects/{project}/documents</a>
@@ -84,28 +84,28 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <section id="field-design"><h2><small>04</small>先明确每个字段做什么</h2>
 <div class="table-wrap"><table><thead><tr><th>业务用途</th><th>推荐声明</th><th>效果</th></tr></thead><tbody>
 <tr><td>业务主键</td><td>type=id</td><td>名称自定、首字段、唯一、整值字段检索，不进入默认全文区。</td></tr>
-<tr><td>标题 / 名称</td><td>type=title</td><td>默认 both、default 分词、weight=5、index_pos=true。</td></tr>
-<tr><td>摘要 / 正文</td><td>type=body</td><td>默认 mixed、default 分词、weight=1、index_pos=true。</td></tr>
-<tr><td>分类 / 状态</td><td>string + self + full + weight=0</td><td>整值字段匹配，不评分；可以使用 filters.term。</td></tr>
-<tr><td>标签串</td><td>string + self + split(,)</td><td>按指定分隔串取词，查询时使用同样规则。</td></tr>
+<tr><td>标题 / 名称</td><td>type=title</td><td>默认 index=true、index_field=true、default 分词、weight=5、index_pos=true。</td></tr>
+<tr><td>摘要 / 正文</td><td>type=body</td><td>默认 index=true、index_field=false、default 分词、weight=1、index_pos=true。</td></tr>
+<tr><td>分类 / 状态</td><td>string + index_field=true + full + weight=0</td><td>整值字段匹配，不评分；可以使用 filters.term。</td></tr>
+<tr><td>标签串</td><td>string + index_field=true + split(,)</td><td>按指定分隔串取词，查询时使用同样规则。</td></tr>
 <tr><td>价格 / 数量 / 时间戳</td><td>numeric</td><td>默认 sortable=true，支持数值等值、范围和排序；不进入词项索引。</td></tr>
-<tr><td>日期字符串</td><td>string + sortable=true</td><td>统一 YYYYMMDD 格式即可按日期顺序比较；需要年/月词项可增加 self + xstep(2,4)。</td></tr>
-<tr><td>详情链接 / 纯展示字段</td><td>string（默认 index=none）</td><td>只保存返回，不建立词项或有序值。</td></tr>
+<tr><td>日期字符串</td><td>string + sortable=true</td><td>统一 YYYYMMDD 格式即可按日期顺序比较；需要年/月词项可增加 index_field=true + xstep(2,4)。</td></tr>
+<tr><td>详情链接 / 纯展示字段</td><td>string（默认 index=false、index_field=false）</td><td>只保存返回，不建立词项或有序值。</td></tr>
 <tr><td>只索引而不返回原值</td><td>原值省略或 null，使用 _index</td><td>补充文本走目标 tokenizer；非 null 原值则始终保存返回。</td></tr>
 </tbody></table></div>
 <p>没有自动布尔转换：状态可以约定为字符串 Y/N 或 on/off。不要给 numeric 发送 true、"100" 等非数值。数组、多值字段和嵌套业务对象尚未支持。</p>
 <p><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/createProject">PUT /projects/{project}</a><a class="api-link" href="/docs/api/#/%E5%AD%97%E6%AE%B5/getSchema">GET /projects/{project}/schema</a></p></section>
 <section id="field-types"><h2><small>05</small>基础类型与默认值别名</h2>
 <div class="table-wrap"><table><thead><tr><th>type</th><th>接受的业务值</th><th>默认行为</th></tr></thead><tbody>
-<tr><td>id</td><td>非空 UTF-8 字符串，1～180 字节，无控制字符。</td><td>必须首位且唯一；self/full、weight=0、index_pos=false；sortable=false，可单独开启 sortable。</td></tr>
-<tr><td>string</td><td>字符串；省略 type 时使用此类型。</td><td>index=none、tokenizer=default、weight=1、sortable=false。default 分词默认 index_pos=true，规则分词默认 false。</td></tr>
+<tr><td>id</td><td>非空 UTF-8 字符串，1～180 字节，无控制字符。</td><td>必须首位且唯一；仅允许 name/type 配置，其他属性不可覆盖。GET 额外返回只读 vno=0、prefix=Q，回传时忽略。</td></tr>
+<tr><td>string</td><td>字符串；省略 type 时使用此类型。</td><td>index=false、index_field=false、tokenizer=default、weight=1、sortable=false。default 分词默认 index_pos=true，规则分词默认 false。</td></tr>
 <tr><td>numeric</td><td>有限 JSON 数值。</td><td>sortable=true；不接受 index/tokenizer/weight/index_pos。</td></tr>
-<tr><td>title</td><td>与 string 相同。</td><td>string 的默认值别名：both、default、weight=5、index_pos=true。</td></tr>
-<tr><td>body</td><td>与 string 相同。</td><td>string 的默认值别名：mixed、default、weight=1、index_pos=true。</td></tr>
+<tr><td>title</td><td>与 string 相同。</td><td>string 的默认值别名：index=true、index_field=true、default、weight=5、index_pos=true。</td></tr>
+<tr><td>body</td><td>与 string 相同。</td><td>string 的默认值别名：index=true、index_field=false、default、weight=1、index_pos=true。</td></tr>
 </tbody></table></div>
 <h3>别名先展开默认值，再应用显式属性</h3>
 <pre><code>{"name":"subject","type":"title","weight":3,"index_pos":false}
-{"name":"summary","type":"body","index":"self"}
+{"name":"summary","type":"body","index":false,"index_field":true}
 {"name":"code","type":"title","tokenizer":"full"}</code></pre>
 <p>第一项实际使用权重 3 且不保存位置；第二项只建立字段检索；第三项保持 title 的 index_pos=true，虽然显式换成了 full。title/body 不限各一个，不绑定字段名字、特殊 vno、专属存储位置或摘要截取。</p>
 <h3>numeric 的存储原值与有序编码</h3>
@@ -116,24 +116,26 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <div class="table-wrap"><table><thead><tr><th>属性</th><th>用途 / 默认值</th><th>限制</th></tr></thead><tbody>
 <tr><td>name</td><td>业务字段名；必填。</td><td>1～64 个 a-z、0-9、-、_；<strong>禁止以 _ 开头</strong>，项目内唯一。</td></tr>
 <tr><td>type</td><td>默认 string；title/body 是可覆盖预设。</td><td>首字段必须且只能有一个 id；不接受旧 text/keyword/integer/float/boolean。</td></tr>
-<tr><td>index</td><td>none/self/mixed/both。</td><td>普通 string 默认 none；title 为 both，body 为 mixed；id 固定 self，numeric 禁止配置。</td></tr>
+<tr><td>index</td><td>布尔值，参与无字段的默认检索。</td><td>string 默认 false，title/body 默认 true；与 index_field 独立，不是总开关。id/numeric 禁止配置。</td></tr>
+<tr><td>index_field</td><td>布尔值，建立字段词项。</td><td>string/body 默认 false，title 默认 true；支持字段名:词的检索。id 固定 true 但不接受覆盖，numeric 禁止配置。</td></tr>
 <tr><td>tokenizer</td><td>字符串定义，默认 default。</td><td>id 固定 full，numeric 禁止配置；规则详见下一章。</td></tr>
 <tr><td>weight</td><td>0～63。通常 1，title 默认 5。</td><td>id 固定 0；numeric 禁止配置。0 不评分，不会自动改变 index_pos。</td></tr>
 <tr><td>index_pos</td><td>是否保存词位置。</td><td>title/body 默认 true，允许显式覆盖；普通 default 分词默认 true，规则分词默认 false。id 固定 false，numeric 禁止配置。</td></tr>
 <tr><td>sortable</td><td>是否建立有序值，供等值、范围和排序。</td><td>numeric 默认 true，其余默认 false。与词项索引、原值返回独立。</td></tr>
-<tr><td>vno</td><td>服务端固定分配的内部字段序号。</td><td>只读，创建/更新不能提供。首字段为 0，后续追加；当前最多 256 字段（含主键）；mixed 区最多 16 种不同的 tokenizer 配置。</td></tr>
+<tr><td>vno</td><td>服务端固定分配的内部字段序号。</td><td>只读，回传时自动忽略。首字段为 0，后续追加；当前最多 256 字段（含主键）；默认检索最多 16 种不同 tokenizer 配置。</td></tr>
 </tbody></table></div>
 <h3 id="stored-search">不再提供 stored 配置</h3>
 <p><strong>所有已提交且非 null 的业务值都保存并返回。</strong>原值放在 Xapian 的文档数据 set_data；sortable 开启时另写有序编码，不用于还原返回原值。以下三项可以独立组合：</p>
 <div class="table-wrap"><table><thead><tr><th>原值与配置</th><th>结果返回</th><th>可用能力</th></tr></thead><tbody>
-<tr><td>非 null，index=none，sortable=false</td><td>返回原值</td><td>纯存储展示。</td></tr>
-<tr><td>非 null，index=self/both</td><td>返回原值</td><td>字段词项查询；both 还参与默认全文。</td></tr>
+<tr><td>非 null，index=false、index_field=false，sortable=false</td><td>返回原值</td><td>纯存储展示。</td></tr>
+<tr><td>非 null，index_field=true</td><td>返回原值</td><td>字段词项查询；index=true 时同时参与默认全文。</td></tr>
 <tr><td>非 null，sortable=true</td><td>返回原值</td><td>有序值等值/范围过滤及排序。</td></tr>
 <tr><td>原值 null/省略，_index 提供 texts/terms</td><td>不返回该字段原值</td><td>仅建立补充词项；不会因此生成该字段有序值。</td></tr>
 </tbody></table></div>
 <h3 id="slot">vno、字段 prefix 与有序值</h3>
-<p>vno 创建时分配并持久化在 SQLite 项目 schema 中，名称是对外标识。字段改名保留 vno。只有 self/both 建立带内部字段 prefix 的词项；mixed 使用无字段词项。是否产生 prefix 与原值存储位置无关。</p>
+<p>vno 创建时分配并持久化在 SQLite 项目 schema 中，名称是对外标识。字段改名保留 vno。index_field=true 建立带字段 prefix 的词项；index=true 建立无字段词项。是否产生 prefix 与原值存储位置无关。</p>
 <p>sortable=true 时用同一 vno 作为内部 value slot。即使 sortable=false 也先分配稳定编号，但不会为该文档写入有序值。字段 prefix 使用 A～P 表示 vno 的十六进制位，低位在前，例如 vno=1 为 B、16 为 AB、255 为 PP，最多两个字节。业务主键词项使用独立的 Q 前缀，保留 ID 大小写；Z 留给词干词项。普通词项先转小写，再添加大写字段前缀。补充索引使用字段名指定目标，不需要手工添加 prefix。</p>
+<p>GET 项目的 schema.fields 省略默认配置，同时返回只读 vno；建立字段索引时返回 prefix，主键为 Q，不适用时省略而非 null。只读 vno/prefix 回传时忽略，其余未知配置仍报错。id 只能配置 name/type；numeric 只能配置 name/type/sortable。</p>
 <h3 id="id-field">主键字段可以叫 article_id、sku 等</h3>
 <p>主键是 schema 首个 type=id 业务字段，不要求名为 id。POST 每篇必须提供它；PUT 正文可省略该字段，由 URL 主键值补入，填写则必须完全一致。主键区分大小写，"P1" 与 "p1" 是不同文档。当前结果顶层 id 仍是统一元信息，fields 中按业务名称返回。</p>
 <h3>位置与评分分别控制</h3>
@@ -157,7 +159,7 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <p>普通字符串的词项统一 Unicode 小写，主键除外；业务原值与字符串有序值不改大小写。词项不能包含控制字符，单个规则词/补充词最多 180 UTF-8 字节，每字段每段最多 16384 个规则 token；原值上限 256 KiB。长正文宜用 default，不宜 full。</p>
 <h3>字段查询与默认全文查询</h3>
 <p>字段查询的规则与索引一致，例如 tags:red,blue 会用 split(,) 得到两个词并按 AND 匹配。含冒号、空格、括号的整体输入可写 <code>tags:"a:b"</code>。默认分词字段仍支持其正常布尔和位置语法。</p>
-<p>规则分词字段若进入 mixed/both，无字段查询会为这些分词规则与默认链路构造可匹配的候选条件；不会把规则词强制再过一次 scws2。带引号的无字段短语仍按默认文本查询的位置语义处理，不应把规则词列表当成原始句子。</p>
+<p>规则分词字段若设置 index=true，无字段查询会为这些分词规则与默认链路构造可匹配的候选条件；不会把规则词强制再过一次 scws2。带引号的无字段短语仍按默认文本查询的位置语义处理，不应把规则词列表当成原始句子。</p>
 <h3>补充索引使用相同 tokenizer</h3>
 <p><code>_index.field.texts</code> 使用目标字段的 tokenizer、index、weight、index_pos；只有目标 tokenizer=default 时才走默认 scws2。<code>_index.field.terms</code> 直接添加词，不再切分，不产生位置；详见写入章节。</p>
 <h3>与旧版的区别</h3>
@@ -168,11 +170,11 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <pre><code>curl -X PATCH http://127.0.0.1:8380/api/v1/projects/catalog/schema \
   -H 'Content-Type: application/json' \
   -d '{"rename":{"title":"subject"},
-       "add":[{"name":"tags","index":"self","tokenizer":"split(,)","weight":0}]}'</code></pre>
+       "add":[{"name":"tags","index":false,"index_field":true,"tokenizer":"split(,)","weight":0}]}'</code></pre>
 <p>subject 保留原 title 的 vno，旧文档直接按新名字返回/查询，旧名字不再接受。主键字段也可改名而不改变文档身份。新增字段分配新编号，不自动为旧文档补齐数据。后续示例以创建时的 title 为名；若已经执行改名，请相应替换为 subject。</p>
 <h3>别名修改比较有效行为</h3>
 <pre><code>{"update":{"subject":{"type":"string"}}}</code></pre>
-<p>update 是针对当前有效配置的部分更新，未给出的属性保持现值；因此把 title 别名改成 string 可保留原 weight=5、both、index_pos=true，不会自动套回 string 默认值。仅类型标签变化且有效行为相同可立即更新。不能因为改名为 title/body 就绕过重建。</p>
+<p>update 是针对当前有效配置的部分更新，未给出的属性保持现值；因此把 title 别名改成 string 可保留原 weight=5、index=true、index_field=true、index_pos=true，不会自动套回 string 默认值。仅类型标签变化且有效行为相同可立即更新。不能因为改名为 title/body 就绕过重建。</p>
 <div class="table-wrap"><table><thead><tr><th>变化</th><th>本版本行为</th></tr></thead><tbody>
 <tr><td>新增字段 / 字段改名</td><td>支持。新增无回填，改名不重建。</td></tr>
 <tr><td>只改变 title/body/string 别名标签，有效配置相同</td><td>支持，vno 不变。</td></tr>
@@ -199,7 +201,7 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <pre><code>{"article_id":"p3","title":"原始标题","tags":null,
  "_index":{"title":{"terms":["金陵",{"term":"nanjing","weight":2}]},
            "tags":{"texts":["red,blue"]}}}</code></pre>
-<p>tags 示例须先创建对应的 self + split(,) 字段。补充目标必须是已声明、index 非 none 的普通 string/title/body 字段，不能是 id/numeric。terms 最多 1024 项，texts 最多 64 段；仍受整个请求体 1 MiB 限制。_index 及其内容不返回，其他未知 _ 属性报错，业务字段禁止以 _ 开头。</p>
+<p>tags 示例须先创建对应的 index_field=true + split(,) 字段。补充目标必须是已声明、至少开启 index 或 index_field 的普通 string/title/body 字段，不能是 id/numeric。terms 最多 1024 项，texts 最多 64 段；仍受整个请求体 1 MiB 限制。_index 及其内容不返回，其他未知 _ 属性报错，业务字段禁止以 _ 开头。</p>
 <h3>原子批量、可见性与恢复</h3>
 <p>整批先校验再一次性入队，任一条无效则整批拒绝；原值和补充索引在同一 Xapian 事务中应用。202 表示持久接收，未保证立即可检索。多个独立请求无跨请求原子性，尚未做独立请求组提交。顺序以协调进程接受的序号为准，重复主键后写覆盖前写；批内按数组顺序。</p>
 <p>队列会回收，不是永久原文。全量重建时调用方必须重传业务原值和补充索引。传输超时/中断后的写入结果可能未知，服务端不自动重放，也尚无持久幂等键。</p>
@@ -217,7 +219,7 @@ curl -X DELETE http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code>
 {"query":"title:\"南京大桥\""}
 {"query":"published:2026"}
 {"query":""}</code></pre>
-<p>每行是独立请求体。默认 AND；空/省略 query 匹配全部可见文档。字段查询要求 self/both，mixed/none 或 numeric 的字段前缀返回 400，而非悄悄当成默认全文。主键字段使用精确原值，其他词项统一 Unicode 小写。</p>
+<p>每行是独立请求体。默认 AND；空/省略 query 匹配全部可见文档。字段查询要求 index_field=true，未开启字段索引或 numeric 的字段前缀返回 400，而非悄悄当成默认全文。主键字段使用精确原值，其他词项统一 Unicode 小写。</p>
 <p>规则字段的完整参数可用引号包裹，例如 <code>tags:"red,blue"</code>；按目标 tokenizer 拆分后 AND 匹配。default 字段的引号是位置短语语义，需 index_pos=true；NEAR/ADJ 也依赖位置。短语不是任意原文子串搜索。</p>
 <h3>filters：每项选择 term、value 或范围</h3>
 <pre><code>{"query":"南京","filters":[
@@ -226,7 +228,7 @@ curl -X DELETE http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code>
   {"field":"published","value":"20261128"}
 ]}</code></pre>
 <div class="table-wrap"><table><thead><tr><th>条件</th><th>含义与依赖</th></tr></thead><tbody>
-<tr><td>term</td><td>单个确定词项，不再次分词，要求 self/both。常用于分类、标签、目录层级与补充词。</td></tr>
+<tr><td>term</td><td>单个确定词项，不再次分词，要求 index_field=true。常用于分类、标签、目录层级与补充词。</td></tr>
 <tr><td>value</td><td>整字段有序值等值比较，要求 sortable=true。不从分词后的 token 猜原值。</td></tr>
 <tr><td>from / to</td><td>有序值范围，包含边界，可仅传一端；要求 sortable=true。</td></tr>
 </tbody></table></div>
@@ -325,7 +327,7 @@ export XS_ADMIN_PASSWORD='替换为你的口令'
 <p>不设置时默认不启用鉴权；启用需要同时提供用户与口令。当前只实现全局 Basic，项目级权限尚未实现。在 Swagger UI 点击 Authorize 可填写凭据，页面不持久保存授权。Basic 不加密网络链路，跨不可信网络时需另行提供加密入口。</p>
 <h3>常见问题怎么查</h3>
 <div class="table-wrap"><table><thead><tr><th>现象</th><th>检查与处理</th></tr></thead><tbody>
-<tr><td>写入 202，但搜不到</td><td>先<a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">查项目状态</a>，确认 error 为空、导入进度追上；再检查目标字段index 是否包含 mixed/both，以及查询是否应改用词项过滤或有序值条件。</td></tr>
+<tr><td>写入 202，但搜不到</td><td>先<a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">查项目状态</a>，确认 error 为空、导入进度追上；再检查目标字段是否开启 index=true，以及查询是否应改用词项过滤或有序值条件。</td></tr>
 <tr><td>返回结果少了某字段</td><td><a href="/docs/api/#/%E5%AD%97%E6%AE%B5/getSchema">读取 schema</a>确认写入时没有省略该字段、传 null 或用整篇覆盖把它删掉；_index 内容本来就不作为原值返回。新增字段不会自动回填。</td></tr>
 <tr><td>400 / invalid_request</td><td>检查字段名、类型、未知属性和请求形状。检查 tokenizer 参数、字段数组、数值字符串、只读 vno 和已移除属性。</td></tr>
 <tr><td>401</td><td>核对全局 Basic 凭据；在 Swagger UI 中重新 Authorize。</td></tr>
@@ -346,7 +348,7 @@ export XS_ADMIN_PASSWORD='替换为你的口令'
 <p>上述字节预算是逻辑内容预算，不是进程 RSS 上限。JSON 解析、Xapian、词典、线程栈和网络缓冲还会使用额外内存。</p>
 <h3>尚未实现的主要能力</h3>
 <p>字段类型变更/删除及待生效 schema；多值数组；项目删除；同义词和项目词典管理；高亮/摘要、facets/collapse、地理与多字段排序；热搜/建议/拼音；自动归档和查询日志生产；项目级权限；持久请求幂等键与每查询硬超时。</p>
-<p>已恢复 id/title/body 的声明方式与 self/mixed/both/none，tokenizer 与 index_pos/weight 独立。旧 phrase 对应位置能力，旧 cutlen 摘要截取、任意 SDK 自定义 tokenizer 和正则切词仍未迁移；不要直接发送旧 INI 配置。</p>
+<p>字段支持 id/string/numeric/title/body；index 与 index_field 独立，tokenizer、index_pos、weight、sortable 分别控制相应能力。摘要截取、任意自定义 tokenizer 和正则切词尚未实现。</p>
 <p>已完成本机功能、并发与恢复测试，但尚未验证生产规模、Linux 长期负载、真实断电和各类文件系统故障。实际部署容量需要用自己的文档、查询和硬件测量。</p>
 </section>
 <footer>接口参数以当前服务的 <a href="/openapi.json">OpenAPI 规范</a>与实现为准。遇到操作问题，可从对应章节的 API 链接打开 Swagger UI，查看请求与响应。</footer>

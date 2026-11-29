@@ -103,9 +103,10 @@
                   },
                   {
                     "name": "category",
-                    "index": "self",
+                    "index": false,
                     "tokenizer": "full",
-                    "weight": 0
+                    "weight": 0,
+                    "index_field": true
                   },
                   {
                     "name": "price",
@@ -113,10 +114,11 @@
                   },
                   {
                     "name": "published",
-                    "index": "self",
+                    "index": false,
                     "tokenizer": "xstep(2,4)",
                     "sortable": true,
-                    "weight": 0
+                    "weight": 0,
+                    "index_field": true
                   }
                 ]
               }
@@ -256,9 +258,10 @@
                 "add": [
                   {
                     "name": "tags",
-                    "index": "self",
+                    "index": false,
                     "tokenizer": "split(,)",
-                    "weight": 0
+                    "weight": 0,
+                    "index_field": true
                   }
                 ],
                 "rename": {
@@ -945,28 +948,22 @@
               "body"
             ],
             "default": "string",
-            "description": "首字段必须为唯一的 id；title/body 是 string 的默认值别名，可显式覆盖其他属性。"
+            "description": "id 必须为第一项且唯一，只允许 name/type；numeric 只允许 name/type/sortable。title/body 为可覆盖默认值别名。"
           },
           "index": {
-            "type": "string",
-            "enum": [
-              "none",
-              "self",
-              "mixed",
-              "both"
-            ],
-            "description": "仅字符串可配置。string 默认 none，title 默认 both，body 默认 mixed，id 固定 self；numeric 禁止此属性。"
+            "type": "boolean",
+            "description": "参与不指定字段的默认检索；string 默认 false，title/body 默认 true。与 index_field 独立。"
           },
           "tokenizer": {
             "type": "string",
             "example": "split(,)",
-            "description": "字符串规则：default/full/none/split(分隔串)/xlen(长度)/xstep(步长,起始长度)。省略为 default；id 固定 full。参数按 Unicode 码点，split 保留参数空白。"
+            "description": "default/full/none/split(分隔串)/xlen(长度)/xstep(步长,起始长度)。参数长度按 Unicode 码点；仅 string/title/body 可配置。"
           },
           "weight": {
             "type": "integer",
             "minimum": 0,
             "maximum": 63,
-            "description": "仅字符串词项评分权重。通常默认 1，title 默认 5，id 固定 0。0 不贡献评分，但不会自动关闭 index_pos。"
+            "description": "索引时的词频权重，通常默认 1、title 默认 5；不是查询时的额外倍率。0 不自动关闭 index_pos。id/numeric 不允许配置。"
           },
           "index_pos": {
             "type": "boolean",
@@ -974,14 +971,30 @@
           },
           "sortable": {
             "type": "boolean",
-            "description": "建立有序值，供等值/范围条件和排序。numeric 默认 true，其他默认 false。结果始终从 get_data 返回非 null 业务原值，不反解有序编码。"
+            "description": "建立有序值，支持比较、范围过滤和排序。numeric 默认 true、string/title/body 默认 false；id 禁止配置。"
+          },
+          "index_field": {
+            "type": "boolean",
+            "description": "建立带字段前缀的词项，支持字段检索；string/body 默认 false，title 默认 true。"
+          },
+          "vno": {
+            "type": "integer",
+            "readOnly": true,
+            "minimum": 0,
+            "maximum": 255,
+            "description": "服务端分配的字段序号；回传时忽略。"
+          },
+          "prefix": {
+            "type": "string",
+            "readOnly": true,
+            "description": "实际字段词项前缀；主键为 Q，普通字段为 A～P 编码；无字段词项时省略。回传时忽略。"
           }
         },
         "required": [
           "name"
         ],
         "additionalProperties": false,
-        "description": "无 stored/search/comparable/with_pos/positions 配置。所有已提交的非 null 业务值均保存并可返回。默认值先按 type 展开，再应用显式属性；返回保留 title/body 别名。"
+        "description": "id 只允许 name/type；numeric 只允许 name/type/sortable；只读 vno/prefix 回传忽略。其他配置严格校验。所有非 null 原值保存返回。"
       },
       "CreateProject": {
         "type": "object",
@@ -1107,7 +1120,7 @@
           },
           "term": {
             "type": "string",
-            "description": "已确定的单个词项，不再分词，要求 index=self/both。id 精确区分大小写，其他词项统一 Unicode 小写。"
+            "description": "已确定的单个词项，不再分词，要求 index_field=true。id 精确区分大小写，其他词项统一 Unicode 小写。"
           }
         },
         "required": [
@@ -1226,28 +1239,22 @@
               "body"
             ],
             "default": "string",
-            "description": "首字段必须为唯一的 id；title/body 是 string 的默认值别名，可显式覆盖其他属性。"
+            "description": "id 必须为第一项且唯一，只允许 name/type；numeric 只允许 name/type/sortable。title/body 为可覆盖默认值别名。"
           },
           "index": {
-            "type": "string",
-            "enum": [
-              "none",
-              "self",
-              "mixed",
-              "both"
-            ],
-            "description": "仅字符串可配置。string 默认 none，title 默认 both，body 默认 mixed，id 固定 self；numeric 禁止此属性。"
+            "type": "boolean",
+            "description": "参与不指定字段的默认检索；string 默认 false，title/body 默认 true。与 index_field 独立。"
           },
           "tokenizer": {
             "type": "string",
             "example": "split(,)",
-            "description": "字符串规则：default/full/none/split(分隔串)/xlen(长度)/xstep(步长,起始长度)。省略为 default；id 固定 full。参数按 Unicode 码点，split 保留参数空白。"
+            "description": "default/full/none/split(分隔串)/xlen(长度)/xstep(步长,起始长度)。参数长度按 Unicode 码点；仅 string/title/body 可配置。"
           },
           "weight": {
             "type": "integer",
             "minimum": 0,
             "maximum": 63,
-            "description": "仅字符串词项评分权重。通常默认 1，title 默认 5，id 固定 0。0 不贡献评分，但不会自动关闭 index_pos。"
+            "description": "索引时的词频权重，通常默认 1、title 默认 5；不是查询时的额外倍率。0 不自动关闭 index_pos。id/numeric 不允许配置。"
           },
           "index_pos": {
             "type": "boolean",
@@ -1255,7 +1262,11 @@
           },
           "sortable": {
             "type": "boolean",
-            "description": "建立有序值，供等值/范围条件和排序。numeric 默认 true，其他默认 false。结果始终从 get_data 返回非 null 业务原值，不反解有序编码。"
+            "description": "建立有序值，支持比较、范围过滤和排序。numeric 默认 true、string/title/body 默认 false；id 禁止配置。"
+          },
+          "index_field": {
+            "type": "boolean",
+            "description": "建立带字段前缀的词项，支持字段检索；string/body 默认 false，title 默认 true。"
           }
         },
         "additionalProperties": false,

@@ -18,12 +18,12 @@ void valid_literal_term(const std::string &term);
 std::string key_term(const std::string &id);
 std::string presence_term(unsigned vno);
 struct Field {
-    std::string name, type, index;
+    std::string name, type;
     unsigned vno = 0, weight = 1;
-    bool sortable = false, index_pos = true;
+    bool sortable = false, index_pos = true, index = false, index_field = false;
     Tokenizer tokenizer;
-    bool self() const { return index == "self" || index == "both"; }
-    bool mixed() const { return index == "mixed" || index == "both"; }
+    bool self() const { return index_field; }
+    bool mixed() const { return index; }
     bool numeric() const { return type == "numeric"; }
     bool primary() const { return type == "id"; }
 };
@@ -34,5 +34,6 @@ struct FieldPlan {
 };
 std::shared_ptr<const FieldPlan> field_plan(const json &schema);
 json normalize_field(const json &input, unsigned vno);
+json public_schema(const json &schema);
 bool same_field_behavior(json left, json right);
 } // namespace xs
