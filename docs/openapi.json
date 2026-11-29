@@ -1316,7 +1316,9 @@
               "normal",
               "rebuilding",
               "finishing",
-              "canceling"
+              "canceling",
+              "archiving",
+              "publishing"
             ]
           },
           "accepted": {
@@ -1419,6 +1421,45 @@
                 }
               }
             }
+          },
+          "archive": {
+            "type": "object",
+            "description": "实时库最后一次已确认提交的统计；归档达到任一启用阈值时调度，due 不表示已有执行名额。容量为原生索引文件字节数，空库不自动归档。",
+            "properties": {
+              "due": {
+                "type": "boolean"
+              },
+              "count": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "realtime_documents": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "realtime_bytes": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0
+              },
+              "limits": {
+                "type": "object",
+                "properties": {
+                  "documents": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  },
+                  "bytes": {
+                    "type": "integer",
+                    "format": "int64",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
           }
         },
         "required": [
@@ -1427,7 +1468,8 @@
           "applied",
           "error",
           "pending",
-          "import_trigger"
+          "import_trigger",
+          "archive"
         ]
       }
     }

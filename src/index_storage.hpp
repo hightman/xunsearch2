@@ -23,6 +23,7 @@ bool pending_write(const fs::path &directory, const json &state);
 void replace_synonyms(Xapian::WritableDatabase &target, const std::vector<fs::path> &sources);
 json rebuild_publication(Store &store, const json &state, const std::string &delta_id,
                          std::int64_t sequence);
+json archive_publication(Store &store, const json &state);
 json reset_publication(Store &store, const json &state, const std::string &delta_id,
                        const json &schema, const fs::path &directory);
 void move_publication(const ProjectDirectory &directory, const fs::path &path, const json &plan,

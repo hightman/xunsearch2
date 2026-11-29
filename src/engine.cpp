@@ -14,8 +14,39 @@
 #include <set>
 #include <map>
 #include <cctype>
+#include <thread>
+#include <condition_variable>
 namespace xs {
 namespace {
+// Compaction can spend a long time inside one native table. Directory/owner loss
+// stops the child even when Xapian has not reached its next progress callback.
+class CompactOwnerWatch {
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    bool stop_ = false;
+    std::thread thread_;
+
+  public:
+    CompactOwnerWatch(const ProjectDirectory &directory, int owner)
+        : thread_([this, &directory, owner] {
+              std::unique_lock<std::mutex> lock(mutex_);
+              while (!changed_.wait_for(lock, std::chrono::milliseconds(100),
+                                        [this] { return stop_; })) {
+                  lock.unlock();
+                  if (getppid() != owner || !directory.current())
+                      _exit(0);
+                  lock.lock();
+              }
+          }) {}
+    ~CompactOwnerWatch() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stop_ = true;
+        }
+        changed_.notify_all();
+        thread_.join();
+    }
+};
 class TokenFieldProcessor : public Xapian::FieldProcessor {
     Field field_;
     std::shared_ptr<const std::map<std::string, std::string>> raw_;
@@ -263,7 +294,7 @@ json stored_fields(const json &data, const json &schema) {
 } // namespace
 int run_importer(const fs::path &root, const std::string &project, const std::string &name,
                  std::int64_t epoch, const std::string &identity, int owner,
-                 const std::string &writer_nonce) {
+                 const std::string &writer_nonce, bool archive_requested) {
     valid_name(project);
     valid_name(name);
     if (getppid() != owner)
@@ -332,6 +363,66 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
             auto state = store.database(project, name);
             if (state["layout"].contains("publication")) {
                 publish(state["layout"]["publication"]);
+                continue;
+            }
+            if (archive_requested && state["mode"] == "normal") {
+                auto started = rpc("begin_archive", 0);
+                archive_requested = false;
+                if (!started.value("skipped", false))
+                    state = store.database(project, name);
+            }
+            if (state["mode"] == "archiving") {
+                const auto job = state["layout"]["archive_job"];
+                const auto output = prepared_path(str(job, "archive"));
+                bool ready = false;
+                try {
+                    if (index_identity(output) == job["archive"])
+                        ready =
+                            Xapian::Database(output.string()).get_metadata("xs.compact_ready") ==
+                            "1";
+                } catch (const Xapian::Error &) {
+                }
+                if (!ready) {
+                    if (!current())
+                        break;
+                    fs::remove_all(output);
+                    Xapian::Database source;
+                    for (const auto &component : online_components(state))
+                        source.add_database(
+                            Xapian::Database(locate_index(".", component).string()));
+                    class CheckedCompactor : public Xapian::Compactor {
+                        std::function<bool()> current_;
+
+                      public:
+                        explicit CheckedCompactor(std::function<bool()> check)
+                            : current_(std::move(check)) {}
+                        void set_status(const std::string &, const std::string &) override {
+                            if (!current_())
+                                throw std::runtime_error("Archive owner or project was removed");
+                        }
+                    } compactor(current);
+                    {
+                        CompactOwnerWatch watch(directory, owner);
+                        source.compact(output.string(), 0, 0, compactor);
+                    }
+                    if (!current())
+                        break;
+                    {
+                        Xapian::WritableDatabase target(output.string(), Xapian::DB_OPEN);
+                        target.set_metadata("xs.index_id", str(job, "archive"));
+                        target.set_metadata("xs.generation",
+                                            std::to_string(job["generation"].get<int>()));
+                        target.set_metadata("xs.applied",
+                                            std::to_string(job["sequence"].get<std::int64_t>()));
+                        target.set_metadata("xs.compact_ready", "1");
+                        target.commit();
+                    }
+                    sync_index_directory(".");
+                }
+                create_index(prepared_path(str(job, "delta")), str(job, "delta"),
+                             job["generation"].get<int>(), job["sequence"].get<std::int64_t>());
+                auto prepared = rpc("prepare_archive", job["sequence"].get<std::int64_t>());
+                publish(prepared.at("publication"));
                 continue;
             }
             json jobs = json::array();
@@ -468,7 +559,15 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
                 db.commit_transaction();
                 clear_journal(name + ".pending");
             }
-            rpc("applied", last);
+            json extra = json::object();
+            if (online) {
+                std::int64_t bytes = 0;
+                for (const auto &item : fs::directory_iterator(path))
+                    if (item.is_regular_file() && !item.is_symlink())
+                        bytes += item.file_size();
+                extra["metrics"] = {{"documents", db.get_doccount()}, {"bytes", bytes}};
+            }
+            rpc("applied", last, extra);
         }
         close(lock);
         return 0;

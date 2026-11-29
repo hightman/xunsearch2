@@ -730,7 +730,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(response['status'], 200)
         self.assertTrue(response['obsolete'])
         self.assertEqual(self.status(), before)
-        stale = subprocess.run([BINARY, '--import', self.temp.name, 'demo', 'db', '0', old_identity, str(os.getpid()), '0' * 32],
+        stale = subprocess.run([BINARY, '--import', self.temp.name, 'demo', 'db', '0', old_identity, str(os.getpid()), '0' * 32, 'import'],
                                capture_output=True, timeout=10)
         self.assertEqual(stale.returncode, 0, stale.stderr)
         self.put('new', {'title': '新的项目实例'})
@@ -1237,6 +1237,187 @@ class Integration(unittest.TestCase):
         self.service.request("POST", self.base + "/retry", {}, 202)
         self.wait()
         self.assertEqual(len(self.query("失败后重试")["hits"]), 1)
+
+
+class AutoArchive(unittest.TestCase):
+    base = '/api/v1/projects/demo'
+    status = Integration.status
+    put = Integration.put
+    query = Integration.query
+
+    def start(self, *options):
+        self.temp = tempfile.TemporaryDirectory(prefix='xs2-archive-')
+        self.addCleanup(self.temp.cleanup)
+        self.service = Service(self.temp.name, '--import-idle-ms', '0', *options)
+        self.addCleanup(lambda: self.service.stop())
+        self.service.request('PUT', self.base, {'fields': FIELDS}, 201)
+        self.project = Path(self.temp.name) / 'projects/demo'
+
+    def restart(self, *options):
+        self.service.stop()
+        self.service = Service(self.temp.name, '--import-idle-ms', '0', *options)
+
+    def wait(self, archives=0):
+        until = time.monotonic() + 20
+        while time.monotonic() < until:
+            state = self.status()
+            self.assertFalse(state['error'], state)
+            if state['applied'] >= state['accepted'] and state['mode'] == 'normal' and state['archive']['count'] >= archives:
+                return state
+            time.sleep(.03)
+        self.fail(str(state))
+
+    def native(self, name):
+        result = subprocess.run([str(Path(BINARY).parent / 'index_fixture'), 'read', str(self.project / name)],
+                                check=True, capture_output=True, timeout=10)
+        return json.loads(result.stdout)
+
+    def test_first_and_successive_compaction_preserve_unique_ids_and_synonyms(self):
+        self.start('--archive-documents', '3', '--archive-bytes', '0')
+        self.assertFalse((self.project / 'db_a').exists())
+        subprocess.run([str(Path(BINARY).parent / 'index_fixture'), 'write', str(self.project / 'db'), '{"phone":["mobile"]}'], check=True, capture_output=True)
+        self.service.request('POST', self.base + '/documents', [{'id': x, 'title': 'first ' + x} for x in 'abc'], 202)
+        self.wait(1)
+        self.assertEqual(self.native('db_a'), {'documents': 3, 'synonyms': {'phone': ['mobile']}})
+        self.assertEqual(self.native('db')['documents'], 0)
+        self.put('a', {'title': 'replacement'})
+        self.service.request('DELETE', self.base + '/documents/b', {}, 202)
+        self.service.request('POST', self.base + '/documents', [{'id': x, 'title': 'next ' + x} for x in 'de'], 202)
+        self.wait(2)
+        self.assertEqual({hit['id'] for hit in self.query()['hits']}, set('acde'))
+        self.assertEqual(self.query('first a')['hits'], [])
+        self.assertEqual(self.native('db_a'), {'documents': 4, 'synonyms': {'phone': ['mobile']}})
+        self.assertEqual(self.native('db')['documents'], 0)
+
+    def test_byte_threshold_disable_and_configuration_after_restart(self):
+        self.start('--archive-documents', '0', '--archive-bytes', '1')
+        self.put('a', {'title': 'capacity trigger'})
+        self.wait(1)
+        self.restart('--archive-documents', '0', '--archive-bytes', '0')
+        self.put('b', {'title': 'retained realtime'})
+        self.put('c', {'title': 'retained realtime'})
+        state = self.wait(1)
+        self.assertEqual(state['archive']['realtime_documents'], 2)
+        self.assertGreater(state['archive']['realtime_bytes'], 0)
+        self.assertFalse(state['archive']['due'])
+        time.sleep(1.3)
+        self.assertEqual(self.status()['archive']['count'], 1)
+        self.restart('--archive-documents', '2', '--archive-bytes', '0')
+        self.wait(2)
+        self.assertEqual({hit['id'] for hit in self.query()['hits']}, set('abc'))
+
+    def test_writes_before_and_during_publication_survive_generation_rebase(self):
+        self.start('--archive-documents', '0', '--archive-bytes', '0')
+        self.service.request('POST', self.base + '/documents', [{'id': x, 'title': 'source'} for x in 'abc'], 202)
+        self.wait()
+        with (self.project / 'db.import.lock').open('r+b') as writer:
+            fcntl.flock(writer, fcntl.LOCK_EX)
+            self.restart('--archive-documents', '3', '--archive-bytes', '0')
+            self.put('d', {'title': 'queued before archive'})
+            with (self.project / 'publish.lock').open('r+b') as gate:
+                fcntl.flock(gate, fcntl.LOCK_SH)
+                fcntl.flock(writer, fcntl.LOCK_UN)
+                until = time.monotonic() + 10
+                while self.status()['mode'] != 'publishing' and time.monotonic() < until: time.sleep(.03)
+                self.assertEqual(self.status()['mode'], 'publishing')
+                self.put('e', {'title': 'queued during publication'})
+                self.assertEqual({hit['id'] for hit in self.query()['hits']}, set('abc'))
+                self.service.request('POST', self.base + '/rebuild', {'action': 'begin'}, 409)
+        self.wait(1)
+        self.assertEqual({hit['id'] for hit in self.query()['hits']}, set('abcde'))
+        self.assertEqual(self.native('db_a')['documents'] + self.native('db')['documents'], 5)
+
+    def test_reset_interrupts_archive_publication_and_discards_queued_documents(self):
+        self.start('--archive-documents', '0', '--archive-bytes', '0')
+        self.service.request('POST', self.base + '/documents', [{'id': x, 'title': 'source'} for x in 'abc'], 202)
+        self.wait()
+        with (self.project / 'db.import.lock').open('r+b') as writer:
+            fcntl.flock(writer, fcntl.LOCK_EX)
+            self.restart('--archive-documents', '3', '--archive-bytes', '0')
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                with (self.project / 'publish.lock').open('r+b') as gate:
+                    fcntl.flock(gate, fcntl.LOCK_SH)
+                    fcntl.flock(writer, fcntl.LOCK_UN)
+                    until = time.monotonic() + 10
+                    while self.status()['mode'] != 'publishing' and time.monotonic() < until: time.sleep(.03)
+                    self.assertEqual(self.status()['mode'], 'publishing')
+                    coordinator = json.loads((Path(self.temp.name) / 'processes.json').read_text())['coordinator']
+                    output = subprocess.check_output(['ps', '-axo', 'pid=,ppid='], text=True)
+                    children = [int(line.split()[0]) for line in output.splitlines() if len(line.split()) == 2 and int(line.split()[1]) == coordinator]
+                    self.assertEqual(len(children), 1)
+                    os.kill(children[0], signal.SIGSTOP)
+                    def resume_if_alive():
+                        try: os.kill(children[0], signal.SIGCONT)
+                        except ProcessLookupError: pass
+                    self.addCleanup(resume_if_alive)
+                    self.put('queued', {'title': 'discarded'})
+                    reset = pool.submit(self.service.request, 'POST', self.base + '/rebuild', {'action': 'reset'})
+                    time.sleep(.1)
+                self.assertEqual(reset.result(timeout=10)['result'], 'reset')
+        self.assertEqual(self.query()['hits'], [])
+        self.put('fresh', {'title': 'after reset'})
+        self.wait()
+        self.assertEqual([hit['id'] for hit in self.query()['hits']], ['fresh'])
+        time.sleep(1.3)
+        self.assertEqual(self.status()['archive']['count'], 0)
+        self.assertFalse((self.project / 'db_a').exists())
+
+    def test_only_one_archive_actor_while_other_project_imports_continue(self):
+        self.start('--archive-documents', '0', '--archive-bytes', '0')
+        other = '/api/v1/projects/other'
+        self.service.request('PUT', other, {'fields': FIELDS}, 201)
+        for base in (self.base, other):
+            self.service.request('POST', base + '/documents', [{'id': x, 'title': 'source'} for x in 'abc'], 202)
+        self.wait()
+        until = time.monotonic() + 10
+        while time.monotonic() < until:
+            state = self.service.request('GET', other + '/status')
+            if state['accepted'] == state['applied']: break
+            time.sleep(.03)
+        with (self.project / 'db.import.lock').open('r+b') as first, (Path(self.temp.name) / 'projects/other/db.import.lock').open('r+b') as second:
+            fcntl.flock(first, fcntl.LOCK_EX); fcntl.flock(second, fcntl.LOCK_EX)
+            self.restart('--archive-documents', '3', '--archive-bytes', '0')
+            with (self.project / 'publish.lock').open('r+b') as gate:
+                fcntl.flock(gate, fcntl.LOCK_SH)
+                fcntl.flock(first, fcntl.LOCK_UN)
+                until = time.monotonic() + 10
+                while self.status()['mode'] != 'publishing' and time.monotonic() < until: time.sleep(.03)
+                self.assertEqual(self.status()['mode'], 'publishing')
+                self.service.request('PUT', other + '/documents/d', {'title': 'parallel import'}, 202)
+                fcntl.flock(second, fcntl.LOCK_UN)
+                until = time.monotonic() + 10
+                while time.monotonic() < until:
+                    state = self.service.request('GET', other + '/status')
+                    if state['accepted'] == state['applied']: break
+                    time.sleep(.03)
+                self.assertEqual(state['accepted'], state['applied'])
+                self.assertEqual(state['mode'], 'normal')
+                self.assertEqual(state['archive']['count'], 0)
+                self.assertEqual(self.service.request('GET', other + '/documents/d')['id'], 'd')
+        self.wait(1)
+        until = time.monotonic() + 15
+        while time.monotonic() < until:
+            state = self.service.request('GET', other + '/status')
+            if state['archive']['count'] == 1 and state['mode'] == 'normal': break
+            time.sleep(.03)
+        self.assertEqual(state['archive']['count'], 1)
+
+    def test_restart_resumes_reserved_compaction_without_queue(self):
+        import uuid
+        self.start('--archive-documents', '0', '--archive-bytes', '0')
+        self.service.request('POST', self.base + '/documents', [{'id': x, 'title': 'source'} for x in 'abc'], 202)
+        self.wait()
+        self.service.stop()
+        with closing(sqlite3.connect(self.project / 'metadata.sqlite3')) as db, db:
+            encoded, generation, sequence = db.execute("SELECT layout,next_generation,applied FROM databases WHERE name='db'").fetchone()
+            layout = json.loads(encoded)
+            layout['archive_job'] = {'generation': generation, 'delta': uuid.uuid4().hex, 'archive': uuid.uuid4().hex, 'sequence': sequence}
+            db.execute("UPDATE databases SET layout=?,mode='archiving',next_generation=next_generation+1,writer_nonce='' WHERE name='db'", (json.dumps(layout),))
+        self.service = Service(self.temp.name, '--archive-documents', '0', '--archive-bytes', '0')
+        self.wait(1)
+        self.assertEqual({hit['id'] for hit in self.query()['hits']}, set('abc'))
+        self.assertEqual(self.native('db_a')['documents'], 3)
+        self.assertEqual(self.native('db')['documents'], 0)
 
 
 class ImportScheduling(unittest.TestCase):

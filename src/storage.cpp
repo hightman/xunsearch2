@@ -355,7 +355,8 @@ json Store::search_indexes(const std::string &project) {
         result.push_back(database(project, s.text(0)));
     return result;
 }
-json Store::project_status(const std::string &project, const ImportPolicy &policy) {
+json Store::project_status(const std::string &project, const Config &config) {
+    const auto &policy = config.import_policy;
     auto main = primary(project);
     auto failed = sql("SELECT 1 FROM databases WHERE project=? AND role='primary' "
                       "AND error!='' LIMIT 1");
@@ -367,24 +368,31 @@ json Store::project_status(const std::string &project, const ImportPolicy &polic
     auto age = [&](std::int64_t time) {
         return waiting.operations && now >= time ? now - time : 0;
     };
-    return {{"mode", main["mode"]},
-            {"accepted", main["accepted"]},
-            {"applied", main["applied"]},
-            {"error", blocked ? "Index processing failed; inspect server logs and retry" : ""},
-            {"pending",
-             {{"operations", waiting.operations},
-              {"documents", waiting.documents},
-              {"bytes", waiting.bytes},
-              {"oldest_age_ms", age(waiting.oldest_ms)},
-              {"idle_ms", age(waiting.newest_ms)}}},
-            {"import_trigger",
-             {{"eligible", !blocked && !reason.empty()},
-              {"reason", blocked ? "blocked" : reason},
-              {"limits",
-               {{"documents", policy.documents},
-                {"bytes", policy.bytes},
-                {"idle_ms", policy.idle_ms},
-                {"max_wait_ms", policy.max_wait_ms}}}}}};
+    return {
+        {"mode", main["mode"]},
+        {"accepted", main["accepted"]},
+        {"applied", main["applied"]},
+        {"error", blocked ? "Index processing failed; inspect server logs and retry" : ""},
+        {"archive",
+         {{"due", config.archive_due(main["layout"])},
+          {"count", main["layout"].value("archive_count", std::int64_t(0))},
+          {"realtime_documents", main["layout"].value("delta_documents", std::int64_t(0))},
+          {"realtime_bytes", main["layout"].value("delta_bytes", std::int64_t(0))},
+          {"limits", {{"documents", config.archive_documents}, {"bytes", config.archive_bytes}}}}},
+        {"pending",
+         {{"operations", waiting.operations},
+          {"documents", waiting.documents},
+          {"bytes", waiting.bytes},
+          {"oldest_age_ms", age(waiting.oldest_ms)},
+          {"idle_ms", age(waiting.newest_ms)}}},
+        {"import_trigger",
+         {{"eligible", !blocked && !reason.empty()},
+          {"reason", blocked ? "blocked" : reason},
+          {"limits",
+           {{"documents", policy.documents},
+            {"bytes", policy.bytes},
+            {"idle_ms", policy.idle_ms},
+            {"max_wait_ms", policy.max_wait_ms}}}}}};
 }
 PendingImport Store::pending(const std::string &project, const std::string &db) {
     auto s = sql("SELECT count(*),coalesce(sum(documents),0),"

@@ -24,6 +24,17 @@ int main(int argc, char **argv) {
     try {
         xs::initialize_process_title(argc, argv);
         signal(SIGPIPE, SIG_IGN);
+        if (argc > 1 &&
+            (std::string(argv[1]) == "--import" || std::string(argv[1]) == "--prepare-reset" ||
+             std::string(argv[1]) == "--publish-index")) {
+            signal(SIGTERM, SIG_DFL);
+            signal(SIGINT, SIG_DFL);
+            sigset_t unblocked;
+            sigemptyset(&unblocked);
+            sigaddset(&unblocked, SIGTERM);
+            sigaddset(&unblocked, SIGINT);
+            sigprocmask(SIG_UNBLOCK, &unblocked, nullptr);
+        }
         if (argc == 9 && std::string(argv[1]) == "--prepare-reset") {
             const std::string root = argv[2], project = argv[3], identity = argv[4];
             const int generation = std::stoi(argv[5]);
@@ -42,14 +53,17 @@ int main(int argc, char **argv) {
             xs::set_process_title("importer publish " + project);
             return xs::publish_index(root, project, name, identity, epoch, publication, owner);
         }
-        if (argc == 9 && std::string(argv[1]) == "--import") {
+        if (argc == 10 && std::string(argv[1]) == "--import") {
             const std::string root = argv[2], project = argv[3], database = argv[4];
             const auto epoch = std::stoll(argv[5]);
             const std::string identity = argv[6];
             const auto owner = std::stoi(argv[7]);
             const std::string writer_nonce = argv[8];
-            xs::set_process_title("importer " + project + "/" + database);
-            return xs::run_importer(root, project, database, epoch, identity, owner, writer_nonce);
+            const bool archive = std::string(argv[9]) == "archive";
+            xs::set_process_title(std::string(archive ? "importer archive " : "importer ") +
+                                  project + "/" + database);
+            return xs::run_importer(root, project, database, epoch, identity, owner, writer_nonce,
+                                    archive);
         }
         xs::Config config;
         std::string executable = argv[0];
@@ -76,9 +90,11 @@ int main(int argc, char **argv) {
                     << "xunsearch2 [--data DIR] [--host IPv4] [--port PORT] [--query-threads N] "
                        "[--workers N] [--control-threads N] [--queue-capacity N] [--importers "
                        "N] [--import-documents N] [--import-bytes N] [--import-idle-ms N] "
-                       "[--import-max-wait-ms N]\nDefaults: host 127.0.0.1, port 8380, data "
+                       "[--import-max-wait-ms N] [--archive-documents N] [--archive-bytes "
+                       "N]\nDefaults: host 127.0.0.1, port 8380, data "
                        "./data; import documents 1000, bytes 1048576, idle 1000 ms, max wait 5000 "
-                       "ms\nOptional "
+                       "ms; archive documents 100000, bytes 268435456 (0 disables "
+                       "criterion)\nOptional "
                        "environment: XS_ADMIN_USER and XS_ADMIN_PASSWORD (both required)\n";
                 return 0;
             }
@@ -111,6 +127,10 @@ int main(int argc, char **argv) {
                 config.import_policy.bytes = option_number(value, 1, 64 * 1024 * 1024);
             else if (arg == "--import-idle-ms")
                 config.import_policy.idle_ms = option_number(value, 0, 3600000);
+            else if (arg == "--archive-documents")
+                config.archive_documents = option_number(value, 0, 1000000000);
+            else if (arg == "--archive-bytes")
+                config.archive_bytes = option_number(value, 0, INT_MAX);
             else if (arg == "--import-max-wait-ms")
                 config.import_policy.max_wait_ms = option_number(value, 1, 3600000);
             else

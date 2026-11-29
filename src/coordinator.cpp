@@ -43,7 +43,7 @@ class Imports {
     struct Child {
         std::string project, db, identity, writer_nonce, previous_writer;
         std::int64_t epoch;
-        bool obsolete = false;
+        bool obsolete = false, archiver = false;
     };
     std::map<pid_t, Child> children_;
     std::map<std::pair<std::string, std::string>,
@@ -69,6 +69,27 @@ class Imports {
         std::lock_guard<std::mutex> lock(mutex_);
         return paused_.count(project);
     }
+    bool stop_child(pid_t pid) {
+        kill(pid, SIGTERM);
+        const auto start = std::chrono::steady_clock::now();
+        bool forced = false;
+        for (;;) {
+            int status;
+            const auto result = waitpid(pid, &status, WNOHANG);
+            if (result == pid || (result < 0 && errno == ECHILD))
+                return true;
+            if (result < 0 && errno != EINTR)
+                return false;
+            const auto elapsed = std::chrono::steady_clock::now() - start;
+            if (!forced && elapsed >= std::chrono::milliseconds(250)) {
+                kill(pid, SIGKILL);
+                forced = true;
+            }
+            if (elapsed >= std::chrono::seconds(2))
+                return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
     void process_pauses() {
         std::vector<Pause> requests;
         {
@@ -76,17 +97,25 @@ class Imports {
             requests.swap(pauses_);
         }
         for (auto &request : requests) {
+            bool stopped = true;
             for (auto it = children_.begin(); it != children_.end();) {
                 if (it->second.project != request.project) {
                     ++it;
                     continue;
                 }
-                kill(it->first, SIGTERM);
-                int status;
-                while (waitpid(it->first, &status, 0) < 0 && errno == EINTR) {
+                if (!stop_child(it->first)) {
+                    stopped = false;
+                    ++it;
+                    continue;
                 }
                 backoff_.erase({it->second.project, it->second.db});
                 it = children_.erase(it);
+            }
+            if (!stopped) {
+                request.done->set_exception(std::make_exception_ptr(
+                    Error(503, "importer_stopping",
+                          "An importer has not stopped; retry after inspecting logs")));
+                continue;
             }
             request.done->set_value();
         }
@@ -305,9 +334,24 @@ class Imports {
                                     if (pair.second.project == child.project &&
                                         pair.second.db == child.db)
                                         running = true;
-                                if (running ||
-                                    (store.database(child.project, child.db)["mode"] !=
-                                         "publishing" &&
+                                auto state = store.database(child.project, child.db);
+                                bool archive_busy = false;
+                                for (const auto &entry : children_)
+                                    if (entry.second.archiver)
+                                        archive_busy = true;
+                                const bool recovering_archive =
+                                    state["mode"] == "archiving" ||
+                                    (state["layout"].contains("publication") &&
+                                     state["layout"]["publication"]["kind"] == "archive");
+                                child.archiver =
+                                    !archive_busy &&
+                                    (recovering_archive ||
+                                     (state["mode"] == "normal" &&
+                                      config_.archive_due(state["layout"]) &&
+                                      !fs::exists(project_directory(config_.root, project) /
+                                                  (child.db + ".pending"))));
+                                if (running || (recovering_archive && archive_busy) ||
+                                    (!child.archiver && state["mode"] != "publishing" &&
                                      !fs::exists(project_directory(config_.root, project) /
                                                  (child.db + ".pending")) &&
                                      import_reason(config_.import_policy,
@@ -318,16 +362,18 @@ class Imports {
                                 std::string root = config_.root.string(),
                                             epoch = std::to_string(child.epoch),
                                             owner = std::to_string(getpid());
-                                std::vector<char *> args = {config_.executable.data(),
-                                                            const_cast<char *>("--import"),
-                                                            root.data(),
-                                                            child.project.data(),
-                                                            child.db.data(),
-                                                            epoch.data(),
-                                                            child.identity.data(),
-                                                            owner.data(),
-                                                            child.writer_nonce.data(),
-                                                            nullptr};
+                                std::vector<char *> args = {
+                                    config_.executable.data(),
+                                    const_cast<char *>("--import"),
+                                    root.data(),
+                                    child.project.data(),
+                                    child.db.data(),
+                                    epoch.data(),
+                                    child.identity.data(),
+                                    owner.data(),
+                                    child.writer_nonce.data(),
+                                    const_cast<char *>(child.archiver ? "archive" : "import"),
+                                    nullptr};
                                 pid_t pid;
                                 int code = posix_spawn(&pid, config_.executable.c_str(), nullptr,
                                                        nullptr, args.data(), environ);
@@ -406,7 +452,12 @@ class Imports {
             pauses_.push_back({project, done});
         }
         wake_.notify_all();
-        ready.get();
+        try {
+            ready.get();
+        } catch (...) {
+            resume(project);
+            throw;
+        }
     }
     void resume(const std::string &project) {
         {
@@ -471,8 +522,9 @@ json apply_message(const Config &config, const json &message) {
         store.commit();
         return {{"status", 200}};
     }
-    require(type == "prepare_publication" || type == "claim" || type == "applied" ||
-                type == "publish" || type == "cancel" || type == "failed",
+    require(type == "begin_archive" || type == "prepare_archive" || type == "prepare_publication" ||
+                type == "claim" || type == "applied" || type == "publish" || type == "cancel" ||
+                type == "failed",
             "Unknown IPC operation");
     auto project = str(message, "project"), name = str(message, "database");
     valid_name(project);
@@ -522,6 +574,48 @@ json apply_message(const Config &config, const json &message) {
         store.commit();
         return {{"status", 200}};
     }
+    if (type == "begin_archive") {
+        if (state["mode"] != "normal" || !config.archive_due(state["layout"]) ||
+            fs::exists(directory / (name + ".pending"))) {
+            store.commit();
+            return {{"status", 200}, {"skipped", true}};
+        }
+        auto layout = state["layout"];
+        layout["archive_job"] = {{"generation", state["next_generation"]},
+                                 {"delta", store.new_id()},
+                                 {"archive", store.new_id()},
+                                 {"sequence", state["applied"]}};
+        save_layout(store, project, name, layout);
+        project_directory_handle.touch("reader." + name + ".g" +
+                                       std::to_string(state["next_generation"].get<int>()) +
+                                       ".lock");
+        auto update =
+            store.sql("UPDATE databases SET mode='archiving',next_generation=next_generation+1 "
+                      "WHERE project=? AND name=?");
+        update.bind(1, project).bind(2, name).step();
+        store.commit();
+        return {{"status", 200}};
+    }
+    if (type == "prepare_archive") {
+        auto plan = archive_publication(store, state);
+        auto layout = state["layout"];
+        layout["publication"] = plan;
+        save_layout(store, project, name, layout);
+        // The frozen input contains only the acknowledged checkpoint. Later operations
+        // survive in the queue and are replayed into the fresh realtime library.
+        auto rebase = store.sql("UPDATE queue SET generation=? WHERE project=? AND db=? AND "
+                                "generation=? AND kind IN ('upsert','delete')");
+        rebase.bind(1, plan["generation"].get<int>())
+            .bind(2, project)
+            .bind(3, name)
+            .bind(4, state["active_generation"].get<int>())
+            .step();
+        auto update = store.sql(
+            "UPDATE databases SET mode='publishing',write_generation=? WHERE project=? AND name=?");
+        update.bind(1, plan["generation"].get<int>()).bind(2, project).bind(3, name).step();
+        store.commit();
+        return {{"status", 200}, {"publication", plan}};
+    }
     if (type == "failed") {
         auto s = store.sql("UPDATE databases SET error=? WHERE project=? AND name=? AND error='' "
                            "AND retry_epoch=?");
@@ -539,6 +633,12 @@ json apply_message(const Config &config, const json &message) {
         auto progress =
             store.sql("UPDATE databases SET applied=max(applied,?) WHERE project=? AND name=?");
         progress.bind(1, id).bind(2, project).bind(3, name).step();
+        if (message.contains("metrics")) {
+            auto layout = state["layout"];
+            layout["delta_documents"] = message["metrics"].at("documents").get<std::int64_t>();
+            layout["delta_bytes"] = message["metrics"].at("bytes").get<std::int64_t>();
+            save_layout(store, project, name, layout);
+        }
     } else if (type == "publish") {
         finish_publication(store, project, name, str(message, "publication"));
         project_directory_handle.remove_file(name + ".pending");
@@ -822,9 +922,14 @@ int run_coordinator(const Config &config, int listener, int ready_fd) {
             for (const auto &db : store.databases(project)) {
                 if (db["role"] == "retired")
                     continue;
-                for (const auto *field : {"active_generation", "write_generation"})
+                std::set<int> generations{db["active_generation"].get<int>(),
+                                          db["write_generation"].get<int>()};
+                for (const auto *field : {"rebuild", "publication", "archive_job"})
+                    if (db["layout"].contains(field))
+                        generations.insert(db["layout"][field]["generation"].get<int>());
+                for (int generation : generations)
                     directory.touch("reader." + db["name"].get<std::string>() + ".g" +
-                                    std::to_string(db[field].get<int>()) + ".lock");
+                                    std::to_string(generation) + ".lock");
             }
         } catch (const std::exception &e) {
             std::cerr << "project startup " << project << ": " << e.what() << '\n';

@@ -44,7 +44,7 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <tr><td>日志索引（log）</td><td>为日志及后续搜索统计能力预留的独立组成。</td><td>否，不混入业务搜索结果。</td></tr>
 <tr><td>重建中的临时索引</td><td>接收调用方重新提交的全量文档。</td><td>发布前不参与在线搜索。</td></tr>
 </tbody></table></div>
-<p><strong>当前已支持内部联合检索与角色区分，尚未提供自动归档、日志写入/聚合或对外库管理 API。</strong>不要手工修改内部 SQLite 表来创建业务库，也不要直接移动运行中的索引目录。</p>
+<p><strong>当前已支持内部联合检索与角色区分，并提供 db/db_a 自动归档；日志写入/聚合仍在开发，不提供对外选库 API。</strong>不要手工修改内部 SQLite 表来创建业务库，也不要直接移动运行中的索引目录。</p>
 <h3>SQLite 和 Xapian 分别保存什么</h3>
 <p>每个项目目录内的 <code>metadata.sqlite3</code> 保存该项目 schema、内部索引状态和待处理写入队列；Xapian 数据库保存检索词、用于排序/过滤的值和非 null 业务原值。SQLite 不是对外查询接口，写入队列提交后会回收，不是永久保存的原文仓库。</p>
 </section>
@@ -327,6 +327,11 @@ xunsearch2: importer catalog/db    # 指定项目、内部库的索引写入</co
 <p>init、重建发布/取消等控制操作会推动前序队列，不受普通批量阈值拖延，也不会跳过前面的文档写入。HTTP 正文必须完整接收、整批校验并提交 SQLite 后才返回 202，importer 不读取半条请求。导入期间新提交继续追加；只回收已确认序号，不清空后续队列。入队时间持久保存，重启不重新计算等待起点；系统时钟回拨时提前放行已提交队列，避免无限等待。</p>
 <p><a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">GET /projects/{project}/status</a> 返回 pending.operations/documents/bytes、oldest_age_ms、idle_ms 和 import_trigger。eligible 表示当前满足阈值；reason 为 documents、bytes、idle、max_wait、control 或 clock_adjustment，未满足时为空，有导入错误时为 blocked。即使 eligible=true，仍可能等待当前 importer 退出或全局名额。</p>
 <p><code>processes.json</code> 记录 master、协调进程和 HTTP worker 的 PID，importer 可通过父子进程关系及标题识别。协调进程退出后，importer 在文档处理和提交前检查父进程并停止，重启由持久队列恢复。</p>
+<h3>自动归档</h3>
+<p>默认实时 db 达到 100000 篇有效文档或 256 MiB 原生索引文件大小后归档，任一启用条件满足即可。使用 <code>--archive-documents N</code>（0～1000000000）和 <code>--archive-bytes N</code>（0～2147483647）调整，单项设 0 关闭该条件，两项都为 0 关闭自动归档；空实时库不会因文件结构开销反复归档。参数在服务重启后按已持久化统计重新判断。</p>
+<p>全服务同一时刻最多一个归档 importer，计入 <code>--importers</code> 总上限，避免大规模 compact 同时争用磁盘。归档由同一逻辑库的单写者执行，合并当前 db 与已存在的 db_a，保留唯一业务主键及原生同义词，然后发布新 db_a 与空 db。其他项目可以继续导入；名额忙时其他待归档库的普通导入仍可推进。</p>
+<p>归档期间继续接受文档写入并返回 202，暂存于持久队列；查询使用完整旧组合。切换事务将尚未导入的文档操作路由到新 db，保持原序号顺序，不清空这些任务。归档与在线 rebuild 不同时执行，归档期间 begin 返回 409；reset 可以立即停止归档、作废业务队列并发布空索引。归档失败保留原在线数据和队列，检查错误后通过 <a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/retryProject">POST /projects/{project}/retry</a> 重试。</p>
+<p><a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">GET /projects/{project}/status</a> 的 archive 返回 due、count、realtime_documents、realtime_bytes 和 limits。mode=archiving 表示构建合并输出，publishing 表示发布计划已准备。统计依据最后一次已确认的实时库提交，不是排队文档数；归档后实时统计归零。count 是已完成自动归档次数，不提供历史索引访问。</p>
 <h3>数据目录</h3>
 <pre><code>data/
   control.sock             # worker 与协调进程的内部通信
@@ -347,7 +352,7 @@ xunsearch2: importer catalog/db    # 指定项目、内部库的索引写入</co
 </code></pre>
 <p>项目列表以 <code>projects/</code> 下的有效项目目录为准；每个项目独立保存元数据和队列，不依赖根目录的项目目录表。移出或删除项目目录后，新请求不再访问该项目，importer 在文档处理和提交前检查目录身份，协调进程也会停止失效任务。同名新项目具有独立实例身份，旧进度确认不会作用于新项目。运行中直接删除不可恢复；已经进入提交的操作不能保证撤销，已有查询可以完成。项目删除 API 会先停止 importer 再撤销目录，旧读者释放后回收文件。查询只打开已准备好的锁文件，不在项目移除过程中重新创建它们；缺少发布锁时返回 503，优雅停止并重启可重新准备运行锁。目录和元数据文件被替换时，旧 importer 会停止。</p>
 <p>实时库与存量库由同一个 importer 串行修改。两个 Xapian 库没有共同事务，跨库提交前持久记录 db.pending：先提交存量库删除，再提交实时库与检查点，最后删除日志并确认队列。恢复未完成时查询返回 503/index_recovering，避免读取删除已完成但新记录尚未写入的中间状态；队列保留用于幂等重放。</p>
-<p>发布计划先持久化，再按物理索引身份移动目录，最后以一个元数据事务发布完整新视图。中断后按计划继续，旧视图通过身份定位保持可读。切换期间可能出现 .prepared-* 和 .retired-* 临时目录；后者只为在途读者保留，读者释放后自动回收，不是历史版本。自动达到阈值的归档调度仍在开发。</p>
+<p>发布计划先持久化，再按物理索引身份移动目录，最后以一个元数据事务发布完整新视图。中断后按计划继续，旧视图通过身份定位保持可读。切换期间可能出现 .prepared-* 和 .retired-* 临时目录；后者只为在途读者保留，读者释放后自动回收，不是历史版本。自动归档按下述阈值调度。</p>
 <p>文件布局属于内部实现，不是 API；不要只复制 SQLite 或只复制索引就认为已经获得一致备份。完整在线备份协议尚未实现。备份时应先优雅停止服务，再保存完整数据目录；恢复后核对配置、索引和队列进度。</p>
 <h3>鉴权</h3>
 <pre><code>export XS_ADMIN_USER=admin
@@ -376,7 +381,7 @@ export XS_ADMIN_PASSWORD='替换为你的口令'
 </tbody></table></div>
 <p>上述字节预算是逻辑内容预算，不是进程 RSS 上限。JSON 解析、Xapian、词典、线程栈和网络缓冲还会使用额外内存。</p>
 <h3>尚未实现的主要能力</h3>
-<p>多值数组；同义词和项目词典管理；高亮/摘要、facets/collapse、地理与多字段排序；热搜/建议/拼音；自动归档和查询日志生产；项目级权限；持久请求幂等键与每查询硬超时。</p>
+<p>多值数组；同义词和项目词典管理；高亮/摘要、facets/collapse、地理与多字段排序；热搜/建议/拼音；查询日志生产；项目级权限；持久请求幂等键与每查询硬超时。</p>
 <p>字段支持 id/string/numeric/title/body；index 与 index_field 独立，tokenizer、index_pos、weight、sortable 分别控制相应能力。摘要截取、任意自定义 tokenizer 和正则切词尚未实现。</p>
 <p>已完成本机功能、并发与恢复测试，但尚未验证生产规模、Linux 长期负载、真实断电和各类文件系统故障。实际部署容量需要用自己的文档、查询和硬件测量。</p>
 </section>

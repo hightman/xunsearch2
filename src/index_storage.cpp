@@ -176,6 +176,21 @@ json rebuild_publication(Store &store, const json &state, const std::string &del
     movement(plan, delta_id, prepared_path(delta_id), name);
     return plan;
 }
+json archive_publication(Store &store, const json &state) {
+    require(state["mode"] == "archiving", "Project is not archiving");
+    const auto &job = state["layout"]["archive_job"];
+    const auto name = str(state, "name");
+    auto plan = base_publication(store, "archive", job["generation"].get<int>(), str(job, "delta"),
+                                 job["sequence"].get<std::int64_t>());
+    plan["archive"] = job["archive"];
+    for (const auto &component : online_components(state)) {
+        movement(plan, component.id, component.canonical, retired_path(component.id));
+        retire(plan, component.id, component.generation);
+    }
+    movement(plan, str(job, "archive"), prepared_path(str(job, "archive")), name + "_a");
+    movement(plan, str(job, "delta"), prepared_path(str(job, "delta")), name);
+    return plan;
+}
 json reset_publication(Store &store, const json &state, const std::string &delta_id,
                        const json &schema, const fs::path &directory) {
     const auto name = state.at("name").get<std::string>();
@@ -244,6 +259,11 @@ json finish_publication(Store &store, const std::string &project, const std::str
         layout["archive"] = plan["archive"];
     layout.erase("rebuild");
     layout.erase("publication");
+    layout.erase("archive_job");
+    layout["delta_documents"] = 0;
+    layout["delta_bytes"] = 0;
+    if (plan["kind"] == "archive")
+        layout["archive_count"] = layout.value("archive_count", std::int64_t(0)) + 1;
     std::int64_t discarded_operations = 0, discarded_documents = 0;
     if (plan["kind"] == "reset") {
         auto jobs = store.sql("SELECT kind,payload FROM queue WHERE project=? AND db=?");
