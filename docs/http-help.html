@@ -121,7 +121,7 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <tr><td>weight</td><td>0～63。通常 1，title 默认 5。</td><td>id 固定 0；numeric 禁止配置。0 不评分，不会自动改变 index_pos。</td></tr>
 <tr><td>index_pos</td><td>是否保存词位置。</td><td>title/body 默认 true，允许显式覆盖；普通 default 分词默认 true，规则分词默认 false。id 固定 false，numeric 禁止配置。</td></tr>
 <tr><td>sortable</td><td>是否建立有序值，供等值、范围和排序。</td><td>numeric 默认 true，其余默认 false。与词项索引、原值返回独立。</td></tr>
-<tr><td>vno</td><td>服务端固定分配的内部字段序号。</td><td>只读，创建/更新不能提供。首字段为 0，后续追加；当前最多 1024 字段；mixed 区最多 16 种不同的 tokenizer 配置。</td></tr>
+<tr><td>vno</td><td>服务端固定分配的内部字段序号。</td><td>只读，创建/更新不能提供。首字段为 0，后续追加；当前最多 256 字段（含主键）；mixed 区最多 16 种不同的 tokenizer 配置。</td></tr>
 </tbody></table></div>
 <h3 id="stored-search">不再提供 stored 配置</h3>
 <p><strong>所有已提交且非 null 的业务值都保存并返回。</strong>原值放在 Xapian 的文档数据 set_data；sortable 开启时另写有序编码，不用于还原返回原值。以下三项可以独立组合：</p>
@@ -133,7 +133,7 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 </tbody></table></div>
 <h3 id="slot">vno、字段 prefix 与有序值</h3>
 <p>vno 创建时分配并持久化在 SQLite 项目 schema 中，名称是对外标识。字段改名保留 vno。只有 self/both 建立带内部字段 prefix 的词项；mixed 使用无字段词项。是否产生 prefix 与原值存储位置无关。</p>
-<p>sortable=true 时用同一 vno 作为内部 value slot。即使 sortable=false 也先分配稳定编号，但不会为该文档写入有序值。prefix 的字节形式属于内部格式，不应由客户端计算或作为补充词内容提交。</p>
+<p>sortable=true 时用同一 vno 作为内部 value slot。即使 sortable=false 也先分配稳定编号，但不会为该文档写入有序值。字段 prefix 使用 A～P 表示 vno 的十六进制位，低位在前，例如 vno=1 为 B、16 为 AB、255 为 PP，最多两个字节。业务主键词项使用独立的 Q 前缀，保留 ID 大小写；Z 留给词干词项。普通词项先转小写，再添加大写字段前缀。补充索引使用字段名指定目标，不需要手工添加 prefix。</p>
 <h3 id="id-field">主键字段可以叫 article_id、sku 等</h3>
 <p>主键是 schema 首个 type=id 业务字段，不要求名为 id。POST 每篇必须提供它；PUT 正文可省略该字段，由 URL 主键值补入，填写则必须完全一致。主键区分大小写，"P1" 与 "p1" 是不同文档。当前结果顶层 id 仍是统一元信息，fields 中按业务名称返回。</p>
 <h3>位置与评分分别控制</h3>

@@ -5,7 +5,7 @@
 #include <set>
 namespace xs {
 namespace {
-constexpr unsigned max_fields = 1024;
+constexpr unsigned max_fields = 256;
 constexpr std::size_t max_tokens = 16384;
 std::vector<std::size_t> boundaries(const std::string &text) {
     std::vector<std::size_t> result;
@@ -81,11 +81,16 @@ void valid_literal_term(const std::string &term) {
             "Normalized literal term exceeds 180 bytes");
 }
 std::string prefix(unsigned vno) {
-    require(vno < max_fields, "Field limit reached (1024)");
-    return std::string(1, '\x01') + std::to_string(vno) + ":";
+    require(vno < max_fields, "Field limit reached (256)");
+    // Uppercase A-P encode hexadecimal digits, least significant first.
+    // Ordinary terms are lowercased before this prefix is attached.
+    std::string result(1, static_cast<char>('A' + (vno & 15)));
+    if (vno >= 16)
+        result += static_cast<char>('A' + (vno >> 4));
+    return result;
 }
 std::string key_term(const std::string &id) {
-    return prefix(0) + id;
+    return "Q" + id;
 }
 std::string presence_term(unsigned vno) {
     return std::string("\x02V") + std::to_string(vno);
@@ -237,7 +242,7 @@ json normalize_field(const json &input, unsigned vno) {
 json make_fields(const json &fields, unsigned first_vno, bool project) {
     require(fields.is_array() && fields.size() + first_vno <= max_fields &&
                 (!project || !fields.empty()),
-            "A project needs an id field first and at most 1024 fields");
+            "A project needs an id field first and at most 256 fields");
     json result = json::array();
     std::map<std::string, bool> names;
     for (const auto &input : fields) {
@@ -277,6 +282,7 @@ std::shared_ptr<const FieldPlan> field_plan(const json &schema) {
         f.name = item["name"];
         f.type = item["type"];
         f.vno = item["vno"];
+        require(f.vno < max_fields, "Field limit reached (256)");
         f.sortable = item["sortable"];
         if (!f.numeric()) {
             f.index = item["index"];

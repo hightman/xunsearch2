@@ -988,7 +988,7 @@
         "properties": {
           "fields": {
             "type": "array",
-            "maxItems": 1024,
+            "maxItems": 256,
             "items": {
               "$ref": "#/components/schemas/Field"
             },
@@ -1006,7 +1006,7 @@
         "properties": {
           "add": {
             "type": "array",
-            "maxItems": 1024,
+            "maxItems": 256,
             "items": {
               "$ref": "#/components/schemas/Field"
             }

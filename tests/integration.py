@@ -272,6 +272,40 @@ class Integration(unittest.TestCase):
         self.service.request('PATCH', path + '/schema', {'rename': {'headline': '_headline'}}, 400)
         self.service.request('PATCH', path + '/schema', {'add': [{'name': '_extra'}]}, 400)
 
+    def test_field_capacity_and_prefix_namespace(self):
+        path = '/api/v1/projects/fieldlimit'
+        fields = [{'name': 'key', 'type': 'id'}]
+        for number in range(1, 256):
+            field = {'name': f'f{number}'}
+            if number in (1, 17, 255):
+                field.update(index='self', tokenizer='full')
+            fields.append(field)
+        self.service.request('PUT', path, {'fields': fields}, 201)
+        schema = self.service.request('GET', path + '/schema')
+        self.assertEqual(len(schema['fields']), 256)
+        self.assertEqual(schema['fields'][-1]['vno'], 255)
+        self.service.request('PUT', '/api/v1/projects/overflow',
+                             {'fields': fields + [{'name': 'overflow'}]}, 400)
+        self.service.request('PATCH', path + '/schema',
+                             {'add': [{'name': 'overflow'}]}, 400)
+        self.assertEqual(self.service.request('GET', path + '/schema'), schema)
+        self.service.request('POST', path + '/documents', [
+            {'key': 'AbC', 'f1': 'B23', 'f255': 'ÜBER',
+             '_index': {'f255': {'terms': ['EXTRA']}}},
+            {'key': 'abc', 'f17': '23'},
+        ], 202)
+        self.wait('fieldlimit')
+        for query, expected in [('f1:b23', ['AbC']), ('f17:23', ['abc']),
+                                ('f255:über', ['AbC']), ('f255:EXTRA', ['AbC']),
+                                ('key:AbC', ['AbC']), ('key:abc', ['abc']),
+                                ('key:ABC', []), ('b23', [])]:
+            hits = self.service.request('POST', path + '/search', {'query': query})['hits']
+            self.assertEqual([hit['id'] for hit in hits], expected, query)
+        self.service.request('DELETE', path + '/documents/AbC', {}, 202)
+        self.wait('fieldlimit')
+        self.service.request('GET', path + '/documents/AbC', expected=404)
+        self.assertEqual(self.service.request('GET', path + '/documents/abc')['id'], 'abc')
+
     def test_tokenizers_codepoints_and_same_query_analysis(self):
         self.service.request('PATCH', self.base + '/schema', {'add': [
             {'name': 'splitter', 'index': 'self', 'tokenizer': 'split(,)', 'weight': 0},
