@@ -141,13 +141,15 @@ Reply forward_request(const Config &config, const Request &request) {
 }
 void report_import(const fs::path &root, const std::string &project, const std::string &db,
                    const std::string &kind, std::int64_t id, std::int64_t epoch,
-                   const std::string &identity, const std::string &error) {
+                   const std::string &identity, const std::string &writer_nonce,
+                   const std::string &error) {
     auto result = coordinator_call(root, {{"type", kind},
                                           {"project", project},
                                           {"database", db},
                                           {"sequence", id},
                                           {"epoch", epoch},
                                           {"identity", identity},
+                                          {"writer_nonce", writer_nonce},
                                           {"error", error}});
     if (result.value("status", 500) != 200)
         throw std::runtime_error("Coordinator rejected importer progress");

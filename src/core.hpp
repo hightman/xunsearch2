@@ -101,7 +101,8 @@ int run_http(const Config &config, int listener, int ready_fd);
 int run_master(const Config &config, int root_lock);
 int run_coordinator(const Config &config, int listener, int ready_fd);
 int run_importer(const fs::path &root, const std::string &project, const std::string &db,
-                 std::int64_t epoch, const std::string &identity, int owner);
+                 std::int64_t epoch, const std::string &identity, int owner,
+                 const std::string &writer_nonce);
 int prepare_reset(const fs::path &root, const std::string &project, const std::string &identity,
                   int generation, std::int64_t sequence, int owner);
 json search(const fs::path &root, const std::string &project, const json &schema,

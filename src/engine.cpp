@@ -350,7 +350,8 @@ json stored_fields(const json &data, const json &schema) {
 }
 } // namespace
 int run_importer(const fs::path &root, const std::string &project, const std::string &name,
-                 std::int64_t epoch, const std::string &identity, int owner) {
+                 std::int64_t epoch, const std::string &identity, int owner,
+                 const std::string &writer_nonce) {
     valid_name(project);
     valid_name(name);
     if (getppid() != owner)
@@ -381,10 +382,18 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
     }
     try {
         Store store(".", false, true);
+        report_import(root, project, name, "claim", 0, epoch, identity, writer_nonce);
         auto current = [&] {
-            return getppid() == owner && directory.current() && store.identity() == identity &&
-                   store.database(project, name)["retry_epoch"] == epoch;
+            if (getppid() != owner || !directory.current() || store.identity() != identity)
+                return false;
+            const auto state = store.database(project, name);
+            return state["retry_epoch"] == epoch && state["writer_nonce"] == writer_nonce &&
+                   state["error"] == "" && state["role"] != "retired";
         };
+        if (!current()) {
+            close(lock);
+            return 0;
+        }
         Xapian::TermGenerator indexer;
         configure_scws2(indexer);
         // Bound each process run so a busy database cannot permanently occupy an importer slot.
@@ -418,7 +427,7 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
             auto id = jobs[0]["id"].get<std::int64_t>();
             if (kind == "publish" || kind == "cancel") {
                 // The control job is ordered after all prior changes for this database.
-                report_import(root, project, name, kind, id, epoch, identity);
+                report_import(root, project, name, kind, id, epoch, identity, writer_nonce);
                 continue;
             }
             auto path = parent / ("g" + std::to_string(generation));
@@ -472,20 +481,22 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
             db.set_metadata("xs.applied", std::to_string(last));
             db.commit_transaction();
             // Index commit and checkpoint are atomic; SQL acknowledgement can safely be retried.
-            report_import(root, project, name, "applied", last, epoch, identity);
+            report_import(root, project, name, "applied", last, epoch, identity, writer_nonce);
         }
         close(lock);
         return 0;
     } catch (const Xapian::Error &e) {
         std::cerr << "importer xapian: " << e.get_description() << '\n';
         try {
-            report_import(root, project, name, "failed", 0, epoch, identity, e.get_description());
+            report_import(root, project, name, "failed", 0, epoch, identity, writer_nonce,
+                          e.get_description());
         } catch (...) {
         }
     } catch (const std::exception &e) {
         std::cerr << "importer: " << e.what() << '\n';
         try {
-            report_import(root, project, name, "failed", 0, epoch, identity, e.what());
+            report_import(root, project, name, "failed", 0, epoch, identity, writer_nonce,
+                          e.what());
         } catch (...) {
         }
     }

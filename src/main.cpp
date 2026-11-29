@@ -32,13 +32,14 @@ int main(int argc, char **argv) {
             xs::set_process_title("importer reset " + project);
             return xs::prepare_reset(root, project, identity, generation, sequence, owner);
         }
-        if (argc == 8 && std::string(argv[1]) == "--import") {
+        if (argc == 9 && std::string(argv[1]) == "--import") {
             const std::string root = argv[2], project = argv[3], database = argv[4];
             const auto epoch = std::stoll(argv[5]);
             const std::string identity = argv[6];
             const auto owner = std::stoi(argv[7]);
+            const std::string writer_nonce = argv[8];
             xs::set_process_title("importer " + project + "/" + database);
-            return xs::run_importer(root, project, database, epoch, identity, owner);
+            return xs::run_importer(root, project, database, epoch, identity, owner, writer_nonce);
         }
         xs::Config config;
         std::string executable = argv[0];

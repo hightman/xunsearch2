@@ -238,7 +238,8 @@ Store::Store(const fs::path &root, bool initialize, bool readonly)
                     active_generation INTEGER NOT NULL DEFAULT 1, write_generation INTEGER NOT NULL DEFAULT 1,
                     next_generation INTEGER NOT NULL DEFAULT 2, mode TEXT NOT NULL DEFAULT 'normal',
                     accepted INTEGER NOT NULL DEFAULT 0, applied INTEGER NOT NULL DEFAULT 0,
-                    error TEXT NOT NULL DEFAULT '', retry_epoch INTEGER NOT NULL DEFAULT 0, role TEXT NOT NULL DEFAULT 'auxiliary', PRIMARY KEY(project,name));
+                    error TEXT NOT NULL DEFAULT '', retry_epoch INTEGER NOT NULL DEFAULT 0,
+                    writer_nonce TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT 'auxiliary', PRIMARY KEY(project,name));
                 CREATE TABLE IF NOT EXISTS queue(
                     id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, db TEXT NOT NULL,
                     generation INTEGER NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, schema TEXT NOT NULL,
@@ -289,6 +290,11 @@ std::string Store::identity() {
     require(value.step(), "Project identity is missing");
     return value.text(0);
 }
+std::string Store::new_id() {
+    auto value = sql("SELECT lower(hex(randomblob(16)))");
+    require(value.step(), "Cannot allocate internal identity");
+    return value.text(0);
+}
 json Store::project(const std::string &name) {
     auto s = sql("SELECT schema FROM projects WHERE name=?");
     s.bind(1, name);
@@ -302,7 +308,7 @@ json Store::project(const std::string &name) {
 json Store::database(const std::string &project, const std::string &name) {
     auto s = sql("SELECT "
                  "active_generation,write_generation,next_generation,mode,accepted,applied,error,"
-                 "role,retry_epoch "
+                 "role,retry_epoch,writer_nonce "
                  "FROM databases WHERE project=? AND name=?");
     s.bind(1, project).bind(2, name);
     if (!s.step())
@@ -316,7 +322,8 @@ json Store::database(const std::string &project, const std::string &name) {
             {"applied", s.number(5)},
             {"error", s.text(6)},
             {"role", s.text(7)},
-            {"retry_epoch", s.number(8)}};
+            {"retry_epoch", s.number(8)},
+            {"writer_nonce", s.text(9)}};
 }
 json Store::databases(const std::string &project) {
     auto s = sql("SELECT name FROM databases WHERE project=? ORDER BY name");

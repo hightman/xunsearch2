@@ -47,6 +47,7 @@ class Store {
     void begin(bool write = true);
     void commit();
     std::string identity();
+    std::string new_id();
     json project(const std::string &project);
     json database(const std::string &project, const std::string &db);
     json databases(const std::string &project);

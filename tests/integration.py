@@ -522,6 +522,46 @@ class Integration(unittest.TestCase):
         self.service.request('GET', path + '/documents/AbC', expected=404)
         self.assertEqual(self.service.request('GET', path + '/documents/abc')['id'], 'abc')
 
+    def test_old_importer_attempt_reports_do_not_poison_new_attempt(self):
+        path = Path(self.temp.name) / 'projects/demo/metadata.sqlite3'
+        def actor():
+            with closing(sqlite3.connect(f'file:{path}?mode=ro', uri=True)) as db, db:
+                identity = db.execute("SELECT value FROM metadata WHERE key='instance'").fetchone()[0]
+                epoch, nonce = db.execute("SELECT retry_epoch,writer_nonce FROM databases WHERE name='db'").fetchone()
+            return {'project': 'demo', 'database': 'db', 'identity': identity,
+                    'epoch': epoch, 'writer_nonce': nonce, 'sequence': 0}
+        old = actor()
+        self.assertEqual(len(old['writer_nonce']), 32)
+        with (path.parent / 'db/import.lock').open('r+b') as lock:
+            until = time.monotonic() + 5
+            while time.monotonic() < until:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    time.sleep(.01)
+            else: self.fail('Initial importer did not exit')
+            fcntl.flock(lock, fcntl.LOCK_UN)
+        self.put('new', {'title': '新的导入实例'})
+        self.wait()
+        current = actor()
+        self.assertNotEqual(current['writer_nonce'], old['writer_nonce'])
+        for message in ({**old, 'type': 'failed', 'error': 'late failure'},
+                        {**old, 'type': 'applied', 'sequence': 999999},
+                        {**old, 'type': 'failed', 'writer_nonce': '0' * 32,
+                         'previous_writer': old['writer_nonce'], 'error': 'late spawn failure'}):
+            self.assertTrue(self.service.control(message)['obsolete'])
+        self.assertFalse(self.status()['error'])
+        # A genuine failure before a new process claims the writer must still block writes.
+        self.service.control({**current, 'type': 'failed', 'writer_nonce': '0' * 32,
+                              'previous_writer': current['writer_nonce'], 'error': 'spawn failed'})
+        self.assertTrue(self.status()['error'])
+        self.service.request('PUT', self.base + '/documents/blocked', {'title': 'blocked'}, 503)
+        self.service.request('POST', self.base + '/retry', {}, 202)
+        self.put('recovered', {'title': '恢复导入'})
+        self.wait()
+        self.assertEqual({h['id'] for h in self.query()['hits']}, {'new', 'recovered'})
+
     def test_project_publication_gate_does_not_block_other_projects(self):
         self.assertFalse((Path(self.temp.name) / 'generation.lock').exists())
         self.service.request('PUT', '/api/v1/projects/other', {'fields': FIELDS}, 201)
@@ -595,7 +635,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(response['status'], 200)
         self.assertTrue(response['obsolete'])
         self.assertEqual(self.status(), before)
-        stale = subprocess.run([BINARY, '--import', self.temp.name, 'demo', 'db', '0', old_identity, str(os.getpid())],
+        stale = subprocess.run([BINARY, '--import', self.temp.name, 'demo', 'db', '0', old_identity, str(os.getpid()), '0' * 32],
                                capture_output=True, timeout=10)
         self.assertEqual(stale.returncode, 0, stale.stderr)
         self.put('new', {'title': '新的项目实例'})

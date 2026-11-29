@@ -40,7 +40,7 @@ class Imports {
     std::function<bool(json)> report_;
     std::deque<json> failures_;
     struct Child {
-        std::string project, db, identity;
+        std::string project, db, identity, writer_nonce, previous_writer;
         std::int64_t epoch;
         bool obsolete = false;
     };
@@ -59,6 +59,8 @@ class Imports {
                              {"sequence", 0},
                              {"epoch", child.epoch},
                              {"identity", child.identity},
+                             {"writer_nonce", child.writer_nonce},
+                             {"previous_writer", child.previous_writer},
                              {"error", message}});
         flush_failures();
     }
@@ -278,12 +280,14 @@ class Imports {
                             Store store(project_directory(config_.root, project), false, true);
                             auto identity = store.identity();
                             auto s = store.sql(
-                                "SELECT q.project,q.db,d.retry_epoch FROM queue q JOIN databases d "
+                                "SELECT q.project,q.db,d.retry_epoch,d.writer_nonce FROM queue q "
+                                "JOIN databases d "
                                 "ON d.project=q.project AND d.name=q.db WHERE d.error='' GROUP BY "
                                 "q.project,q.db ORDER BY min(q.id)");
                             while (children_.size() < static_cast<std::size_t>(config_.importers) &&
                                    s.step()) {
-                                Child child{s.text(0), s.text(1), identity, s.number(2)};
+                                Child child{s.text(0),      s.text(1), identity,
+                                            store.new_id(), s.text(3), s.number(2)};
                                 auto delayed = backoff_.find({child.project, child.db});
                                 if (delayed != backoff_.end() &&
                                     delayed->second.first == child.epoch &&
@@ -310,6 +314,7 @@ class Imports {
                                                             epoch.data(),
                                                             child.identity.data(),
                                                             owner.data(),
+                                                            child.writer_nonce.data(),
                                                             nullptr};
                                 pid_t pid;
                                 int code = posix_spawn(&pid, config_.executable.c_str(), nullptr,
@@ -431,7 +436,8 @@ json apply_message(const Config &config, const json &message) {
         return {
             {"status", reply.status}, {"body", reply.body}, {"content_type", reply.content_type}};
     }
-    require(type == "applied" || type == "publish" || type == "cancel" || type == "failed",
+    require(type == "claim" || type == "applied" || type == "publish" || type == "cancel" ||
+                type == "failed",
             "Unknown IPC operation");
     auto project = str(message, "project"), name = str(message, "database");
     valid_name(project);
@@ -451,6 +457,29 @@ json apply_message(const Config &config, const json &message) {
     store.begin();
     auto state = store.database(project, name);
     if (state["retry_epoch"] != epoch) {
+        store.commit();
+        return {{"status", 200}, {"obsolete", true}};
+    }
+    const auto writer_nonce = str(message, "writer_nonce");
+    if (type == "claim") {
+        require(writer_nonce.size() == 32 && std::all_of(writer_nonce.begin(), writer_nonce.end(),
+                                                         [](char c) {
+                                                             return (c >= '0' && c <= '9') ||
+                                                                    (c >= 'a' && c <= 'f');
+                                                         }),
+                "Invalid importer identity");
+        if (state["error"] != "" || state["role"] == "retired") {
+            store.commit();
+            return {{"status", 200}, {"obsolete", true}};
+        }
+        auto claim = store.sql("UPDATE databases SET writer_nonce=? WHERE project=? AND name=?");
+        claim.bind(1, writer_nonce).bind(2, project).bind(3, name).step();
+        store.commit();
+        return {{"status", 200}};
+    }
+    if (state["writer_nonce"] != writer_nonce &&
+        !(type == "failed" && message.contains("previous_writer") &&
+          state["writer_nonce"] == message["previous_writer"])) {
         store.commit();
         return {{"status", 200}, {"obsolete", true}};
     }

@@ -145,10 +145,11 @@ json reset_project(const Config &config, const std::string &project, Store &stor
         store.sql("UPDATE databases SET role='retired',retry_epoch=retry_epoch+1,error='' "
                   "WHERE project=? AND role IN ('archive','auxiliary')");
     retire.bind(1, project).step();
-    auto update = store.sql("UPDATE databases SET active_generation=next_generation,"
-                            "write_generation=next_generation,next_generation=next_generation+1,"
-                            "mode='normal',error='',retry_epoch=retry_epoch+1,applied=accepted "
-                            "WHERE project=? AND name=?");
+    auto update = store.sql(
+        "UPDATE databases SET active_generation=next_generation,"
+        "write_generation=next_generation,next_generation=next_generation+1,"
+        "mode='normal',error='',retry_epoch=retry_epoch+1,writer_nonce='',applied=accepted "
+        "WHERE project=? AND name=?");
     update.bind(1, project).bind(2, name).step();
     schema["revision"] = store.project(project)["revision"].get<std::int64_t>() + 1;
     auto fields = store.sql("UPDATE projects SET schema=? WHERE name=?");
@@ -383,8 +384,9 @@ Reply execute(const Config &config, const Request &request) {
             keys(body_json(request), {});
             store.begin();
             store.database(project, name);
-            auto s = store.sql("UPDATE databases SET error='',retry_epoch=retry_epoch+1 WHERE "
-                               "project=? AND role!='retired'");
+            auto s = store.sql(
+                "UPDATE databases SET error='',retry_epoch=retry_epoch+1,writer_nonce='' WHERE "
+                "project=? AND role!='retired'");
             s.bind(1, project).step();
             store.commit();
             return Reply::data(202, {{"retry_scheduled", true}});

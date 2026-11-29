@@ -293,7 +293,7 @@ curl -X DELETE http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code>
 <h3>为什么查询和写入不会互相堵住入口</h3>
 <p>HTTP worker 解析完请求后按操作分流：查询在线程池读取索引；变更由 IPC 线程池转交协调进程。master 不做七层路由，客户端也不需要选择查询端口或写入端口。事件循环管理高并发连接，计算并发由进程数和线程数决定，满载通过有界队列与 503 背压控制。</p>
 <h3>写入恢复与重建读锁</h3>
-<p>SQLite 使用 WAL 与 FULL 同步，在支持的平台启用 fullfsync。importer 将索引修改与 <code>xs.applied</code> 检查点放在同一 Xapian 事务中；崩溃恢复时跳过已经提交的操作，再由协调进程回收已确认队列。HTTP worker 和 importer 只读 SQLite，业务 SQLite 写入集中在协调进程。</p>
+<p>SQLite 使用 WAL 与 FULL 同步，在支持的平台启用 fullfsync。importer 将索引修改与 <code>xs.applied</code> 检查点放在同一 Xapian 事务中；崩溃恢复时跳过已经提交的操作，再由协调进程回收已确认队列。HTTP worker 和 importer 只读 SQLite，业务 SQLite 写入集中在协调进程。每次 importer 取得排他写锁后，通过协调进程登记独立运行标识；进度、发布与失败报告仅对当前运行有效，迟到的旧报告不会封锁或确认新任务。reset/retry 同时更新内部版本使旧任务失效。</p>
 <p>重建切换和目录回收使用项目内的 publish.lock 与索引代次读者锁；一个项目持锁不会阻塞其他项目的查询或调度，独立回收线程按项目等待，不占用 importer 调度线程。查询固定住自己读取的那一代索引，切换后旧目录等读者结束再删除；进程退出时操作系统会释放文件锁。服务异常退出后，未完成持久队列在重启时继续处理。</p>
 <h3>scws2 的内存与线程归属</h3>
 <p>每个 HTTP worker 进程初始化自己的默认词典模板，查询使用 <code>scws2_clone</code> 共享该进程内的只读词典数据、保持分词上下文独立。克隆模板时加锁，实际分词不持这把锁。importer 复用 TermGenerator，并在每篇文档开始时重置 document 和 termpos。</p>
