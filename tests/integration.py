@@ -522,6 +522,40 @@ class Integration(unittest.TestCase):
         self.service.request('GET', path + '/documents/AbC', expected=404)
         self.assertEqual(self.service.request('GET', path + '/documents/abc')['id'], 'abc')
 
+    def test_project_publication_gate_does_not_block_other_projects(self):
+        self.assertFalse((Path(self.temp.name) / 'generation.lock').exists())
+        self.service.request('PUT', '/api/v1/projects/other', {'fields': FIELDS}, 201)
+        self.wait('other')
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            with (Path(self.temp.name) / 'projects/demo/publish.lock').open('r+b') as gate:
+                fcntl.flock(gate, fcntl.LOCK_EX)
+                blocked = pool.submit(self.query)
+                self.put('independent', {'title': '独立导入'}, 'other')
+                until = time.monotonic() + 5
+                while time.monotonic() < until:
+                    state = self.status('other')
+                    if state['applied'] >= state['accepted']: break
+                    time.sleep(.03)
+                self.assertEqual(state['applied'], state['accepted'])
+                self.assertEqual(self.service.request('GET', '/api/v1/projects/other/documents/independent')['id'], 'independent')
+                self.assertFalse(blocked.done(), 'Project gate did not block its own query')
+            self.assertEqual(blocked.result(timeout=5)['hits'], [])
+
+    def test_readers_do_not_recreate_missing_runtime_lock_files(self):
+        self.put('kept', {'title': '启动恢复'})
+        self.wait()
+        project = Path(self.temp.name) / 'projects/demo'
+        (project / 'publish.lock').unlink()
+        self.service.request('GET', self.base, expected=503)
+        self.service.request('GET', '/health/ready', expected=503)
+        self.assertFalse((project / 'publish.lock').exists())
+        (project / 'reader.db.g1.lock').unlink()
+        self.service.stop()
+        self.service = Service(self.temp.name)
+        self.assertTrue((project / 'publish.lock').is_file())
+        self.assertTrue((project / 'reader.db.g1.lock').is_file())
+        self.assertEqual(self.service.request('GET', self.base + '/documents/kept')['id'], 'kept')
+
     def test_project_directories_are_independent_and_removal_is_discovered(self):
         self.assertFalse((Path(self.temp.name) / 'metadata.sqlite3').exists())
         project = Path(self.temp.name) / 'projects/demo'

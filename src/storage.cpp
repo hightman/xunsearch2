@@ -10,9 +10,9 @@
 namespace xs {
 namespace {
 int lock_file(const fs::path &path, int operation) {
-    int fd = open(path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    int fd = open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0)
-        throw std::runtime_error("Cannot open generation lock");
+        throw Error(503, "project_index_unavailable", "Index reader lock is unavailable");
     while (flock(fd, operation) < 0) {
         if (errno == EINTR)
             continue;
@@ -66,27 +66,70 @@ ProjectDirectory::ProjectDirectory(fs::path path) : path_(std::move(path)) {
     fd_ = open(path_.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd_ < 0)
         throw Error(404, "project_not_found", "Project directory is unavailable");
+    metadata_fd_ = openat(fd_, "metadata.sqlite3", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (metadata_fd_ < 0) {
+        close(fd_);
+        fd_ = -1;
+        throw Error(404, "project_not_found", "Project metadata is unavailable");
+    }
 }
 ProjectDirectory::~ProjectDirectory() {
+    if (metadata_fd_ >= 0)
+        close(metadata_fd_);
     if (fd_ >= 0)
         close(fd_);
 }
 bool ProjectDirectory::current() const {
-    struct stat opened{}, named{};
+    struct stat opened{}, named{}, metadata{}, current_metadata{};
     return fstat(fd_, &opened) == 0 && lstat(path_.c_str(), &named) == 0 &&
-           S_ISDIR(named.st_mode) && opened.st_dev == named.st_dev && opened.st_ino == named.st_ino;
+           S_ISDIR(named.st_mode) && opened.st_dev == named.st_dev &&
+           opened.st_ino == named.st_ino && fstat(metadata_fd_, &metadata) == 0 &&
+           fstatat(fd_, "metadata.sqlite3", &current_metadata, AT_SYMLINK_NOFOLLOW) == 0 &&
+           S_ISREG(current_metadata.st_mode) && metadata.st_dev == current_metadata.st_dev &&
+           metadata.st_ino == current_metadata.st_ino;
+}
+void ProjectDirectory::touch(const std::string &name) const {
+    require(!name.empty() && name != "." && name != ".." && name.find('/') == std::string::npos,
+            "Invalid project file name");
+    if (!current())
+        throw Error(404, "project_not_found", "Project was removed or replaced");
+    int fd = openat(fd_, name.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0)
+        throw std::runtime_error("Cannot prepare project lock file");
+    const int synced = fsync(fd);
+    close(fd);
+    if (synced < 0 || fsync(fd_) < 0)
+        throw std::runtime_error("Cannot sync project lock file");
 }
 void ProjectDirectory::enter() const {
     if (!current() || fchdir(fd_) != 0)
         throw Error(404, "project_not_found", "Project directory was removed or replaced");
 }
-GenerationGate::GenerationGate(const fs::path &root, bool exclusive)
-    : fd_(lock_file(root / "generation.lock", exclusive ? LOCK_EX : LOCK_SH)) {
+ProjectGate::ProjectGate(const ProjectDirectory &directory, bool exclusive, bool blocking) {
+    if (!directory.current())
+        throw Error(404, "project_not_found", "Project was removed or replaced");
+    fd_ = openat(directory.fd_, "publish.lock", O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+    if (fd_ < 0)
+        throw Error(503, "project_index_unavailable", "Project publication lock is unavailable");
+    const int operation = (exclusive ? LOCK_EX : LOCK_SH) | (blocking ? 0 : LOCK_NB);
+    while (flock(fd_, operation) < 0) {
+        if (errno == EINTR)
+            continue;
+        const int error = errno;
+        unlock();
+        if (!blocking && (error == EWOULDBLOCK || error == EAGAIN))
+            return;
+        throw std::runtime_error("Cannot acquire project publication lock");
+    }
+    if (!directory.current()) {
+        unlock();
+        throw Error(404, "project_not_found", "Project was removed or replaced");
+    }
 }
-GenerationGate::~GenerationGate() {
+ProjectGate::~ProjectGate() {
     unlock();
 }
-void GenerationGate::unlock() {
+void ProjectGate::unlock() {
     if (fd_ >= 0) {
         close(fd_);
         fd_ = -1;
@@ -107,7 +150,9 @@ IndexLease::~IndexLease() {
         close(fd);
 }
 bool index_in_use(const fs::path &path) {
-    int fd = open(reader_lock(path).c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    int fd = open(reader_lock(path).c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0 && errno == ENOENT)
+        return false;
     if (fd < 0)
         throw std::runtime_error("Cannot inspect index readers");
     int result;

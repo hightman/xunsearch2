@@ -29,6 +29,8 @@ class Imports {
     std::condition_variable wake_;
     bool stopping_ = false;
     std::atomic<bool> finished_{false};
+    Pool cleaner_{1, 1};
+    std::atomic<bool> cleaning_{false};
     std::set<std::string> paused_;
     struct Pause {
         std::string project;
@@ -128,17 +130,17 @@ class Imports {
         }
     }
     void cleanup() {
-        // Queries pin actual paths and release this gate before performing the match.
-        GenerationGate lock(config_.root, true);
         std::vector<fs::path> trash;
         struct Entry {
             std::string project, db;
             std::set<int> keep;
             bool retired = false;
         };
-        std::vector<Entry> entries;
         for (const auto &project : list_projects(config_.root)) {
             try {
+                ProjectDirectory directory(project_directory(config_.root, project));
+                ProjectGate gate(directory, true);
+                std::vector<Entry> entries;
                 Store store(project_directory(config_.root, project), false, true);
                 store.begin(false);
                 auto s = store.sql("SELECT project,name,active_generation,write_generation,role "
@@ -158,48 +160,52 @@ class Imports {
                     entries.push_back(std::move(e));
                 }
                 store.commit();
+                for (const auto &e : entries) {
+                    auto dir = config_.root / "projects" / e.project / e.db;
+                    if (!fs::exists(dir))
+                        continue;
+                    if (e.retired) {
+                        int fd =
+                            open((dir / "import.lock").c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+                        if (fd < 0 && errno != ENOENT)
+                            throw std::runtime_error("Cannot inspect retired index writer");
+                        if (fd >= 0) {
+                            const int result = flock(fd, LOCK_EX | LOCK_NB);
+                            close(fd);
+                            if (result < 0)
+                                continue;
+                        }
+                    }
+                    std::vector<fs::path> children;
+                    for (const auto &item : fs::directory_iterator(dir))
+                        if (item.is_directory() && !item.is_symlink())
+                            children.push_back(item.path());
+                    for (const auto &path : children) {
+                        auto name = path.filename().string();
+                        const bool retired = name.rfind("retired-g", 0) == 0;
+                        const auto numeric =
+                            retired ? name.substr(8)
+                                    : (name.size() > 1 && name[0] == 'g' ? name.substr(1)
+                                                                         : std::string());
+                        if (numeric.empty())
+                            continue;
+                        if (!std::all_of(numeric.begin(), numeric.end(),
+                                         [](char c) { return c >= '0' && c <= '9'; }))
+                            continue;
+                        if (retired) {
+                            trash.push_back(path);
+                            continue;
+                        }
+                        int generation = std::stoi(numeric);
+                        if (!e.keep.count(generation) && !index_in_use(path)) {
+                            auto retired_path = dir / ("retired-" + name);
+                            fs::rename(path, retired_path);
+                            trash.push_back(std::move(retired_path));
+                        }
+                    }
+                }
             } catch (const std::exception &e) {
                 std::cerr << "project cleanup " << project << ": " << e.what() << '\n';
-            }
-        }
-        for (const auto &e : entries) {
-            auto dir = config_.root / "projects" / e.project / e.db;
-            if (!fs::exists(dir))
-                continue;
-            if (e.retired) {
-                int fd = open((dir / "import.lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
-                if (fd < 0)
-                    throw std::runtime_error("Cannot inspect retired index writer");
-                const int result = flock(fd, LOCK_EX | LOCK_NB);
-                close(fd);
-                if (result < 0)
-                    continue;
-            }
-            std::vector<fs::path> children;
-            for (const auto &item : fs::directory_iterator(dir))
-                if (item.is_directory() && !item.is_symlink())
-                    children.push_back(item.path());
-            for (const auto &path : children) {
-                auto name = path.filename().string();
-                const bool retired = name.rfind("retired-g", 0) == 0;
-                const auto numeric =
-                    retired ? name.substr(8)
-                            : (name.size() > 1 && name[0] == 'g' ? name.substr(1) : std::string());
-                if (numeric.empty())
-                    continue;
-                if (!std::all_of(numeric.begin(), numeric.end(),
-                                 [](char c) { return c >= '0' && c <= '9'; }))
-                    continue;
-                if (retired) {
-                    trash.push_back(path);
-                    continue;
-                }
-                int generation = std::stoi(numeric);
-                if (!e.keep.count(generation) && !index_in_use(path)) {
-                    auto retired_path = dir / ("retired-" + name);
-                    fs::rename(path, retired_path);
-                    trash.push_back(std::move(retired_path));
-                }
             }
         }
         for (const auto &entry : fs::directory_iterator(config_.root / "projects")) {
@@ -209,6 +215,10 @@ class Imports {
                     name.begin() + 9, name.end(),
                     [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }) ||
                 !entry.is_directory() || entry.is_symlink())
+                continue;
+            ProjectDirectory deleted_directory(entry.path());
+            ProjectGate deleted_gate(deleted_directory, true, false);
+            if (!deleted_gate.locked())
                 continue;
             std::vector<int> locks;
             bool busy = false;
@@ -235,7 +245,6 @@ class Imports {
             for (int fd : locks)
                 close(fd);
         }
-        lock.unlock();
         for (const auto &path : trash)
             fs::remove_all(path);
     }
@@ -321,7 +330,20 @@ class Imports {
                     }
                 }
                 if (std::chrono::steady_clock::now() >= next_cleanup) {
-                    cleanup();
+                    bool idle = false;
+                    if (cleaning_.compare_exchange_strong(idle, true)) {
+                        if (!cleaner_.submit(
+                                [this] {
+                                    try {
+                                        cleanup();
+                                    } catch (const std::exception &e) {
+                                        std::cerr << "cleanup: " << e.what() << '\n';
+                                    }
+                                    cleaning_ = false;
+                                },
+                                0))
+                            cleaning_ = false;
+                    }
                     next_cleanup = std::chrono::steady_clock::now() + std::chrono::seconds(1);
                 }
             } catch (const std::exception &e) {
@@ -395,6 +417,7 @@ class Imports {
         }
         wake_.notify_all();
         thread_.join();
+        cleaner_.join();
     }
 };
 json apply_message(const Config &config, const json &message) {
@@ -415,12 +438,13 @@ json apply_message(const Config &config, const json &message) {
     valid_name(name);
     auto id = message.at("sequence").get<std::int64_t>(),
          epoch = message.at("epoch").get<std::int64_t>();
-    GenerationGate gate(config.root, false);
-    if (type != "publish" && type != "cancel")
-        gate.unlock();
     const auto directory = project_directory(config.root, project);
     if (!fs::exists(directory / "metadata.sqlite3"))
         return {{"status", 200}, {"obsolete", true}};
+    ProjectDirectory project_directory_handle(directory);
+    std::unique_ptr<ProjectGate> gate;
+    if (type == "publish" || type == "cancel")
+        gate = std::make_unique<ProjectGate>(project_directory_handle, false);
     Store store(directory);
     if (store.identity() != str(message, "identity"))
         return {{"status", 200}, {"obsolete", true}};
@@ -718,16 +742,23 @@ int run_coordinator(const Config &config, int listener, int ready_fd) {
         usleep(50000);
     }
     fs::create_directories(config.root / "projects");
-    {
-        GenerationGate gate(config.root, true);
-    }
     // A stopped/offline project may have no WAL sidecars. Establish them with a
     // coordinator-owned connection before read-only workers start using it.
     for (const auto &project : list_projects(config.root)) {
         try {
+            ProjectDirectory directory(project_directory(config.root, project));
+            directory.touch("publish.lock");
+            ProjectGate gate(directory, true);
             Store store(project_directory(config.root, project));
             store.identity();
             store.project(project);
+            for (const auto &db : store.databases(project)) {
+                if (db["role"] == "retired")
+                    continue;
+                for (const auto *field : {"active_generation", "write_generation"})
+                    directory.touch("reader." + db["name"].get<std::string>() + ".g" +
+                                    std::to_string(db[field].get<int>()) + ".lock");
+            }
         } catch (const std::exception &e) {
             std::cerr << "project startup " << project << ": " << e.what() << '\n';
         }

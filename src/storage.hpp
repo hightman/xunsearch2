@@ -5,8 +5,9 @@ namespace xs {
 fs::path project_directory(const fs::path &root, const std::string &project);
 std::vector<std::string> list_projects(const fs::path &root);
 class ProjectDirectory {
+    friend class ProjectGate;
     fs::path path_;
-    int fd_ = -1;
+    int fd_ = -1, metadata_fd_ = -1;
 
   public:
     explicit ProjectDirectory(fs::path path);
@@ -15,6 +16,7 @@ class ProjectDirectory {
     ProjectDirectory &operator=(const ProjectDirectory &) = delete;
     bool current() const;
     void enter() const;
+    void touch(const std::string &name) const;
 };
 class Statement {
     sqlite3_stmt *stmt_ = nullptr;

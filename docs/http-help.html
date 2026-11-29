@@ -286,7 +286,7 @@ curl -X DELETE http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code>
 <tr><td>HTTP worker</td><td>2 个进程</td><td>共用 HTTP 监听 socket，由操作系统分配被接受的连接；每个进程有自己的 libevent 事件循环和线程池。</td></tr>
 <tr><td>查询线程池</td><td>每 worker 4 线程</td><td>执行查询和读取。默认跨 worker 最多同时执行约 8 个查询类任务，更多请求进入有界队列；不等于只能维持 8 个网络连接。</td></tr>
 <tr><td>IPC 转发线程池</td><td>每 worker 2 线程</td><td>把配置/写入变更转交协调进程并等待结果，不阻塞 HTTP 事件循环。</td></tr>
-<tr><td>coordinator</td><td>1 个进程、1 个 SQLite 写线程</td><td>串行决定变更顺序，持久化 schema、状态与队列；调度 importer，接收提交/失败报告。</td></tr>
+<tr><td>coordinator</td><td>1 个进程、1 个 SQLite 写线程</td><td>串行决定变更顺序，持久化 schema、状态与队列；调度 importer，接收提交/失败报告；另有独立文件回收线程，等待项目锁不占用调度线程。</td></tr>
 <tr><td>普通 importer</td><td>全局最多同时 4 个</td><td>一个物理索引同时只有一个 writer，不同索引可并行；以有限批次运行，避免长期独占全部调度槽。</td></tr>
 <tr><td>reset 准备进程</td><td>配置重置时短暂出现，最多 1 个</td><td>在绑定的项目目录内准备空索引、复制联合同义词，结束后由协调进程发布；不增加常驻进程。标题为 importer reset 项目名。</td></tr>
 </tbody></table></div>
@@ -294,7 +294,7 @@ curl -X DELETE http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code>
 <p>HTTP worker 解析完请求后按操作分流：查询在线程池读取索引；变更由 IPC 线程池转交协调进程。master 不做七层路由，客户端也不需要选择查询端口或写入端口。事件循环管理高并发连接，计算并发由进程数和线程数决定，满载通过有界队列与 503 背压控制。</p>
 <h3>写入恢复与重建读锁</h3>
 <p>SQLite 使用 WAL 与 FULL 同步，在支持的平台启用 fullfsync。importer 将索引修改与 <code>xs.applied</code> 检查点放在同一 Xapian 事务中；崩溃恢复时跳过已经提交的操作，再由协调进程回收已确认队列。HTTP worker 和 importer 只读 SQLite，业务 SQLite 写入集中在协调进程。</p>
-<p>重建切换和目录回收使用跨进程代次锁及读者租约锁。查询固定住自己读取的那一代索引，切换后旧目录等读者结束再删除；进程退出时操作系统会释放文件锁。服务异常退出后，未完成持久队列在重启时继续处理。</p>
+<p>重建切换和目录回收使用项目内的 publish.lock 与索引代次读者锁；一个项目持锁不会阻塞其他项目的查询或调度，独立回收线程按项目等待，不占用 importer 调度线程。查询固定住自己读取的那一代索引，切换后旧目录等读者结束再删除；进程退出时操作系统会释放文件锁。服务异常退出后，未完成持久队列在重启时继续处理。</p>
 <h3>scws2 的内存与线程归属</h3>
 <p>每个 HTTP worker 进程初始化自己的默认词典模板，查询使用 <code>scws2_clone</code> 共享该进程内的只读词典数据、保持分词上下文独立。克隆模板时加锁，实际分词不持这把锁。importer 复用 TermGenerator，并在每篇文档开始时重置 document 和 termpos。</p>
 <p>默认词典的实例复用是<strong>进程内</strong>能力，不表示所有 HTTP worker 和 importer 共享同一个可变分词对象。尚无跨请求共享可变 QueryParser，也不以 HTTP I/O 超时冒充 Xapian 查询的计算硬时限。</p>
@@ -331,18 +331,18 @@ xunsearch2: importer catalog/db    # 指定项目、内部库的索引写入</co
 <pre><code>data/
   control.sock             # worker 与协调进程的内部通信
   processes.json           # master / coordinator / worker PID 诊断
-  generation.lock          # 索引代次协调锁
   projects/
     catalog/
       metadata.sqlite3     # 本项目配置、内部状态、持久写入队列
       metadata.sqlite3-wal # SQLite WAL
       metadata.sqlite3-shm # SQLite 共享内存
+      publish.lock         # 本项目的切换与回收协调锁
       reader.db.g1.lock    # 本项目的查询读者锁
       db/
         import.lock        # 单库 importer 排他锁
         g1/                # 物理 Xapian 索引代次
 </code></pre>
-<p>项目列表以 <code>projects/</code> 下的有效项目目录为准；每个项目独立保存元数据和队列，不依赖根目录的项目目录表。移出或删除项目目录后，新请求不再访问该项目，importer 在文档处理和提交前检查目录身份，协调进程也会停止失效任务。同名新项目具有独立实例身份，旧进度确认不会作用于新项目。运行中直接删除不可恢复；已经进入提交的操作不能保证撤销，已有查询可以完成。项目删除 API 会先停止 importer 再撤销目录，旧读者释放后回收文件。</p>
+<p>项目列表以 <code>projects/</code> 下的有效项目目录为准；每个项目独立保存元数据和队列，不依赖根目录的项目目录表。移出或删除项目目录后，新请求不再访问该项目，importer 在文档处理和提交前检查目录身份，协调进程也会停止失效任务。同名新项目具有独立实例身份，旧进度确认不会作用于新项目。运行中直接删除不可恢复；已经进入提交的操作不能保证撤销，已有查询可以完成。项目删除 API 会先停止 importer 再撤销目录，旧读者释放后回收文件。查询只打开已准备好的锁文件，不在项目移除过程中重新创建它们；缺少发布锁时返回 503，优雅停止并重启可重新准备运行锁。目录和元数据文件被替换时，旧 importer 会停止。</p>
 <p>文件布局属于内部实现，不是 API；不要只复制 SQLite 或只复制索引就认为已经获得一致备份。完整在线备份协议尚未实现。备份时应先优雅停止服务，再保存完整数据目录；恢复后核对配置、索引和队列进度。</p>
 <h3>鉴权</h3>
 <pre><code>export XS_ADMIN_USER=admin

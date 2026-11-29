@@ -92,7 +92,7 @@ void sync_directory(const fs::path &path) {
 json reset_project(const Config &config, const std::string &project, Store &store,
                    ProjectDirectory &directory, json schema) {
     PausedImports pause(config, project);
-    GenerationGate gate(config.root, true);
+    ProjectGate gate(directory, true);
     if (!directory.current())
         throw Error(404, "project_not_found", "Project was removed or replaced");
     const auto identity = store.identity();
@@ -161,8 +161,8 @@ json reset_project(const Config &config, const std::string &project, Store &stor
 }
 void ensure_query_current(const Config &config, const std::string &project,
                           const std::string &identity, const json &schema) {
-    GenerationGate gate(config.root, false);
     ProjectDirectory directory(project_directory(config.root, project));
+    ProjectGate gate(directory, false);
     Store current(project_directory(config.root, project), false, true);
     if (!directory.current() || current.identity() != identity ||
         current.project(project)["revision"] != schema["revision"])
@@ -192,8 +192,8 @@ Reply execute(const Config &config, const Request &request) {
                 ((path.size() == 4 && request.method == "DELETE") ||
                  (path.size() >= 5 &&
                   (path[4] == "documents" || path[4] == "rebuild" || path[4] == "retry")))) {
-                GenerationGate snapshot(config.root, false);
                 ProjectDirectory directory(project_directory(config.root, path[3]));
+                ProjectGate snapshot(directory, false);
                 Store store(project_directory(config.root, path[3]), false, true);
                 forwarded.instance = store.identity();
                 forwarded.revision = store.project(path[3])["revision"].get<std::int64_t>();
@@ -205,11 +205,8 @@ Reply execute(const Config &config, const Request &request) {
             return failure(e);
         }
     }
-    GenerationGate guard(config.root, false);
     try {
         auto path = split_path(request.path);
-        if (config.coordinator && !query && !(path.size() == 5 && path[4] == "rebuild"))
-            guard.unlock();
         const auto &method = request.method;
         if (method == "GET" && path.empty())
             return {200, http_help, "text/html; charset=utf-8"};
@@ -230,8 +227,14 @@ Reply execute(const Config &config, const Request &request) {
             std::int64_t failures = 0;
             for (const auto &name : list_projects(config.root)) {
                 try {
+                    ProjectDirectory directory(project_directory(config.root, name));
+                    if (!fs::is_regular_file(fs::symlink_status(
+                            project_directory(config.root, name) / "publish.lock")))
+                        throw std::runtime_error("Project publication lock is unavailable");
                     Store project_store(project_directory(config.root, name), false, true);
                     project_store.project(name);
+                    if (!directory.current())
+                        throw std::runtime_error("Project was replaced");
                     auto failed = project_store.sql("SELECT 1 FROM databases WHERE error!='' AND "
                                                     "role IN ('primary','archive') LIMIT 1");
                     failures += failed.step();
@@ -274,6 +277,11 @@ Reply execute(const Config &config, const Request &request) {
                     store.enqueue(project, "db", 1, "init", json::object(), schema);
                     store.commit();
                 }
+                {
+                    ProjectDirectory staged(temporary);
+                    staged.touch("publish.lock");
+                    staged.touch("reader.db.g1.lock");
+                }
                 fs::rename(temporary, destination);
                 int parent =
                     open((config.root / "projects").c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -291,6 +299,9 @@ Reply execute(const Config &config, const Request &request) {
             return Reply::data(201, project_response(project, schema, {{"result", "created"}}));
         }
         ProjectDirectory directory(project_directory(config.root, project));
+        std::unique_ptr<ProjectGate> guard;
+        if (query)
+            guard = std::make_unique<ProjectGate>(directory, false);
         Store store(project_directory(config.root, project), false, !config.coordinator);
         if (!directory.current())
             throw Error(404, "project_not_found", "Project was removed or replaced");
@@ -324,7 +335,7 @@ Reply execute(const Config &config, const Request &request) {
         if (path.size() == 4 && method == "DELETE") {
             keys(body_json(request), {});
             PausedImports pause(config, project);
-            GenerationGate gate(config.root, true);
+            ProjectGate gate(directory, true);
             if (!directory.current())
                 throw Error(404, "project_not_found", "Project was removed or replaced");
             fs::rename(project_directory(config.root, project),
@@ -344,7 +355,7 @@ Reply execute(const Config &config, const Request &request) {
                 paths.push_back(database_path(config.root, project, db["name"].get<std::string>(),
                                               db["active_generation"].get<int>()));
             IndexLease lease(std::move(paths));
-            guard.unlock();
+            guard.reset();
             for (int attempt = 0; attempt < 2; ++attempt) {
                 try {
                     auto result = search(config.root, project, schema, selected, body);
@@ -386,10 +397,11 @@ Reply execute(const Config &config, const Request &request) {
                         action == "reset",
                     "Unknown rebuild action");
             if (action == "reset") {
-                guard.unlock();
+                guard.reset();
                 return Reply::data(
                     200, reset_project(config, project, store, directory, store.project(project)));
             }
+            guard = std::make_unique<ProjectGate>(directory, false);
             store.begin();
             auto schema = store.project(project);
             auto db = store.database(project, name);
@@ -400,6 +412,7 @@ Reply execute(const Config &config, const Request &request) {
                 if (db["mode"] != "normal")
                     throw Error(409, "rebuilding", "Project is already rebuilding");
                 generation = db["next_generation"].get<int>();
+                directory.touch("reader." + name + ".g" + std::to_string(generation) + ".lock");
                 auto s = store.sql("UPDATE databases SET "
                                    "write_generation=?,next_generation=next_generation+1,mode='"
                                    "rebuilding' WHERE project=? AND name=?");
@@ -471,7 +484,7 @@ Reply execute(const Config &config, const Request &request) {
                                               index["name"].get<std::string>(),
                                               index["active_generation"].get<int>()));
             IndexLease lease(std::move(paths));
-            guard.unlock();
+            guard.reset();
             auto result = read_document(config.root, project, schema, indexes, path[5]);
             ensure_query_current(config, project, project_instance, schema);
             return Reply::data(200, result);

@@ -426,6 +426,9 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
                 close(lock);
                 return 0;
             }
+            const auto reader = "reader." + name + ".g" + std::to_string(generation) + ".lock";
+            if (!fs::exists(reader))
+                directory.touch(reader);
             fs::create_directory(path);
             Xapian::WritableDatabase db(path.string(), Xapian::DB_CREATE_OR_OPEN);
             auto marker = db.get_metadata("xs.applied");
@@ -538,6 +541,7 @@ int prepare_reset(const fs::path &root, const std::string &project, const std::s
             target.set_metadata("xs.applied", std::to_string(sequence));
             target.commit();
         }
+        directory.touch("reader." + name + ".g" + std::to_string(generation) + ".lock");
         int parent = open(name.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (parent < 0)
             throw std::runtime_error("Cannot open reset parent");

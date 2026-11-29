@@ -69,15 +69,17 @@ class IndexLease {
     IndexLease(const IndexLease &) = delete;
     IndexLease &operator=(const IndexLease &) = delete;
 };
-class GenerationGate {
+class ProjectDirectory;
+class ProjectGate {
     int fd_ = -1;
 
   public:
-    GenerationGate(const fs::path &root, bool exclusive);
-    ~GenerationGate();
+    ProjectGate(const ProjectDirectory &directory, bool exclusive, bool blocking = true);
+    ~ProjectGate();
     void unlock();
-    GenerationGate(const GenerationGate &) = delete;
-    GenerationGate &operator=(const GenerationGate &) = delete;
+    bool locked() const { return fd_ >= 0; }
+    ProjectGate(const ProjectGate &) = delete;
+    ProjectGate &operator=(const ProjectGate &) = delete;
 };
 bool index_in_use(const fs::path &path);
 struct Config {
