@@ -19,11 +19,14 @@ class ScwsSource {
 
   public:
     explicit ScwsSource(const char *dictionary = nullptr, bool memory = false);
+    ScwsSource(ScwsHandle context, const std::string &overlay);
     ScwsHandle clone();
     ScwsSource(const ScwsSource &) = delete;
     ScwsSource &operator=(const ScwsSource &) = delete;
 };
 void initialize_scws2();
-void configure_scws2(Xapian::QueryParser &parser);
-void configure_scws2(Xapian::TermGenerator &generator);
+ScwsHandle project_scws2(const std::string &snapshot = "");
+void validate_dictionary(const std::string &path);
+void configure_scws2(Xapian::QueryParser &parser, const std::string &snapshot = "");
+void configure_scws2(Xapian::TermGenerator &generator, const std::string &snapshot = "");
 } // namespace xs

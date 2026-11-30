@@ -5,6 +5,7 @@
 #include "document_index.hpp"
 #include "index_storage.hpp"
 #include "synonyms.hpp"
+#include "dictionary.hpp"
 #include <xapian.h>
 #include <sys/file.h>
 #include <fcntl.h>
@@ -199,12 +200,15 @@ class MixedProcessor : public Xapian::FieldProcessor {
     std::shared_ptr<const std::map<std::string, std::string>> raw_;
     const Xapian::Database &database_;
     SynonymOptions options_;
+    std::string dictionary_;
 
   public:
     MixedProcessor(std::shared_ptr<const FieldPlan> plan,
                    std::shared_ptr<const std::map<std::string, std::string>> raw,
-                   const Xapian::Database &database, const SynonymOptions &options)
-        : plan_(std::move(plan)), raw_(std::move(raw)), database_(database), options_(options) {}
+                   const Xapian::Database &database, const SynonymOptions &options,
+                   const std::string &dictionary)
+        : plan_(std::move(plan)), raw_(std::move(raw)), database_(database), options_(options),
+          dictionary_(dictionary) {}
     Xapian::Query operator()(const std::string &name) override {
         auto found = raw_->find(name);
         if (found == raw_->end())
@@ -216,7 +220,7 @@ class MixedProcessor : public Xapian::FieldProcessor {
             if (field.mixed() && seen.insert(field.tokenizer.canonical).second) {
                 if (field.tokenizer.kind == TokenKind::Default) {
                     Xapian::QueryParser parser;
-                    configure_scws2(parser);
+                    configure_scws2(parser, dictionary_);
                     parser.set_database(database_);
                     parser.set_default_op(Xapian::Query::OP_AND);
                     options_.configure(parser);
@@ -365,6 +369,7 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
         };
         Xapian::TermGenerator indexer;
         configure_scws2(indexer);
+        std::string loaded_dictionary;
         // Bound each run so a busy library cannot monopolize an importer slot.
         for (int batch = 0; batch < 8 && current(); ++batch) {
             auto state = store.database(project, name);
@@ -539,6 +544,12 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
             const auto physical_id =
                 online ? str(layout, "delta") : str(layout.at("rebuild"), "id");
             const auto path = fs::path(online ? name : name + "_re");
+            const auto dictionary =
+                (online ? layout : layout.at("rebuild")).value("dictionary", std::string());
+            if (dictionary != loaded_dictionary) {
+                configure_scws2(indexer, dictionary_path(".", dictionary));
+                loaded_dictionary = dictionary;
+            }
             if (!current())
                 break;
             if (!fs::exists(path / "iamglass")) {
@@ -704,7 +715,10 @@ json search(const fs::path &root, const std::string &project, const json &schema
     IndexView view(root, project, databases);
     auto &combined = view.combined;
     Xapian::QueryParser qp;
-    configure_scws2(qp);
+    const auto dictionary =
+        dictionary_path(project_directory(root, project),
+                        databases.front()["layout"].value("dictionary", std::string()));
+    configure_scws2(qp, dictionary);
     qp.set_database(combined);
     synonyms.configure(qp);
     qp.set_default_op(Xapian::Query::OP_AND);
@@ -722,7 +736,8 @@ json search(const fs::path &root, const std::string &project, const json &schema
                           (new TokenFieldProcessor(f, input.raw, combined, synonyms))->release());
     }
     if (custom_mixed)
-        qp.add_prefix("", (new MixedProcessor(plan, input.raw, combined, synonyms))->release());
+        qp.add_prefix(
+            "", (new MixedProcessor(plan, input.raw, combined, synonyms, dictionary))->release());
     Xapian::Query query = text.empty() ? Xapian::Query(std::string_view())
                                        : qp.parse_query(input.text, synonyms.flags());
     check_positions(query, *plan);

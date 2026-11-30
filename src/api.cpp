@@ -5,6 +5,7 @@
 #include "fields.hpp"
 #include "index_storage.hpp"
 #include "synonyms.hpp"
+#include "dictionary.hpp"
 #include <event2/keyvalq_struct.h>
 #include <event2/http.h>
 #include <xapian.h>
@@ -156,6 +157,9 @@ json reset_project(const Config &config, const std::string &project, Store &stor
     auto main = store.primary(project);
     const auto name = main["name"].get<std::string>();
     const auto delta_id = store.new_id();
+    const auto dictionary =
+        freeze_dictionary(store, directory, project_directory(config.root, project),
+                          main["layout"].value("dictionary", std::string()));
     auto spawn = [&](std::vector<std::string> values) {
         std::vector<char *> args{const_cast<char *>(config.executable.c_str())};
         for (auto &value : values)
@@ -181,6 +185,7 @@ json reset_project(const Config &config, const std::string &project, Store &stor
     schema["revision"] = store.project(project)["revision"].get<std::int64_t>() + 1;
     auto plan =
         reset_publication(store, main, delta_id, schema, project_directory(config.root, project));
+    plan["dictionary"] = dictionary;
     auto layout = main["layout"];
     layout["publication"] = plan;
     store.begin();
@@ -221,7 +226,7 @@ bool is_query_request(const Request &request) {
     try {
         auto path = split_path(request.path);
         return path.size() == 5 && path[0] == "api" && path[1] == "v1" && path[2] == "projects" &&
-               path[4] == "search";
+               (path[4] == "search" || path[4] == "tokenize");
     } catch (const std::exception &) {
         return false;
     }
@@ -234,8 +239,9 @@ Reply execute(const Config &config, const Request &request) {
             auto path = split_path(request.path);
             if (path.size() >= 4 && path[0] == "api" && path[1] == "v1" && path[2] == "projects" &&
                 ((path.size() == 4 && request.method == "DELETE") ||
-                 (path.size() >= 5 && (path[4] == "documents" || path[4] == "rebuild" ||
-                                       path[4] == "retry" || path[4] == "synonyms")))) {
+                 (path.size() >= 5 &&
+                  (path[4] == "documents" || path[4] == "rebuild" || path[4] == "retry" ||
+                   path[4] == "synonyms" || path[4] == "dictionary")))) {
                 ProjectDirectory directory(project_directory(config.root, path[3]));
                 ProjectGate snapshot(directory, false);
                 Store store(project_directory(config.root, path[3]), false, true);
@@ -361,7 +367,8 @@ Reply execute(const Config &config, const Request &request) {
                         "Project changed before the write was accepted; retry with current fields");
         if ((path.size() >= 5 &&
              (path[4] == "documents" || path[4] == "search" || path[4] == "rebuild" ||
-              path[4] == "retry" || path[4] == "synonyms")) ||
+              path[4] == "retry" || path[4] == "synonyms" || path[4] == "dictionary" ||
+              path[4] == "tokenize")) ||
             (path.size() == 4 && method == "DELETE"))
             check_admission(config, request, store);
         if (path.size() == 4 && method == "GET") {
@@ -398,6 +405,37 @@ Reply execute(const Config &config, const Request &request) {
             sync_directory(config.root / "projects");
             config.runtime->publish(ticket);
             return Reply::data(200, {{"name", project}, {"deleted", true}});
+        }
+        if (path.size() >= 5 && path[4] == "dictionary") {
+            require(path.size() == 5 ||
+                        (path.size() == 6 && path[5] == "active" && method == "GET"),
+                    "Invalid dictionary path");
+            guard = std::make_unique<ProjectGate>(directory, false);
+            const auto active = store.primary(project)["layout"].value("dictionary", std::string());
+            if (method == "PUT" || method == "DELETE") {
+                require(path.size() == 5, "Invalid dictionary write path");
+                auto body = body_json(request);
+                keys(body, method == "PUT" ? std::initializer_list<const char *>{"text"}
+                                           : std::initializer_list<const char *>{});
+                update_dictionary(store, directory, project_directory(config.root, project),
+                                  method == "DELETE" ? "" : str(body, "text"));
+            } else
+                require(method == "GET", "Unsupported dictionary method");
+            auto reply = Reply::data(200, dictionary_info(directory, active, path.size() == 6));
+            if (method == "GET")
+                reply.scope =
+                    ensure_query_current(config, project, project_instance, store.project(project));
+            return reply;
+        }
+        if (path.size() == 5 && path[4] == "tokenize" && method == "POST") {
+            const auto state = store.primary(project);
+            auto reply =
+                Reply::data(200, diagnose_tokens(project_directory(config.root, project),
+                                                 state["layout"].value("dictionary", std::string()),
+                                                 body_json(request)));
+            reply.scope =
+                ensure_query_current(config, project, project_instance, store.project(project));
+            return reply;
         }
         if (path.size() >= 5 && path[4] == "synonyms") {
             require(path.size() <= 7, "Invalid synonym path");
@@ -547,7 +585,12 @@ Reply execute(const Config &config, const Request &request) {
                                    "rebuilding' WHERE project=? AND name=?");
                 s.bind(1, generation).bind(2, project).bind(3, name).step();
                 auto layout = db["layout"];
-                layout["rebuild"] = {{"generation", generation}, {"id", store.new_id()}};
+                layout["rebuild"] = {
+                    {"generation", generation},
+                    {"id", store.new_id()},
+                    {"dictionary",
+                     freeze_dictionary(store, directory, project_directory(config.root, project),
+                                       layout.value("dictionary", std::string()))}};
                 save_layout(store, project, name, layout);
                 kind = "init";
             } else {

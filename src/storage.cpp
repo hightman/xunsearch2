@@ -113,6 +113,89 @@ void ProjectDirectory::remove_file(const std::string &name) const {
     if (fsync(fd_) < 0)
         throw std::runtime_error("Cannot sync project runtime files");
 }
+std::optional<std::string> ProjectDirectory::read_file(const std::string &name,
+                                                       std::size_t limit) const {
+    require(!name.empty() && name != "." && name != ".." && name.find('/') == std::string::npos,
+            "Invalid project file name");
+    if (!current())
+        throw Error(404, "project_not_found", "Project was removed or replaced");
+    int fd = openat(fd_, name.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) {
+        if (errno == ENOENT)
+            return std::nullopt;
+        throw Error(503, "project_file_unavailable", "Cannot open project file");
+    }
+    try {
+        struct stat st{};
+        require(fstat(fd, &st) == 0 && S_ISREG(st.st_mode), "Expected regular project file");
+        require(st.st_size >= 0 && static_cast<std::uint64_t>(st.st_size) <= limit,
+                "Project file exceeds size limit");
+        std::string result;
+        char buffer[8192];
+        for (;;) {
+            auto count = read(fd, buffer, sizeof buffer);
+            if (count < 0 && errno == EINTR)
+                continue;
+            if (count < 0)
+                throw std::runtime_error("Cannot read project file");
+            if (!count)
+                break;
+            result.append(buffer, static_cast<std::size_t>(count));
+            require(result.size() <= limit, "Project file exceeds size limit");
+        }
+        close(fd);
+        fd = -1;
+        if (!current())
+            throw Error(404, "project_not_found", "Project was removed or replaced");
+        return result;
+    } catch (...) {
+        if (fd >= 0)
+            close(fd);
+        throw;
+    }
+}
+void ProjectDirectory::write_file(const std::string &name, const std::string &data) const {
+    require(!name.empty() && name != "." && name != ".." && name.find('/') == std::string::npos,
+            "Invalid project file name");
+    if (!current())
+        throw Error(404, "project_not_found", "Project was removed or replaced");
+    // A caller serializes project writes with the publication gate.
+    const auto temporary = name + ".tmp";
+    int fd =
+        openat(fd_, temporary.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0 && errno == EEXIST) {
+        if (unlinkat(fd_, temporary.c_str(), 0) < 0)
+            throw std::runtime_error("Cannot clear project temporary file");
+        fd = openat(fd_, temporary.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW,
+                    0600);
+    }
+    if (fd < 0)
+        throw std::runtime_error("Cannot create project temporary file");
+    try {
+        std::size_t offset = 0;
+        while (offset < data.size()) {
+            const auto count = write(fd, data.data() + offset, data.size() - offset);
+            if (count < 0 && errno == EINTR)
+                continue;
+            if (count <= 0)
+                throw std::runtime_error("Cannot write project file");
+            offset += static_cast<std::size_t>(count);
+        }
+        if (fsync(fd) < 0)
+            throw std::runtime_error("Cannot sync project file");
+        close(fd);
+        fd = -1;
+        if (!current())
+            throw Error(404, "project_not_found", "Project was removed or replaced");
+        if (renameat(fd_, temporary.c_str(), fd_, name.c_str()) < 0 || fsync(fd_) < 0)
+            throw std::runtime_error("Cannot publish project file");
+    } catch (...) {
+        if (fd >= 0)
+            close(fd);
+        unlinkat(fd_, temporary.c_str(), 0);
+        throw;
+    }
+}
 void ProjectDirectory::enter() const {
     if (!current() || fchdir(fd_) != 0)
         throw Error(404, "project_not_found", "Project directory was removed or replaced");

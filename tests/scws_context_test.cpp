@@ -7,6 +7,8 @@
 #include <vector>
 #include <set>
 #include <stdexcept>
+#include <fstream>
+#include <unistd.h>
 
 namespace {
 const std::string word = "克隆共享测试";
@@ -64,6 +66,47 @@ void sharing(const std::filesystem::path &fixture, bool memory) {
         check(count == (i == 0 ? 2u : 1u), "Clone options leaked into another context");
     }
 }
+void overlay_cache() {
+    char filename[] = "/tmp/xs2-overlay-XXXXXX";
+    const int fd = mkstemp(filename);
+    check(fd >= 0, "Cannot create overlay fixture");
+    close(fd);
+    struct Cleanup {
+        std::string path;
+        ~Cleanup() { std::filesystem::remove(path); }
+    } cleanup{filename};
+    {
+        std::ofstream text(filename);
+        text << word << " 1000000 nz\n";
+    }
+    xs::validate_dictionary(filename);
+    auto survivor = xs::project_scws2(filename);
+    segment(survivor.get());
+    std::atomic<bool> passed{true};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 8; ++t)
+        threads.emplace_back([&] {
+            try {
+                for (int i = 0; i < 100; ++i) {
+                    auto clone = xs::project_scws2(filename);
+                    segment(clone.get());
+                }
+            } catch (...) {
+                passed = false;
+            }
+        });
+    for (auto &thread : threads)
+        thread.join();
+    check(passed, "Concurrent project template clones failed");
+    for (int i = 0; i < 10; ++i) {
+        const auto path = std::string(filename) + "-" + std::to_string(i);
+        std::filesystem::copy_file(filename, path);
+        auto clone = xs::project_scws2(path);
+        std::filesystem::remove(path);
+        segment(clone.get());
+    }
+    segment(survivor.get());
+}
 } // namespace
 int main(int argc, char **argv) {
     try {
@@ -71,6 +114,7 @@ int main(int argc, char **argv) {
         sharing(argv[1], false);
         sharing(argv[1], true);
         xs::initialize_scws2();
+        overlay_cache();
         Xapian::QueryParser first, second;
         Xapian::TermGenerator indexer;
         xs::configure_scws2(first);

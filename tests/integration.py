@@ -1326,6 +1326,188 @@ class Integration(unittest.TestCase):
         self.assertEqual(len(self.query("失败后重试")["hits"]), 1)
 
 
+class Dictionaries(unittest.TestCase):
+    setUp = Integration.setUp
+    status = Integration.status
+    wait = Integration.wait
+    put = Integration.put
+    query = Integration.query
+    add_fields = Integration.add_fields
+    text_a = '星际蓝鲸号 1000000 nz\n'
+    text_b = '量子云雀号 1000000 nz\n'
+
+    def info(self, active=False):
+        return self.service.request('GET', self.base + '/dictionary' + ('/active' if active else ''))
+
+    def upload(self, text, expected=200):
+        return self.service.request('PUT', self.base + '/dictionary', {'text': text}, expected)
+
+    def tokens(self, text, **options):
+        return self.service.request('POST', self.base + '/tokenize', {'text': text, **options})
+
+    def reset(self):
+        return self.service.request('POST', self.base + '/rebuild', {'action': 'reset'})
+
+    def rebuild(self, action):
+        return self.service.request('POST', self.base + '/rebuild', {'action': action}, 202)
+
+    def primary(self, text):
+        return [x['text'] for x in self.tokens(text, mode='standard')['tokens'] if x['kind'] == 'primary']
+
+    def test_pending_upload_does_not_activate_empty_index_or_restart(self):
+        baseline = self.primary('星际蓝鲸号')
+        self.assertNotEqual(baseline, ['星际蓝鲸号'])
+        self.assertEqual(self.info()['active_version'], 'builtin')
+        info = self.upload(self.text_a)
+        self.assertTrue(info['pending'])
+        self.assertEqual(self.info(True)['text'], '')
+        self.assertEqual(self.primary('星际蓝鲸号'), baseline)
+        self.service.stop()
+        self.service = Service(self.temp.name)
+        self.addCleanup(lambda: self.service.stop())
+        self.assertEqual(self.primary('星际蓝鲸号'), baseline)
+        self.reset()
+        active = self.info(True)
+        self.assertEqual(active['text'], self.text_a)
+        self.assertFalse(active['pending'])
+        self.assertEqual(self.primary('星际蓝鲸号'), ['星际蓝鲸号'])
+        self.put('one', {'title': '星际蓝鲸号'})
+        self.wait()
+        self.assertEqual(len(self.query('title:星际蓝鲸号')['hits']), 1)
+        self.service.stop()
+        self.service = Service(self.temp.name)
+        self.addCleanup(lambda: self.service.stop())
+        self.assertEqual(self.info(True)['active_version'], active['active_version'])
+        self.assertEqual(self.primary('星际蓝鲸号'), ['星际蓝鲸号'])
+        self.assertEqual(len(self.query('星际蓝鲸号')['hits']), 1)
+
+    def test_rebuild_freezes_source_and_cancel_preserves_online_dictionary(self):
+        self.upload(self.text_a)
+        self.reset()
+        old = self.info(True)['active_version']
+        self.upload(self.text_b)
+        self.rebuild('begin')
+        self.wait(mode='rebuilding')
+        self.upload(self.text_a + '超级山猫号 1000000 nz\n')
+        self.assertEqual(self.info(True)['active_version'], old)
+        self.put('new', {'title': '量子云雀号'})
+        self.rebuild('finish')
+        self.wait(mode='normal')
+        self.assertEqual(self.info(True)['text'], self.text_b)
+        self.assertTrue(self.info()['pending'])
+        self.assertEqual(self.primary('量子云雀号'), ['量子云雀号'])
+        self.assertEqual(len(self.query('title:量子云雀号')['hits']), 1)
+        self.rebuild('begin')
+        self.wait(mode='rebuilding')
+        self.rebuild('cancel')
+        self.wait(mode='normal')
+        self.assertEqual(self.info(True)['text'], self.text_b)
+        self.assertTrue(self.info()['pending'])
+        self.assertEqual(len(self.query('量子云雀号')['hits']), 1)
+
+    def test_clear_and_direct_file_edits_only_activate_at_reset(self):
+        self.upload(self.text_a)
+        self.reset()
+        source = Path(self.temp.name) / 'projects/demo/dict.txt'
+        source.write_text(self.text_b)
+        self.assertEqual(self.primary('星际蓝鲸号'), ['星际蓝鲸号'])
+        self.reset()
+        self.assertEqual(self.primary('量子云雀号'), ['量子云雀号'])
+        source.unlink()
+        self.reset()
+        self.assertEqual(self.info(True)['text'], self.text_b)
+        self.assertFalse(self.info()['source_exists'])
+        self.service.request('DELETE', self.base + '/dictionary')
+        self.assertEqual(self.info(True)['text'], self.text_b)
+        self.reset()
+        self.assertEqual(self.info(True)['active_version'], 'builtin')
+        self.assertNotEqual(self.primary('量子云雀号'), ['量子云雀号'])
+
+    def test_validation_and_project_isolation(self):
+        self.upload(self.text_a)
+        for text in ['# comment only\n', '坏词 -1 n\n', '坏词 1 toolong\n', '词 1 n extra\n', '词\x00 1 n\n']:
+            self.upload(text, 400)
+            self.assertEqual(self.info()['text'], self.text_a)
+        self.service.request('PUT', '/api/v1/projects/other', {'fields': FIELDS}, 201)
+        self.assertEqual(self.service.request('GET', '/api/v1/projects/other/dictionary')['text'], '')
+        self.put('old', {'title': '保留文档'})
+        self.wait()
+        source = Path(self.temp.name) / 'projects/demo/dict.txt'
+        source.write_text('非法 -100 n\n')
+        self.service.request('POST', self.base + '/rebuild', {'action': 'reset'}, 400)
+        self.assertEqual(len(self.query()['hits']), 1)
+        self.service.request('POST', self.base + '/rebuild', {'action': 'begin'}, 400)
+        self.assertEqual(self.status()['mode'], 'normal')
+        source.unlink()
+        source.symlink_to(Path(self.temp.name) / 'server.log')
+        self.service.request('GET', self.base + '/dictionary', expected=503)
+
+    def test_snapshots_survive_archive_and_reader_lease_then_are_collected(self):
+        self.upload(self.text_a)
+        self.reset()
+        old = self.info(True)['active_version']
+        project = Path(self.temp.name) / 'projects/demo'
+        state = self.status()
+        self.service.stop()
+        self.service = Service(self.temp.name, '--archive-documents', '1', '--archive-bytes', '0')
+        self.addCleanup(lambda: self.service.stop())
+        self.put('one', {'title': '星际蓝鲸号'})
+        until = time.monotonic() + 20
+        while self.status()['archive']['count'] == 0 and time.monotonic() < until:
+            time.sleep(.05)
+        self.assertEqual(self.status()['archive']['count'], 1)
+        self.assertEqual(self.info(True)['active_version'], old)
+        self.assertEqual(len(self.query('星际蓝鲸号')['hits']), 1)
+        generation = self.service.metadata(project / 'metadata.sqlite3').execute("SELECT active_generation FROM databases WHERE name='db'").fetchone()[0]
+        lease = project / ('reader.db.g' + str(generation) + '.lock')
+        with lease.open('r+b') as handle:
+            fcntl.flock(handle, fcntl.LOCK_SH)
+            self.upload(self.text_b)
+            self.reset()
+            self.assertEqual(self.primary('量子云雀号'), ['量子云雀号'])
+            self.assertTrue((project / ('.dict-' + old + '.txt')).is_file())
+            time.sleep(1.2)
+            self.assertTrue((project / ('.dict-' + old + '.txt')).is_file())
+        until = time.monotonic() + 15
+        while (project / ('.dict-' + old + '.txt')).exists() and time.monotonic() < until:
+            time.sleep(.05)
+        self.assertFalse((project / ('.dict-' + old + '.txt')).exists())
+        self.assertTrue((project / ('.dict-' + self.info(True)['active_version'] + '.txt')).is_file())
+
+    def test_rebuild_snapshot_persists_across_restart_and_source_change(self):
+        self.upload(self.text_a)
+        self.rebuild('begin')
+        self.wait(mode='rebuilding')
+        self.upload(self.text_b)
+        self.service.stop()
+        self.service = Service(self.temp.name)
+        self.addCleanup(lambda: self.service.stop())
+        self.assertEqual(self.info(True)['active_version'], 'builtin')
+        self.put('one', {'title': '星际蓝鲸号'})
+        self.rebuild('finish')
+        self.wait(mode='normal')
+        self.assertEqual(self.info(True)['text'], self.text_a)
+        self.assertTrue(self.info()['pending'])
+        self.assertEqual(len(self.query('星际蓝鲸号')['hits']), 1)
+        self.assertEqual(self.primary('星际蓝鲸号'), ['星际蓝鲸号'])
+
+    def test_diagnostic_offsets_and_custom_mixed_parser_use_active_snapshot(self):
+        self.upload(self.text_a)
+        self.reset()
+        tokens = self.tokens('ABC 星际蓝鲸号', mode='standard')['tokens']
+        word = next(x for x in tokens if x['text'] == '星际蓝鲸号')
+        self.assertEqual((word['offset'], word['length'], word['char_offset'], word['char_length']), (4, 15, 4, 5))
+        self.assertEqual((word['origin'], word['pos']), ('dictionary', 'nz'))
+        self.assertEqual(tokens[0]['term'], 'abc')
+        for body in [{'text': 'x', 'mode': 'bad'}, {'text': 3}, {'text': 'x', 'dictionary': 'pending'}, {'text': 'x' * 65537}]:
+            self.service.request('POST', self.base + '/tokenize', body, 400)
+        self.add_fields([{'name': 'custom', 'type': 'string', 'tokenizer': 'full'}])
+        self.put('one', {'title': '星际蓝鲸号', 'custom': 'else'})
+        self.wait()
+        self.assertEqual(len(self.query('星际蓝鲸号')['hits']), 1)
+        self.assertEqual(len(self.query('title:星际蓝鲸号')['hits']), 1)
+
+
 class Synonyms(unittest.TestCase):
     base = "/api/v1/projects/demo"
     setUp = Integration.setUp

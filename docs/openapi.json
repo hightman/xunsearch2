@@ -1428,6 +1428,237 @@
         },
         "description": "幂等；覆盖 db 与已存在 db_a，不自动删除反向关系。"
       }
+    },
+    "/api/v1/projects/{project}/dictionary": {
+      "get": {
+        "tags": [
+          "词典"
+        ],
+        "operationId": "getDictionary",
+        "summary": "读取待生效项目词典",
+        "description": "无 dict.txt 时返回当前在线叠加词典；pending 表示副本与在线版本不同。",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "demo"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dictionary"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "参数、权限、项目版本、词典或容量错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "词典"
+        ],
+        "operationId": "putDictionary",
+        "summary": "校验并保存待生效词典",
+        "description": "UTF-8 文本，最多 1 MiB，另受 HTTP 1 MiB 正文预算限制。叠加默认词典；只有 reset 或 rebuild 完成才激活。空字符串表示下次去除项目叠加词典。",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "demo"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dictionary"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "参数、权限、项目版本、词典或容量错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DictionaryInput"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "词典"
+        ],
+        "operationId": "clearDictionary",
+        "summary": "安排清除项目叠加词典",
+        "description": "写入空 dict.txt，当前在线版继续使用，直到 reset 或 rebuild 完成；不删除默认词典。",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "demo"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dictionary"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "参数、权限、项目版本、词典或容量错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project}/dictionary/active": {
+      "get": {
+        "tags": [
+          "词典"
+        ],
+        "operationId": "getActiveDictionary",
+        "summary": "读取当前在线项目词典",
+        "description": "返回当前生效的叠加词典文本。builtin 表示只使用服务默认词典，不返回默认词库内容。",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "demo"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dictionary"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "参数、权限、项目版本、词典或容量错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project}/tokenize": {
+      "post": {
+        "tags": [
+          "词典"
+        ],
+        "operationId": "tokenizeText",
+        "summary": "诊断当前在线 scws2 分词",
+        "description": "使用当前在线快照；不激活 dict.txt。位置是字节/Unicode 码点跨度，不是 Xapian token position。诊断不执行字段自定义 tokenizer，也不提供 TF-IDF。",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "demo"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Tokenization"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "参数、权限、项目版本、词典或容量错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenizeInput"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2109,6 +2340,130 @@
           "synonyms"
         ],
         "additionalProperties": false
+      },
+      "DictionaryInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "每行一个词：[词条] [词频] [词性]；空文本清除叠加层。",
+            "example": "星际蓝鲸号 1000 nz\n"
+          }
+        }
+      },
+      "Dictionary": {
+        "type": "object",
+        "required": [
+          "text",
+          "active_version",
+          "pending",
+          "source_exists"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "active_version": {
+            "type": "string",
+            "description": "在线不可变快照标识，builtin 为默认词典。"
+          },
+          "pending": {
+            "type": "boolean",
+            "description": "待生效副本与在线版本不同。"
+          },
+          "source_exists": {
+            "type": "boolean",
+            "description": "项目内是否存在 dict.txt。"
+          }
+        }
+      },
+      "TokenizeInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "最多 64 KiB UTF-8 文本。",
+            "example": "星际蓝鲸号正在航行"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "standard",
+              "search"
+            ],
+            "default": "search"
+          }
+        }
+      },
+      "Tokenization": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string"
+          },
+          "dictionary_version": {
+            "type": "string"
+          },
+          "tokens": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "term": {
+                  "type": "string",
+                  "description": "Unicode 小写词项"
+                },
+                "offset": {
+                  "type": "integer",
+                  "description": "UTF-8 字节起点"
+                },
+                "length": {
+                  "type": "integer",
+                  "description": "UTF-8 字节长度"
+                },
+                "char_offset": {
+                  "type": "integer",
+                  "description": "Unicode 码点起点"
+                },
+                "char_length": {
+                  "type": "integer",
+                  "description": "Unicode 码点长度"
+                },
+                "pos": {
+                  "type": "string",
+                  "description": "原生词性，可能为空"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "primary",
+                    "secondary",
+                    "fallback"
+                  ]
+                },
+                "origin": {
+                  "type": "string",
+                  "enum": [
+                    "dictionary",
+                    "builtin",
+                    "unknown"
+                  ]
+                }
+              }
+            }
+          }
+        }
       }
     }
   },
@@ -2142,6 +2497,10 @@
     {
       "name": "服务",
       "description": "健康检查与离线文档"
+    },
+    {
+      "name": "词典",
+      "description": "项目分词词典及在线生效版本诊断"
     }
   ]
 }

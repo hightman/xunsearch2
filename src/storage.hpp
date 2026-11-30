@@ -1,6 +1,7 @@
 #pragma once
 #include "core.hpp"
 #include <sqlite3.h>
+#include <optional>
 namespace xs {
 fs::path project_directory(const fs::path &root, const std::string &project);
 std::vector<std::string> list_projects(const fs::path &root);
@@ -18,6 +19,8 @@ class ProjectDirectory {
     void enter() const;
     void touch(const std::string &name) const;
     int open_publication() const;
+    std::optional<std::string> read_file(const std::string &name, std::size_t limit) const;
+    void write_file(const std::string &name, const std::string &data) const;
     void remove_file(const std::string &name) const;
 };
 class Statement {

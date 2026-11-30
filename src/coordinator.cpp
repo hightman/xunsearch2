@@ -226,6 +226,17 @@ class Imports {
                             !referenced.count(name.substr(10)) && item.is_directory() &&
                             !item.is_symlink())
                             trash.push_back(item.path());
+                        const bool dictionary =
+                            name.rfind(".dict-", 0) == 0 && name.size() >= 38 &&
+                            std::all_of(name.begin() + 6, name.begin() + 38, [](char c) {
+                                return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+                            });
+                        if (((dictionary && name.substr(38) == ".txt" &&
+                              !referenced.count(name.substr(6, 32))) ||
+                             (dictionary && name.substr(38) == ".txt.tmp") ||
+                             name == "dict.txt.tmp") &&
+                            item.is_regular_file() && !item.is_symlink())
+                            trash.push_back(item.path());
                     }
                 // Delete while holding the original project's gate: a same-name replacement
                 // must never become the target of cleanup collected from old metadata.

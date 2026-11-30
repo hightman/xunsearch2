@@ -13,11 +13,14 @@ void valid_index_id(const std::string &id) {
                         [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }),
         "Invalid physical index identity");
 }
-void retire(json &plan, const std::string &id, int generation) {
-    for (const auto &entry : plan["retired"])
-        if (entry["id"] == id)
+void retire(json &plan, const std::string &id, int generation, const std::string &dictionary = "") {
+    for (auto &entry : plan["retired"])
+        if (entry["id"] == id) {
+            if (!dictionary.empty())
+                entry["dictionary"] = dictionary;
             return;
-    plan["retired"].push_back({{"id", id}, {"generation", generation}});
+        }
+    plan["retired"].push_back({{"id", id}, {"generation", generation}, {"dictionary", dictionary}});
 }
 void movement(json &plan, const std::string &id, const fs::path &from, const fs::path &to) {
     plan["moves"].push_back({{"id", id}, {"from", from.string()}, {"to", to.string()}});
@@ -31,7 +34,7 @@ json base_publication(Store &store, const std::string &kind, int generation,
 }
 } // namespace
 json initial_layout(Store &store) {
-    return {{"delta", store.new_id()}, {"retired", json::array()}};
+    return {{"delta", store.new_id()}, {"dictionary", ""}, {"retired", json::array()}};
 }
 void save_layout(Store &store, const std::string &project, const std::string &name,
                  const json &layout) {
@@ -168,9 +171,11 @@ json rebuild_publication(Store &store, const json &state, const std::string &del
     auto plan =
         base_publication(store, "rebuild", rebuild["generation"].get<int>(), delta_id, sequence);
     plan["archive"] = rebuild["id"];
+    plan["dictionary"] = rebuild.value("dictionary", std::string());
     for (const auto &component : online_components(state)) {
         movement(plan, component.id, component.canonical, retired_path(component.id));
-        retire(plan, component.id, component.generation);
+        retire(plan, component.id, component.generation,
+               state["layout"].value("dictionary", std::string()));
     }
     movement(plan, str(rebuild, "id"), name + "_re", name + "_a");
     movement(plan, delta_id, prepared_path(delta_id), name);
@@ -183,9 +188,11 @@ json archive_publication(Store &store, const json &state) {
     auto plan = base_publication(store, "archive", job["generation"].get<int>(), str(job, "delta"),
                                  job["sequence"].get<std::int64_t>());
     plan["archive"] = job["archive"];
+    plan["dictionary"] = state["layout"].value("dictionary", std::string());
     for (const auto &component : online_components(state)) {
         movement(plan, component.id, component.canonical, retired_path(component.id));
-        retire(plan, component.id, component.generation);
+        retire(plan, component.id, component.generation,
+               state["layout"].value("dictionary", std::string()));
     }
     movement(plan, str(job, "archive"), prepared_path(str(job, "archive")), name + "_a");
     movement(plan, str(job, "delta"), prepared_path(str(job, "delta")), name);
@@ -198,17 +205,22 @@ json reset_publication(Store &store, const json &state, const std::string &delta
                                  state["accepted"].get<std::int64_t>());
     plan["schema"] = schema;
     for (const auto &component : online_components(state))
-        retire(plan, component.id, component.generation);
+        retire(plan, component.id, component.generation,
+               state["layout"].value("dictionary", std::string()));
     const auto &layout = state["layout"];
     if (layout.contains("rebuild"))
-        retire(plan, str(layout["rebuild"], "id"), layout["rebuild"]["generation"].get<int>());
+        retire(plan, str(layout["rebuild"], "id"), layout["rebuild"]["generation"].get<int>(),
+               layout["rebuild"].value("dictionary", std::string()));
     if (layout.contains("publication")) {
         const auto &old = layout["publication"];
-        retire(plan, str(old, "delta"), old["generation"].get<int>());
+        retire(plan, str(old, "delta"), old["generation"].get<int>(),
+               old.value("dictionary", std::string()));
         if (old.contains("archive"))
-            retire(plan, str(old, "archive"), old["generation"].get<int>());
+            retire(plan, str(old, "archive"), old["generation"].get<int>(),
+                   old.value("dictionary", std::string()));
         for (const auto &entry : old["retired"])
-            retire(plan, str(entry, "id"), entry["generation"].get<int>());
+            retire(plan, str(entry, "id"), entry["generation"].get<int>(),
+                   entry.value("dictionary", std::string()));
     }
     for (const auto &canonical : {name, name + "_a", name + "_re"}) {
         const auto path = directory / canonical;
@@ -254,6 +266,7 @@ json finish_publication(Store &store, const std::string &project, const std::str
             layout["retired"].push_back(entry);
     }
     layout["delta"] = plan["delta"];
+    layout["dictionary"] = plan.value("dictionary", std::string());
     layout.erase("archive");
     if (plan.contains("archive"))
         layout["archive"] = plan["archive"];
