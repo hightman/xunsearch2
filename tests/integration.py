@@ -817,7 +817,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(response['status'], 200)
         self.assertTrue(response['obsolete'])
         self.assertEqual(self.status(), before)
-        stale = subprocess.run([BINARY, '--import', self.temp.name, 'demo', 'db', '0', old_identity, str(os.getpid()), '0' * 32, 'import'],
+        stale = subprocess.run([BINARY, '--import', self.temp.name, 'demo', 'db', '0', old_identity, str(os.getpid()), '0' * 32, 'import', '30', 'local'],
                                capture_output=True, timeout=10)
         self.assertEqual(stale.returncode, 0, stale.stderr)
         self.put('new', {'title': '新的项目实例'})
@@ -1324,6 +1324,238 @@ class Integration(unittest.TestCase):
         self.service.request("POST", self.base + "/retry", {}, 202)
         self.wait()
         self.assertEqual(len(self.query("失败后重试")["hits"]), 1)
+
+
+class SearchLogs(unittest.TestCase):
+    setUp = Integration.setUp
+    status = Integration.status
+    wait = Integration.wait
+    put = Integration.put
+    query = Integration.query
+
+    def hot(self, **body):
+        return self.service.request('POST', self.base + '/hot', body)
+
+    def counts(self, **body):
+        return {entry['text']: entry['count'] for entry in self.hot(**body)['items']}
+
+    def await_counts(self, expected, **body):
+        until = time.monotonic() + 20
+        while time.monotonic() < until:
+            found = self.counts(**body)
+            if found == expected:
+                return
+            time.sleep(.05)
+        self.fail('Log counts differ: ' + str(found) + ' expected ' + str(expected))
+
+    def identity(self):
+        return self.service.metadata(Path(self.temp.name) / 'projects/demo/metadata.sqlite3').execute("SELECT value FROM metadata WHERE key='instance'").fetchone()[0]
+
+    def inject(self, source='fixture', sequence=1, text='direct', count=1, identity=None):
+        import datetime
+        return self.service.control({'type': 'search_logs', 'project': 'demo', 'identity': identity or self.identity(), 'source': source, 'sequence': sequence, 'created_ms': int(time.time() * 1000), 'entries': [{'text': text, 'day': datetime.datetime.now().date().isoformat(), 'count': count}]})
+
+    def test_normalization_excludes_fields_negative_terms_and_expansions(self):
+        self.put('a', {'title': 'Apple red green', 'tag': 'phone'})
+        self.put('b', {'title': 'Apple red blue', 'tag': 'phone'})
+        self.wait()
+        for text in ['APPLE   red', 'apple, red', 'apple\tred', '"apple red"']:
+            self.assertTrue(self.query(text)['hits'])
+        self.assertTrue(self.query('Apple tag:phone title:(red OR green)')['hits'])
+        self.assertTrue(self.query('apple NOT green')['hits'])
+        self.query('title:Apple')
+        self.query('missing')
+        self.query('apple', limit=0)
+        self.query('apple', offset=1)
+        self.query('', filters=[{'field': 'tag', 'term': 'phone'}])
+        self.await_counts({'apple red': 4, 'apple': 2})
+        self.assertEqual(self.counts(period='today'), {'apple red': 4, 'apple': 2})
+        self.assertEqual(self.counts(period='week'), {'apple red': 4, 'apple': 2})
+        self.assertEqual(self.counts(period='last_week'), {})
+        self.service.request('POST', self.base + '/synonyms', {'synonyms': {'fruit': ['apple']}}, 202)
+        self.wait()
+        self.assertTrue(self.query('fruit')['hits'])
+        self.await_counts({'apple red': 4, 'apple': 2, 'fruit': 1})
+
+    def test_chinese_main_terms_and_repeated_control_characters(self):
+        self.put('a', {'title': '南京市长江大桥 欢迎你'})
+        self.wait()
+        self.assertTrue(self.query('南京市长江大桥')['hits'])
+        self.await_counts({'南京市 长江大桥': 1})
+        self.assertTrue(self.query('南京市长江大桥\n\t  ')['hits'])
+        self.await_counts({'南京市 长江大桥': 2})
+        self.assertFalse(any('京市' in key.split() for key in self.counts()))
+
+    def test_async_logs_survive_reset_and_graceful_restart(self):
+        self.put('a', {'title': 'durable'})
+        self.wait()
+        self.query('durable')
+        self.service.stop()
+        self.service = Service(self.temp.name)
+        self.addCleanup(lambda: self.service.stop())
+        self.await_counts({'durable': 1})
+        self.service.request('POST', self.base + '/rebuild', {'action': 'reset'})
+        self.assertEqual(self.query()['hits'], [])
+        self.await_counts({'durable': 1})
+        self.service.request('DELETE', self.base)
+        self.service.request('PUT', self.base, {'fields': FIELDS}, 201)
+        self.assertEqual(self.counts(), {})
+
+    def test_retry_receipt_and_obsolete_project_identity(self):
+        self.assertEqual(self.inject(count=3)['status'], 200)
+        self.assertTrue(self.inject(count=3)['duplicate'])
+        self.await_counts({'direct': 3})
+        self.assertEqual(self.inject(sequence=2, count=4)['status'], 200)
+        self.await_counts({'direct': 7})
+        old = self.identity()
+        self.service.request('DELETE', self.base)
+        self.service.request('PUT', self.base, {'fields': FIELDS}, 201)
+        self.assertTrue(self.inject(identity=old)['obsolete'])
+        self.assertEqual(self.counts(), {})
+
+    def test_retention_sweeps_idle_log_and_preserves_total_and_previous_week(self):
+        import datetime
+        self.assertEqual(self.inject()['status'], 200)
+        self.await_counts({'direct': 1})
+        self.service.stop()
+        now = datetime.datetime.now().date()
+        project = Path(self.temp.name) / 'projects/demo'
+        def week(day):
+            year, value, _ = day.isocalendar()
+            return f'{year}-W{value:02}'
+        entries = [
+            {'bucket': 'D' + (now - datetime.timedelta(days=31)).isoformat(), 'text': 'expired', 'count': 9},
+            {'bucket': 'D' + (now - datetime.timedelta(days=29)).isoformat(), 'text': 'retained', 'count': 4},
+            {'bucket': 'T', 'text': 'historical', 'count': 50},
+            {'bucket': 'W' + week(now - datetime.timedelta(days=7)), 'text': 'last week', 'count': 7},
+            {'bucket': 'W' + week(now - datetime.timedelta(days=28)), 'text': 'obsolete week', 'count': 90}]
+        fixture = str(Path(BINARY).parent / 'index_fixture')
+        subprocess.run([fixture, 'log-seed', str(project / 'log'), json.dumps({'entries': entries})], check=True)
+        with closing(sqlite3.connect(project / 'metadata.sqlite3')) as db:
+            layout = json.loads(db.execute("SELECT layout FROM databases WHERE name='log'").fetchone()[0])
+            layout.pop('log_pruned_day', None)
+            db.execute("UPDATE databases SET layout=? WHERE name='log'", (json.dumps(layout),)); db.commit()
+        self.service = Service(self.temp.name)
+        self.addCleanup(lambda: self.service.stop())
+        self.await_counts({'historical': 50, 'direct': 1})
+        self.await_counts({'last week': 7}, period='last_week')
+        until = time.monotonic() + 15
+        while time.monotonic() < until:
+            native = json.loads(subprocess.check_output([fixture, 'read', str(project / 'log')]))
+            if native['documents'] == 6: break
+            time.sleep(.05)
+        self.assertEqual(native['documents'], 6)
+        self.assertEqual(self.counts(period='day', date=(now - datetime.timedelta(days=29)).isoformat()), {'retained': 4})
+        self.service.stop()
+        self.service = Service(self.temp.name, '--log-retention-days', '1')
+        self.addCleanup(lambda: self.service.stop())
+        until = time.monotonic() + 15
+        while time.monotonic() < until:
+            native = json.loads(subprocess.check_output([fixture, 'read', str(project / 'log')]))
+            if native['documents'] == 5: break
+            time.sleep(.05)
+        self.assertEqual(native['documents'], 5)
+        self.await_counts({'historical': 50, 'direct': 1})
+        self.assertEqual(self.hot()['retention_days'], 1)
+
+    def test_native_commit_before_queue_ack_does_not_double_count(self):
+        import datetime
+        self.inject(); self.await_counts({'direct': 1})
+        project = Path(self.temp.name) / 'projects/demo'
+        with (project / 'log.import.lock').open('r+b') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertEqual(self.inject(source='crash', text='replayed', count=3)['status'], 200)
+            self.service.stop()
+            with closing(sqlite3.connect(project / 'metadata.sqlite3')) as db:
+                checkpoint = db.execute("SELECT accepted FROM databases WHERE name='log'").fetchone()[0]
+            now = datetime.datetime.now().date()
+            year, week, _ = now.isocalendar()
+            entries = [{'bucket': bucket, 'text': 'replayed', 'count': 3} for bucket in ['T', 'D' + now.isoformat(), f'W{year}-W{week:02}']]
+            subprocess.run([str(Path(BINARY).parent / 'index_fixture'), 'log-seed', str(project / 'log'), json.dumps({'entries': entries, 'checkpoint': checkpoint})], check=True)
+            self.service = Service(self.temp.name)
+        self.addCleanup(lambda: self.service.stop())
+        self.await_counts({'direct': 1, 'replayed': 3})
+        self.assertTrue(self.inject(source='crash', text='replayed', count=3)['duplicate'])
+        time.sleep(1.2)
+        self.assertEqual(self.counts(), {'direct': 1, 'replayed': 3})
+
+    def test_concurrent_searches_are_batched_without_losing_frequency(self):
+        self.put('a', {'title': 'parallel'})
+        self.wait()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
+            results = list(pool.map(lambda _: self.query('parallel'), range(160)))
+        self.assertTrue(all(item['hits'] for item in results))
+        self.await_counts({'parallel': 160})
+        self.assertEqual(self.counts(period='today'), {'parallel': 160})
+
+    def test_logging_diagnostics_are_per_worker_and_log_failure_does_not_fail_search(self):
+        self.put('a', {'title': 'visible'})
+        self.wait()
+        channel = http.client.HTTPConnection('127.0.0.1', self.service.port, timeout=10)
+        self.addCleanup(channel.close)
+        channel.request('POST', self.base + '/search', json.dumps({'query': 'visible'}), {'Content-Type': 'application/json'})
+        response = channel.getresponse(); worker = int(response.getheader('X-Xunsearch-Worker'))
+        self.assertEqual(response.status, 200); response.read()
+        channel.request('GET', '/health/logging')
+        response = channel.getresponse(); diagnostic = json.loads(response.read())
+        self.assertEqual(diagnostic['worker'], worker)
+        self.assertEqual(diagnostic['dropped_events'], 0)
+        self.assertGreaterEqual(diagnostic['buffered_events'] + diagnostic['in_flight_events'] + diagnostic['persisted_events'], 1)
+        self.await_counts({'visible': 1})
+        with self.service.metadata(Path(self.temp.name) / 'projects/demo/metadata.sqlite3') as db:
+            db.execute("UPDATE databases SET error='fixture failure' WHERE name='log'")
+        self.assertTrue(self.status()['search_log']['failed'])
+        self.assertEqual(self.service.request('GET', '/health/ready')['status'], 'ready')
+        self.assertTrue(self.hot()['failed'])
+        self.assertTrue(self.query('visible')['hits'])
+
+    def test_multiple_projects_flush_in_one_round_without_per_project_delay(self):
+        bases = ['/api/v1/projects/round' + str(i) for i in range(8)]
+        for base in bases:
+            self.service.request('PUT', base, {'fields': FIELDS}, 201)
+            self.service.request('POST', base + '/documents', {'id': 'one', 'title': 'roundword'}, 202)
+        until = time.monotonic() + 15
+        for base in bases:
+            while self.service.request('GET', base + '/status')['pending']['operations'] and time.monotonic() < until:
+                time.sleep(.03)
+        # Pin all requests to the same HTTP worker, exercising one aggregate buffer.
+        channel = http.client.HTTPConnection('127.0.0.1', self.service.port, timeout=10)
+        self.addCleanup(channel.close)
+        for base in bases:
+            channel.request('POST', base + '/search', json.dumps({'query': 'roundword'}), {'Content-Type': 'application/json'})
+            response = channel.getresponse(); self.assertEqual(response.status, 200); response.read()
+        start = time.monotonic()
+        until = start + 5
+        queued = set()
+        while time.monotonic() < until:
+            for base in bases:
+                name = base.rsplit('/', 1)[1]
+                db = self.service.metadata(Path(self.temp.name) / 'projects' / name / 'metadata.sqlite3')
+                if db.execute("SELECT 1 FROM metadata WHERE key LIKE 'search_log.receipt.%'").fetchone(): queued.add(name)
+            if len(queued) == len(bases): break
+            time.sleep(.05)
+        self.assertEqual(len(queued), len(bases))
+        self.assertLess(time.monotonic() - start, 5)
+
+    def test_fixed_utc_option_and_expired_batch_rejection(self):
+        self.service.stop()
+        self.service = Service(self.temp.name, '--log-timezone', 'UTC')
+        self.addCleanup(lambda: self.service.stop())
+        self.assertEqual(self.hot()['timezone'], 'UTC')
+        message = {'type': 'search_logs', 'project': 'demo', 'identity': self.identity(), 'source': 'expired', 'sequence': 1, 'created_ms': int(time.time() * 1000) - 120000, 'entries': [{'text': 'old', 'day': time.strftime('%Y-%m-%d'), 'count': 1}]}
+        self.assertEqual(self.service.control(message)['status'], 400)
+        self.assertEqual(self.counts(), {})
+
+    def test_hot_validation_and_no_recursive_counting(self):
+        self.assertEqual(self.hot()['retention_days'], 30)
+        self.assertEqual(self.hot()['timezone'], 'local')
+        self.assertEqual(self.inject()['status'], 200)
+        self.await_counts({'direct': 1})
+        for _ in range(5): self.hot()
+        self.assertEqual(self.counts(), {'direct': 1})
+        for body in [{'period': 'bad'}, {'limit': 101}, {'offset': -1}, {'date': '2026-01-01'}, {'period': 'day', 'date': '2026-02-31'}, {'period': 'day', 'date': '2000-01-01'}, {'fields': []}]:
+            self.service.request('POST', self.base + '/hot', body, 400)
+        self.assertEqual(self.hot(limit=0)['items'], [])
 
 
 class Dictionaries(unittest.TestCase):

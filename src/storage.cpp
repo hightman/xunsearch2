@@ -459,7 +459,7 @@ json Store::project_status(const std::string &project, const Config &config) {
     auto age = [&](std::int64_t time) {
         return waiting.operations && now >= time ? now - time : 0;
     };
-    return {
+    json result = {
         {"mode", main["mode"]},
         {"accepted", main["accepted"]},
         {"applied", main["applied"]},
@@ -484,6 +484,19 @@ json Store::project_status(const std::string &project, const Config &config) {
             {"bytes", policy.bytes},
             {"idle_ms", policy.idle_ms},
             {"max_wait_ms", policy.max_wait_ms}}}}}};
+    json logging = {{"created", false},
+                    {"retention_days", config.log_retention_days},
+                    {"failed", false},
+                    {"pending_batches", 0}};
+    auto logs = sql("SELECT error FROM databases WHERE project=? AND name='log' AND role='log'");
+    logs.bind(1, project);
+    if (logs.step()) {
+        logging["created"] = true;
+        logging["failed"] = logs.text(0) != "";
+        logging["pending_batches"] = pending(project, "log").operations;
+    }
+    result["search_log"] = logging;
+    return result;
 }
 PendingImport Store::pending(const std::string &project, const std::string &db) {
     auto s = sql("SELECT count(*),coalesce(sum(documents),0),"

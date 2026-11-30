@@ -59,8 +59,8 @@ class Client {
         fd_ = -1;
         root_.clear();
     }
-    json call(const fs::path &root, json message) {
-        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    json call(const fs::path &root, json message, int timeout_ms) {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
         if (fd_ >= 0 && root_ != root.string())
             reset();
         if (fd_ >= 0) {
@@ -119,10 +119,10 @@ class Client {
     }
 };
 } // namespace
-json coordinator_call(const fs::path &root, json message) {
+json coordinator_call(const fs::path &root, json message, int timeout_ms) {
     thread_local Client client;
     try {
-        return client.call(root, std::move(message));
+        return client.call(root, std::move(message), timeout_ms);
     } catch (const std::exception &) {
         throw Error(503, "coordinator_unavailable",
                     "Coordinator unavailable; a sent write may have been accepted. Requests are "

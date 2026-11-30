@@ -6,6 +6,7 @@
 #include "index_storage.hpp"
 #include "synonyms.hpp"
 #include "dictionary.hpp"
+#include "search_log.hpp"
 #include <xapian.h>
 #include <sys/file.h>
 #include <fcntl.h>
@@ -305,7 +306,7 @@ json stored_fields(const json &data, const json &schema) {
 } // namespace
 int run_importer(const fs::path &root, const std::string &project, const std::string &name,
                  std::int64_t epoch, const std::string &identity, int owner,
-                 const std::string &writer_nonce, bool archive_requested) {
+                 const std::string &writer_nonce, bool archive_requested, int log_retention_days) {
     valid_name(project);
     valid_name(name);
     if (getppid() != owner)
@@ -454,6 +455,40 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
                     if (bytes >= 2 * 1024 * 1024)
                         break;
                 }
+            }
+            if (state["role"] == "log" && (jobs.empty() || jobs[0]["kind"] == "search_log")) {
+                const auto path = fs::path(name);
+                if (!fs::exists(path / "iamglass")) {
+                    require(state["applied"] == 0, "Missing existing search log index");
+                    create_index(path, str(state["layout"], "delta"), 1, 0);
+                }
+                require(index_identity(path) == state["layout"]["delta"],
+                        "Search log identity changed");
+                Xapian::WritableDatabase db(path.string(), Xapian::DB_OPEN);
+                auto last = std::stoll(db.get_metadata("xs.applied"));
+                db.begin_transaction();
+                const auto maintenance_day = log_day(wall_time_ms());
+                if (log_maintenance_due(state["layout"], log_retention_days))
+                    prune_search_counts(db, log_retention_days, current);
+                for (const auto &job : jobs) {
+                    require(job["kind"] == "search_log", "Invalid search log queue operation");
+                    const auto sequence = job["id"].get<std::int64_t>();
+                    if (sequence > last)
+                        apply_search_counts(db, indexer, job["payload"], log_retention_days,
+                                            current);
+                    last = std::max<std::int64_t>(last, sequence);
+                }
+                {
+                    ProjectGate gate(directory, true);
+                    if (!current())
+                        break;
+                    db.set_metadata("xs.applied", std::to_string(last));
+                    db.commit_transaction();
+                }
+                rpc("applied", last, {{"log_pruned_day", maintenance_day}});
+                if (jobs.empty())
+                    break;
+                continue;
             }
             if (jobs.empty()) {
                 // A crash after both native commits but before journal removal leaves no
@@ -699,7 +734,7 @@ int publish_index(const fs::path &root, const std::string &project, const std::s
     return 0;
 }
 json search(const fs::path &root, const std::string &project, const json &schema,
-            const json &databases, const json &body) {
+            const json &databases, const json &body, std::string *log_text) {
     keys(body, {"query", "limit", "offset", "filters", "sort", "synonyms", "synonym_weight"});
     SynonymOptions synonyms(body);
     std::string text = body.value("query", std::string());
@@ -812,6 +847,56 @@ json search(const fs::path &root, const std::string &project, const json &schema
         if (bytes > 4 * 1024 * 1024)
             throw Error(413, "result_too_large", "Result exceeds 4 MiB; reduce limit");
         hits.push_back(std::move(hit));
+    }
+    if (log_text && limit > 0 && offset == 0 && !hits.empty() && !text.empty()) {
+        try {
+            // Reparse without synonym expansion or custom-field markers in the unfielded
+            // input. Field-scoped branches get a reserved prefix and are excluded below.
+            Xapian::QueryParser logger;
+            configure_scws2(logger, dictionary);
+            logger.set_database(combined);
+            logger.set_default_op(Xapian::Query::OP_AND);
+            logger.set_scws2_scale(0.0);
+            for (const auto &field : plan->fields)
+                logger.add_prefix(query_alias(field.vno), "Q");
+            const auto clean_input = prepare_query(text, *plan, false);
+            const auto parsed =
+                logger.parse_query(clean_input.text, Xapian::QueryParser::FLAG_DEFAULT);
+            std::vector<std::pair<Xapian::termpos, std::string>> words;
+            std::function<void(const Xapian::Query &)> visit = [&](const Xapian::Query &part) {
+                if (part.get_type() == Xapian::Query::LEAF_TERM) {
+                    auto term = part.get_terms_begin();
+                    if (term != part.get_terms_end() && !(*term).empty() &&
+                        !((*term)[0] >= 'A' && (*term)[0] <= 'Z'))
+                        words.emplace_back(part.get_leaf_pos(), *term);
+                    return;
+                }
+                const auto count = part.get_num_subqueries();
+                const auto kind = part.get_type();
+                for (std::size_t i = 0; i < count; ++i) {
+                    if (i &&
+                        (kind == Xapian::Query::OP_AND_NOT || kind == Xapian::Query::OP_AND_MAYBE ||
+                         kind == Xapian::Query::OP_MAX || kind == Xapian::Query::OP_SYNONYM))
+                        break;
+                    visit(part.get_subquery(i));
+                }
+            };
+            visit(parsed);
+            std::stable_sort(words.begin(), words.end(),
+                             [](const auto &a, const auto &b) { return a.first < b.first; });
+            words.erase(std::unique(words.begin(), words.end()), words.end());
+            std::string normalized;
+            for (const auto &word : words) {
+                if (!normalized.empty())
+                    normalized += ' ';
+                normalized += word.second;
+            }
+            if (!normalized.empty() && normalized.size() <= 180)
+                *log_text = std::move(normalized);
+        } catch (const Xapian::Error &) {
+        } catch (const std::exception &) {
+            // Diagnostics/statistics must not change a successful business query response.
+        }
     }
     return {{"hits", hits},
             {"total",

@@ -333,7 +333,8 @@
         "tags": [
           "检索"
         ],
-        "operationId": "searchProject"
+        "operationId": "searchProject",
+        "description": " 成功有命中的首页且 limit>0 时自动记录净化搜索字；limit=0、翻页、空查询及仅字段条件不计次。日志异步写入，不增加搜索接口的持久化等待。"
       }
     },
     "/api/v1/projects/{project}/status": {
@@ -1659,6 +1660,95 @@
           }
         }
       }
+    },
+    "/api/v1/projects/{project}/hot": {
+      "post": {
+        "tags": [
+          "搜索统计"
+        ],
+        "summary": "获取热门搜索统计",
+        "operationId": "getHotSearches",
+        "description": "默认累计频次；只统计真实成功、有命中、limit>0、offset=0 且净化后非空的搜索。异步持久聚合可能延迟。按次数降序、同次数按文本字节序。",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "demo"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HotSearchInput"
+              },
+              "example": {
+                "period": "week",
+                "limit": 10
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "统计结果，尚未产生日志时 items 为空。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HotSearches"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "参数、权限、项目或索引错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health/logging": {
+      "get": {
+        "tags": [
+          "服务"
+        ],
+        "summary": "查看当前 HTTP worker 的日志缓冲诊断",
+        "operationId": "loggingDiagnostics",
+        "description": "受全局 Basic 保护。worker 为实际处理此连接的进程；计数从该 worker 启动时累计，不是全服务总数。持久入队与已应用到日志索引是不同阶段。",
+        "responses": {
+          "200": {
+            "description": "当前 worker 的统计",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoggingDiagnostics"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "参数、权限、项目或索引错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2242,6 +2332,23 @@
                 }
               }
             }
+          },
+          "search_log": {
+            "type": "object",
+            "properties": {
+              "created": {
+                "type": "boolean"
+              },
+              "retention_days": {
+                "type": "integer"
+              },
+              "failed": {
+                "type": "boolean"
+              },
+              "pending_batches": {
+                "type": "integer"
+              }
+            }
           }
         },
         "required": [
@@ -2464,6 +2571,151 @@
             }
           }
         }
+      },
+      "HotSearchInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "period": {
+            "type": "string",
+            "enum": [
+              "total",
+              "today",
+              "yesterday",
+              "week",
+              "last_week",
+              "day"
+            ],
+            "default": "total"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100,
+            "default": 10
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000,
+            "default": 0
+          },
+          "date": {
+            "type": "string",
+            "format": "date",
+            "description": "仅 period=day 时必填，YYYY-MM-DD；不能超出当前配置的逐日保留范围。"
+          }
+        }
+      },
+      "HotSearches": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "count": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "text",
+                "count"
+              ]
+            }
+          },
+          "period": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string",
+            "description": "自然日 YYYY-MM-DD 或 ISO 周 YYYY-Www；累计不返回。"
+          },
+          "timezone": {
+            "type": "string",
+            "enum": [
+              "local",
+              "UTC"
+            ]
+          },
+          "retention_days": {
+            "type": "integer",
+            "default": 30
+          },
+          "pending_batches": {
+            "type": "integer",
+            "description": "当前日志待导入批次数，已建立日志后返回。"
+          },
+          "failed": {
+            "type": "boolean",
+            "description": "日志 importer 是否需要排障重试；已有统计仍可读取。"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          }
+        }
+      },
+      "LoggingDiagnostics": {
+        "type": "object",
+        "properties": {
+          "worker": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "当前 HTTP worker PID。"
+          },
+          "buffered_keys": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "内存等待发送的不同项目/日期/搜索字组合数。"
+          },
+          "buffered_events": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "缓冲内合计搜索次数。"
+          },
+          "buffered_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "缓冲中搜索字逻辑字节数。"
+          },
+          "in_flight_events": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "正在持久化或重试的搜索次数。"
+          },
+          "persisted_events": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "已确认持久入队的搜索次数，尚可能等待 importer。"
+          },
+          "dropped_events": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "过载、过期或重试到期后放弃的次数。"
+          },
+          "obsolete_events": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "项目已移除或被替换而撤销的次数。"
+          }
+        }
       }
     }
   },
@@ -2501,6 +2753,10 @@
     {
       "name": "词典",
       "description": "项目分词词典及在线生效版本诊断"
+    },
+    {
+      "name": "搜索统计",
+      "description": "自动采集成功首页搜索并异步聚合；内部统计不参与业务检索。"
     }
   ]
 }

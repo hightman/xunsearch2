@@ -34,6 +34,27 @@ int main(int argc, char **argv) {
             db.commit();
             return 0;
         }
+        if (argc == 4 && std::string(argv[1]) == "log-seed") {
+            const auto body = nlohmann::json::parse(argv[3]);
+            Xapian::WritableDatabase db(argv[2], Xapian::DB_OPEN);
+            for (const auto &entry : body.at("entries")) {
+                auto bucket = entry.at("bucket").get<std::string>(),
+                     text = entry.at("text").get<std::string>();
+                const auto key = "Q" + bucket + ":" + text;
+                Xapian::Document doc;
+                doc.add_boolean_term(key);
+                doc.add_boolean_term(bucket);
+                doc.add_value(0, Xapian::sortable_serialise(entry.at("count").get<double>()));
+                doc.add_value(1, text);
+                doc.set_data(nlohmann::json{{"text", text}, {"count", entry.at("count")}}.dump());
+                db.replace_document(key, doc);
+            }
+            if (body.contains("checkpoint"))
+                db.set_metadata("xs.applied",
+                                std::to_string(body["checkpoint"].get<std::int64_t>()));
+            db.commit();
+            return 0;
+        }
         if (argc == 3 && std::string(argv[1]) == "read") {
             Xapian::Database db(argv[2]);
             nlohmann::json synonyms = nlohmann::json::object();

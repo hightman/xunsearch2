@@ -4,6 +4,7 @@
 #include <sys/file.h>
 #include "worker_pool.hpp"
 #include "ipc.hpp"
+#include "search_log.hpp"
 #include <event2/event.h>
 #include <event2/http.h>
 #include <event2/buffer.h>
@@ -84,6 +85,7 @@ struct Server {
     event *notify_event = nullptr, *timer = nullptr, *sigint_event = nullptr,
           *sigterm_event = nullptr;
     int sockets[2] = {-1, -1};
+    SearchLogClient search_logs;
     Pool query_pool, control_pool;
     std::mutex completions_mutex;
     std::deque<Completion> completions;
@@ -94,7 +96,7 @@ struct Server {
     std::map<bufferevent *, Ingress *> ingress;
     std::string authorization;
     explicit Server(const Config &c)
-        : config(c), query_pool(c.query_threads, c.capacity),
+        : config(c), search_logs(c), query_pool(c.query_threads, c.capacity),
           control_pool(c.control_threads, c.capacity) {
         if (!config.auth_user.empty())
             authorization = "Basic " + base64(config.auth_user + ":" + config.auth_password);
@@ -241,7 +243,13 @@ struct Server {
             evhttp_send_error(req, 500, nullptr);
             return;
         }
-        evbuffer_add(buffer, reply.body.data(), reply.body.size());
+        if (evbuffer_add(buffer, reply.body.data(), reply.body.size()) < 0) {
+            evbuffer_free(buffer);
+            evhttp_send_error(req, 500, nullptr);
+            return;
+        }
+        if (reply.status == 200 && !reply.search_log.is_null())
+            search_logs.record(reply.search_log);
         evhttp_send_reply(req, reply.status, nullptr, buffer);
         evbuffer_free(buffer);
     }
@@ -403,6 +411,10 @@ struct Server {
             default:
                 server.send(req,
                             failure(Error(405, "method_not_allowed", "Unsupported HTTP method")));
+                return;
+            }
+            if (request.method == "GET" && request.path == "/health/logging") {
+                server.send(req, Reply::data(200, server.search_logs.statistics()));
                 return;
             }
             auto *input = evhttp_request_get_input_buffer(req);

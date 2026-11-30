@@ -20,7 +20,7 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <header class="top"><div class="top-inner"><a class="brand" href="/docs/">xunsearch2<span>使用手册 · 0.1.0</span></a><nav aria-label="文档导航"><a href="/docs/" aria-current="page">使用手册</a><a href="/docs/api/">接口调试</a><a href="/openapi.json">OpenAPI JSON</a></nav></div></header>
 <div class="layout">
 <aside class="toc"><details open><summary>文档目录</summary><nav aria-label="章节目录">
-<a href="#overview"><b>01</b>服务能做什么</a><a href="#projects"><b>02</b>项目与内部数据库</a><a href="#quickstart"><b>03</b>从零开始操作</a><a href="#field-design"><b>04</b>如何设计字段</a><a href="#field-types"><b>05</b>五种字段类型</a><a href="#field-properties"><b>06</b>字段属性详解</a><a href="#tokenizers"><b>07</b>分词器与旧版差异</a><a href="#schema-changes"><b>08</b>配置变更与重置</a><a href="#writes"><b>09</b>写入、读取与删除</a><a href="#queries"><b>10</b>查询、过滤与排序</a><a href="#synonyms"><b>11</b>全局同义词</a><a href="#dictionary"><b>12</b>项目词典与分词诊断</a><a href="#rebuild"><b>13</b>全量重建</a><a href="#architecture"><b>14</b>服务端架构</a><a href="#operations"><b>15</b>运行与排障</a><a href="#limits"><b>16</b>运行限制</a>
+<a href="#overview"><b>01</b>服务能做什么</a><a href="#projects"><b>02</b>项目与内部数据库</a><a href="#quickstart"><b>03</b>从零开始操作</a><a href="#field-design"><b>04</b>如何设计字段</a><a href="#field-types"><b>05</b>五种字段类型</a><a href="#field-properties"><b>06</b>字段属性详解</a><a href="#tokenizers"><b>07</b>分词器与旧版差异</a><a href="#schema-changes"><b>08</b>配置变更与重置</a><a href="#writes"><b>09</b>写入、读取与删除</a><a href="#queries"><b>10</b>查询、过滤与排序</a><a href="#synonyms"><b>11</b>全局同义词</a><a href="#dictionary"><b>12</b>项目词典与分词诊断</a><a href="#search-logs"><b>13</b>搜索日志与热搜统计</a><a href="#rebuild"><b>14</b>全量重建</a><a href="#architecture"><b>15</b>服务端架构</a><a href="#operations"><b>16</b>运行与排障</a><a href="#limits"><b>17</b>运行限制</a>
 </nav></details></aside>
 <main id="main">
 <p class="eyebrow">HTTP 全文检索服务</p><h1>先设计字段，再写入和检索</h1>
@@ -41,10 +41,10 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <div class="table-wrap"><table><thead><tr><th>内部组成</th><th>用途</th><th>是否参与项目搜索</th></tr></thead><tbody>
 <tr><td>主索引（primary）</td><td>接收项目的文档写入；新项目内部名称为 db。</td><td>是。</td></tr>
 <tr><td>归档索引（archive）</td><td>保存项目的其他有效检索数据，与主索引共享 schema。</td><td>自动联合检索。更新时直接删除存量库中的同 ID 旧记录，再写入实时库；删除覆盖两个库。</td></tr>
-<tr><td>日志索引（log）</td><td>为日志及后续搜索统计能力预留的独立组成。</td><td>否，不混入业务搜索结果。</td></tr>
+<tr><td>日志索引（log）</td><td>独立保存净化搜索字及累计、逐日和每周计数。</td><td>否，不混入业务搜索结果。</td></tr>
 <tr><td>重建中的临时索引</td><td>接收调用方重新提交的全量文档。</td><td>发布前不参与在线搜索。</td></tr>
 </tbody></table></div>
-<p><strong>当前已支持内部联合检索与角色区分，并提供 db/db_a 自动归档；日志写入/聚合仍在开发，不提供对外选库 API。</strong>不要手工修改内部 SQLite 表来创建业务库，也不要直接移动运行中的索引目录。</p>
+<p><strong>当前已支持内部联合检索与角色区分，并提供 db/db_a 自动归档；日志已提供异步采集与热搜统计，相关/纠错等辅助功能继续开发，不提供对外选库 API。</strong>不要手工修改内部 SQLite 表来创建业务库，也不要直接移动运行中的索引目录。</p>
 <h3>SQLite 和 Xapian 分别保存什么</h3>
 <p>每个项目目录内的 <code>metadata.sqlite3</code> 保存该项目 schema、内部索引状态和待处理写入队列；Xapian 数据库保存检索词、用于排序/过滤的值和非 null 业务原值。SQLite 不是对外查询接口，写入队列提交后会回收，不是永久保存的原文仓库。</p>
 </section>
@@ -289,7 +289,33 @@ curl -X DELETE http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code>
 <pre><code>{"text":"星际蓝鲸号正在航行","mode":"search"}</code></pre>
 <p>mode 默认 search，保留主词并补充搜索词；standard 只展示主切分。返回 tokens 中的 text、Unicode 小写 term、offset/length（UTF-8 字节）、char_offset/char_length（Unicode 码点）、pos、kind（primary/secondary/fallback）及 origin（dictionary/builtin/unknown）。这些跨度不是 Xapian token position，不代表界面字形簇。输入上限 64 KiB、输出上限 4 MiB。</p>
 <p>诊断使用当前在线词典，不激活待生效副本；它检查 scws2，不执行 full/split 等字段自定义 tokenizer。scws2 本身不提供 TF-IDF 或关键词提取。</p></section>
-<section id="rebuild"><h2><small>13</small>全量重建</h2>
+<section id="search-logs"><h2><small>13</small>搜索日志与热门搜索</h2>
+<p>业务搜索自动采集净化后的搜索字，调用方无需再提交日志。内部 log 使用独立结构，不使用业务 fields，不混入项目检索结果。字段变化或 reset 保留搜索统计；删除项目会一并删除。</p>
+<h3>哪些请求增加一次搜索频次</h3>
+<ul><li>搜索成功、有实际命中、offset=0、limit&gt;0，并且净化后仍有无字段搜索字，才增加一次。</li><li>零命中、翻页、limit=0 纯计数、空查询、仅字段条件、仅 filters 及无效查询不计。热门搜索和诊断接口也不递归计数。</li><li>按整个请求的实际命中判断，不把估算 total 当作频次；同一搜索再次请求首页会再次计数。</li><li>结果在最终版本检查后、准备交给 HTTP 发送时采集；被改为 409 的旧结果和发送前已断开的请求不计。已经交给网络的响应无法确认客户端是否实际阅读。</li></ul>
+<h3>怎样净化搜索字</h3>
+<p>通过 QueryParser 再解析并提取无字段主词，关闭同义词展开和词干；字段限定内容、排除条件、布尔语法、内部 prefix 以及分词补词都不写入搜索字。主词保持顺序、统一小写，词间用一个 ASCII 空格连接；引号和布尔组合的语法边界不另行构成统计键。</p>
+<pre><code>APPLE   red                    → apple red
+apple, red                     → apple red
+"apple red"                    → apple red
+苹果 category:手机 title:"新品发布" → 苹果
+apple NOT green                → apple</code></pre>
+<p>中文采用当前在线 scws2 词典的主切分。例如“南京市长江大桥”记录“南京市 长江大桥”，不混入“京市”等搜索补词。同义词查询记录输入主词，避免把扩展词误作用户搜索。自定义 tokenizer 项目也按自然搜索字规范化统计，不保存内部 marker。规范键超过 180 个 UTF-8 字节时不记录，不截断成另一条搜索字。</p>
+<h3>累计、逐日和每周统计</h3>
+<p class="api-row"><a class="api-link" href="/docs/api/#/%E6%90%9C%E7%B4%A2%E7%BB%9F%E8%AE%A1/getHotSearches">POST /projects/{project}/hot</a></p>
+<pre><code>curl -X POST http://127.0.0.1:8380/api/v1/projects/catalog/hot \
+  -H 'Content-Type: application/json' -d '{"period":"week","limit":10}'</code></pre>
+<p>period 默认 total（累计）；today、yesterday 为自然日；week、last_week 为本自然周、上自然周；day 配合 date="YYYY-MM-DD" 查询指定自然日。自然周从周一开始，周编号使用 ISO 周年，跨年不会沿用上一年的周计数。返回 items 中的 text/count，按次数降序，同次数按搜索字 UTF-8 字节序；limit 默认 10、范围 0～100，offset 默认 0、最大 10000。</p>
+<p>累计次数长期保留；逐日统计默认保留最近 30 天（包含今天），用 <code>--log-retention-days N</code> 配置 1～3660 天。保留本周及上周的独立计数；即使逐日保留设为 1 天，仍可查询完整上周。过期逐日和旧周数据在后台清理，无新搜索时也会清理，停机期间到期的数据在启动后补清。缩短保留期会清理超出范围的逐日计数，累计不受影响。</p>
+<p>默认 <code>--log-timezone local</code> 按服务本地时区计算自然日/周，可通过启动环境 TZ 指定时区，例如 TZ=Asia/Shanghai；<code>--log-timezone UTC</code> 固定使用 UTC。部署后保持统计时区稳定，更改时区不会重算已有统计。自然日边界按日历计算，支持本地时区的夏令时变化。</p>
+<p>日志是异步统计，搜索返回后热度可能暂时未增加；pending_batches 表示持久队列中待应用的批次数。历史热度反映过去的真实搜索，不表示该词现在仍有业务结果。业务词表候选、拼音、纠错、相关搜索与输入建议另行实现，不能把热搜接口视为这些能力已经完成。</p>
+<h3>异步通道、恢复与诊断</h3>
+<p>每个 HTTP worker 用独立线程按约 1 秒或达到 256 个不同键聚合发送，不占查询线程等待持久化。内存最多缓冲 4096 个不同键和 1 MiB 搜索字；协调进程按项目事务写入短队列和批次回执。日志 importer 在 Xapian 同一事务里更新计数与完成检查点，原生提交后才确认队列。IPC 回复丢失可重试，重启重放不重复累计已经提交的批次。</p>
+<p>内存缓冲尚未持久化时发生 worker 异常退出可能损失这些统计；过载或连续失败最多重试约 30 秒后放弃，正常搜索继续返回结果。已持久化的队列可重启恢复。记录失效项目的迟到批次会撤销，不进入同名新项目。</p>
+<p class="api-row"><a class="api-link" href="/docs/api/#/%E6%9C%8D%E5%8A%A1/loggingDiagnostics">GET /health/logging</a> <a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">GET /projects/{project}/status</a></p>
+<p>GET /health/logging 返回当前连接所属 worker 的 buffered_events、in_flight_events、persisted_events、dropped_events 和 obsolete_events；persisted_events 表示已持久入队，不保证已经计入热搜。多 worker 的数值分别统计，可用响应头 X-Xunsearch-Worker 或返回的 worker PID 区分。</p>
+<p>项目 status.search_log 返回日志是否已建立、待处理批次数和失败标记。日志 importer 失败不使业务查询或就绪检查失败；排障后通过项目 retry 重试。log 与文档逻辑库各自保持单点写入，可并行，但共同受全服务 importer 数量和持久队列预算限制。当前统计存入 log，日志归档与辅助候选索引继续按 TODO 推进。</p></section>
+<section id="rebuild"><h2><small>14</small>全量重建</h2>
 <p>重建用于从调用方的数据源重新构造项目的完整索引。没有历史提交回滚，也不从持久队列自动恢复整份原文。<strong>调用方必须重新提交全量数据。</strong></p>
 <p class="api-row"><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/rebuildProject">POST /projects/{project}/rebuild</a><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">GET /projects/{project}/status</a></p>
 <ol><li>提交 <code>{"action":"begin"}</code>。之后整个项目的所有文档写入转向临时新索引；在线查询仍读取旧项目索引，旧内容不会立即被清空。</li><li>通过<a href="/docs/api/#/%E6%96%87%E6%A1%A3/postDocuments">文档 POST 接口</a>提交全部数据。重建期间其他客户端的增量写入也进入新索引；全量与增量的先后、避免旧快照覆盖新版本，由调用方协调。</li><li>全部数据请求被接受后，提交 <code>{"action":"finish"}</code>。finish 本身也是异步操作；前面的导入提交完成后发布新索引。</li><li>查看状态，等待 mode 回到 normal 且 error 为空；需要确认当前主索引所有已接受操作完成时，再比较 accepted 与 applied。</li></ol>
@@ -303,7 +329,7 @@ curl -X DELETE http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code>
 <p>尚处于 rebuilding 时可提交 <code>{"action":"cancel"}</code>，丢弃本次未发布的新索引，继续使用旧项目内容。进入 finishing 后不再接受 cancel；取消过渡阶段会拒绝新文档写入，直到 mode 回到 normal。开始前已接受的旧索引写入按顺序处理，不会因为 begin 被直接清空。</p>
 <p>导入错误时先查服务端日志并修复原因，再<a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/retryProject">提交重试</a>。begin/finish 在线重建保持字段结构不变；字段配置变更使用项目 PUT 同步重置，再重新提交全量数据。手动立即清空使用同一接口的 action=reset。</p>
 </section>
-<section id="architecture"><h2><small>14</small>服务端架构</h2>
+<section id="architecture"><h2><small>15</small>服务端架构</h2>
 <p>服务采用多进程 HTTP 入口与单一写入协调者。master 管理进程和监听资源；业务请求由 HTTP worker 解析、查询或转交协调进程处理。</p>
 <pre aria-label="服务端进程与请求流向"><code>客户端 HTTP :8380
         │
@@ -345,7 +371,7 @@ curl -X DELETE http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code>
 <p>每个 HTTP worker 进程初始化自己的默认词典模板，并有界缓存最多 8 个项目词典模板，查询使用 <code>scws2_clone</code> 共享该进程内的只读词典数据、保持分词上下文独立。克隆模板时加锁，实际分词不持这把锁。importer 复用 TermGenerator，并在每篇文档开始时重置 document 和 termpos。</p>
 <p>默认词典的实例复用是<strong>进程内</strong>能力，不表示所有 HTTP worker 和 importer 共享同一个可变分词对象。尚无跨请求共享可变 QueryParser，也不以 HTTP I/O 超时冒充 Xapian 查询的计算硬时限。</p>
 </section>
-<section id="operations"><h2><small>15</small>运行与排障</h2>
+<section id="operations"><h2><small>16</small>运行与排障</h2>
 <h3>构建和启动</h3>
 <pre><code>cmake -S . -B build -DXAPIAN_ROOT=/usr/local/xapian2 -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j4
@@ -424,14 +450,14 @@ export XS_ADMIN_PASSWORD='替换为你的口令'
 <p class="api-row"><a class="api-link" href="/docs/api/#/%E6%9C%8D%E5%8A%A1/healthLive">GET /health/live</a><a class="api-link" href="/docs/api/#/%E6%9C%8D%E5%8A%A1/healthReady">GET /health/ready</a><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">GET /projects/{project}/status</a><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/retryProject">POST /projects/{project}/retry</a></p>
 <p>live 表示可响应存活请求；ready 会检查元数据中的项目导入错误，出现错误时返回 503。它们不是每次遍历磁盘、验证全部索引文件的完整健康审计。</p>
 </section>
-<section id="limits"><h2><small>16</small>运行限制</h2>
+<section id="limits"><h2><small>17</small>运行限制</h2>
 <h3>当前运行预算</h3>
 <div class="table-wrap"><table><thead><tr><th>项目</th><th>当前值</th><th>范围</th></tr></thead><tbody>
 <tr><td>请求体 / 请求头</td><td>1 MiB / 16 KiB</td><td>单次 HTTP 请求。</td></tr><tr><td>响应体</td><td>4 MiB</td><td>单次 HTTP 响应；命中字段过大时减小 limit 或将不需返回的原值改为 null 并通过 _index 提供索引。</td></tr><tr><td>query / filters</td><td>4096 字节 / 最多 32 个条件</td><td>单次查询。</td></tr><tr><td>分页</td><td>limit ≤ 100，offset ≤ 10000</td><td>单次查询。</td></tr><tr><td>批量文档</td><td>1～500 篇，并受 1 MiB 请求体限制</td><td>一次 POST 数组。</td></tr><tr><td>排队输入</td><td>每线程池 16 MiB，加任务数容量限制</td><td>每个 HTTP worker 的各线程池；默认 capacity 256。</td></tr><tr><td>在途响应</td><td>32 MiB，大响应达到预算时背压</td><td>每个 HTTP worker；小型写入确认保留真实接收状态。</td></tr><tr><td>持久队列</td><td>10000 个操作 / 64 MiB 逻辑内容</td><td>整个服务共享；一批文档占一个队列操作，不是每篇一个。</td></tr><tr><td>HTTP I/O 超时</td><td>30 秒</td><td>网络 I/O，不是查询计算硬超时。</td></tr>
 </tbody></table></div>
 <p>上述字节预算是逻辑内容预算，不是进程 RSS 上限。JSON 解析、Xapian、词典、线程栈和网络缓冲还会使用额外内存。</p>
 <h3>尚未实现的主要能力</h3>
-<p>多值数组；高亮/摘要、facets/collapse、地理与多字段排序；热搜/建议/拼音；查询日志生产；项目级权限；持久请求幂等键与每查询硬超时。</p>
+<p>多值数组；高亮/摘要、facets/collapse、地理与多字段排序；相关搜索/建议/拼音；项目级权限；持久请求幂等键与每查询硬超时。</p>
 <p>字段支持 id/string/numeric/title/body；index 与 index_field 独立，tokenizer、index_pos、weight、sortable 分别控制相应能力。摘要截取、任意自定义 tokenizer 和正则切词尚未实现。</p>
 <p>已完成本机功能、并发与恢复测试，但尚未验证生产规模、Linux 长期负载、真实断电和各类文件系统故障。实际部署容量需要用自己的文档、查询和硬件测量。</p>
 </section>

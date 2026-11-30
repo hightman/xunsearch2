@@ -1,0 +1,395 @@
+#include "search_log.hpp"
+#include "index_storage.hpp"
+#include "ipc.hpp"
+#include <ctime>
+#include <limits>
+#include <map>
+#include <iostream>
+#include <thread>
+#include <mutex>
+#include <condition_variable>
+#include <random>
+#include <unistd.h>
+namespace xs {
+namespace {
+constexpr std::int64_t day_ms = 86400000;
+std::uint64_t checked_add(std::uint64_t a, std::uint64_t b) {
+    require(b <= static_cast<std::uint64_t>(INT64_MAX) - a, "Search count overflow");
+    return a + b;
+}
+void add_count(Xapian::WritableDatabase &db, Xapian::TermGenerator &indexer,
+               const std::string &text, const std::string &bucket, std::uint64_t count,
+               bool candidate) {
+    const auto key = "Q" + bucket + ":" + text;
+    auto found = db.postlist_begin(key);
+    Xapian::Document doc;
+    std::uint64_t total = 0;
+    if (found != db.postlist_end(key)) {
+        doc = db.get_document(*found);
+        total = json::parse(doc.get_data()).at("count").get<std::uint64_t>();
+    } else {
+        doc.add_boolean_term(key);
+        doc.add_boolean_term(bucket);
+        if (candidate) {
+            indexer.set_document(doc);
+            indexer.index_text_without_positions(text);
+        }
+    }
+    total = checked_add(total, count);
+    doc.add_value(0, Xapian::sortable_serialise(static_cast<double>(total)));
+    doc.add_value(1, text);
+    doc.set_data(json{{"text", text}, {"count", total}}.dump());
+    db.replace_document(key, doc);
+}
+} // namespace
+bool log_maintenance_due(const json &layout, int days) {
+    return layout.value("log_pruned_day", std::string()) != log_day(wall_time_ms()) ||
+           layout.value("log_retention_days", 0) != days;
+}
+void apply_search_counts(Xapian::WritableDatabase &db, Xapian::TermGenerator &indexer,
+                         const json &entries, int days, const std::function<bool()> &current) {
+    const auto now = wall_time_ms();
+    const auto cutoff = log_shift(log_day(now), 1 - days);
+    const auto last_week = log_week(log_shift(log_day(now), -7));
+    for (const auto &entry : entries) {
+        if (!current())
+            throw std::runtime_error("Search log owner or project was removed");
+        const auto text = str(entry, "text"), day = str(entry, "day");
+        const auto count = entry.at("count").get<std::uint64_t>();
+        add_count(db, indexer, text, "T", count, true);
+        if (day >= cutoff)
+            add_count(db, indexer, text, "D" + day, count, false);
+        const auto week = log_week(day);
+        if (week >= last_week)
+            add_count(db, indexer, text, "W" + week, count, false);
+    }
+}
+void prune_search_counts(Xapian::WritableDatabase &db, int days,
+                         const std::function<bool()> &current) {
+    const auto now = wall_time_ms();
+    const auto day = "D" + log_shift(log_day(now), 1 - days);
+    const auto week = "W" + log_week(log_shift(log_day(now), -7));
+    std::vector<std::string> expired;
+    for (const auto &prefix : {std::string("D"), std::string("W")})
+        for (auto term = db.allterms_begin(prefix); term != db.allterms_end(prefix); ++term) {
+            if (!current())
+                throw std::runtime_error("Search log owner or project was removed");
+            if (*term < (prefix == "D" ? day : week))
+                expired.push_back(*term);
+        }
+    for (const auto &term : expired) {
+        // Check between bounded document deletions, rather than one uninterruptible posting list.
+        while (true) {
+            std::vector<Xapian::docid> ids;
+            for (auto it = db.postlist_begin(term); it != db.postlist_end(term) && ids.size() < 128;
+                 ++it)
+                ids.push_back(*it);
+            if (ids.empty())
+                break;
+            if (!current())
+                throw std::runtime_error("Search log owner or project was removed");
+            for (auto id : ids)
+                db.delete_document(id);
+        }
+    }
+}
+json accept_search_counts(const Config &config, const json &message) {
+    const auto project = str(message, "project"), source = str(message, "source");
+    valid_name(project);
+    require(source.size() <= 128 && source.find('\0') == std::string::npos, "Invalid log source");
+    const auto created = message.at("created_ms").get<std::int64_t>();
+    require(created >= wall_time_ms() - 60000 && created <= wall_time_ms() + 60000,
+            "Expired search log batch");
+    const auto sequence = message.at("sequence").get<std::int64_t>();
+    require(sequence > 0, "Invalid log batch sequence");
+    const auto &entries = message.at("entries");
+    require(entries.is_array() && !entries.empty() && entries.size() <= 256, "Invalid log batch");
+    for (const auto &entry : entries) {
+        keys(entry, {"text", "day", "count"});
+        const auto text = str(entry, "text"), day = str(entry, "day");
+        require(!text.empty() && text.size() <= 180, "Log key exceeds 180 bytes");
+        require(entry.contains("count") && entry["count"].is_number_integer() &&
+                    entry["count"] > 0 && entry["count"] <= 1000000000,
+                "Invalid log frequency");
+        (void)log_week(day);
+        require(day <= log_day(wall_time_ms()) && day >= log_shift(log_day(wall_time_ms()), -1),
+                "Stale log batch");
+    }
+    ProjectDirectory directory(project_directory(config.root, project));
+    ProjectGate gate(directory, false);
+    Store store(project_directory(config.root, project));
+    if (store.identity() != str(message, "identity"))
+        return {{"status", 200}, {"obsolete", true}};
+    store.begin();
+    const auto receipt_key = "search_log.receipt." + source;
+    auto previous = store.sql("SELECT value FROM metadata WHERE key=?");
+    previous.bind(1, receipt_key);
+    if (previous.step() &&
+        json::parse(previous.text(0))["sequence"].get<std::int64_t>() >= sequence) {
+        store.commit();
+        return {{"status", 200}, {"duplicate", true}};
+    }
+    auto exists = store.sql("SELECT 1 FROM databases WHERE project=? AND name='log'");
+    exists.bind(1, project);
+    if (!exists.step()) {
+        auto create =
+            store.sql("INSERT INTO databases(project,name,role,layout) VALUES(?,'log','log',?)");
+        create.bind(1, project).bind(2, initial_layout(store).dump()).step();
+        directory.touch("reader.log.g1.lock");
+        directory.touch("log.import.lock");
+    }
+    const auto state = store.database(project, "log");
+    if (state["error"] != "")
+        throw Error(503, "search_log_failed", "Search log importer requires retry");
+    store.enqueue(project, "log", state["write_generation"].get<int>(), "search_log", entries,
+                  json::object());
+    auto receipt = store.sql("INSERT INTO metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO "
+                             "UPDATE SET value=excluded.value");
+    receipt.bind(1, receipt_key)
+        .bind(2, json{{"sequence", sequence}, {"time", wall_time_ms()}}.dump())
+        .step();
+    auto old = store.sql("SELECT key,value FROM metadata WHERE key LIKE 'search_log.receipt.%'");
+    std::vector<std::string> expired;
+    while (old.step())
+        if (json::parse(old.text(1))["time"].get<std::int64_t>() < wall_time_ms() - day_ms)
+            expired.push_back(old.text(0));
+    for (const auto &key : expired) {
+        auto remove = store.sql("DELETE FROM metadata WHERE key=?");
+        remove.bind(1, key).step();
+    }
+    if (!directory.current())
+        throw Error(404, "project_not_found", "Project was removed or replaced");
+    store.commit();
+    return {{"status", 200}};
+}
+json read_hot_searches(const Config &config, const std::string &project, Store &store,
+                       const json &body) {
+    keys(body, {"period", "limit", "offset", "date"});
+    const auto period = body.value("period", std::string("total"));
+    require(period == "total" || period == "today" || period == "yesterday" || period == "week" ||
+                period == "last_week" || period == "day",
+            "Invalid hot search period");
+    auto integer = [&](const char *key, int def, int max) {
+        if (!body.contains(key))
+            return def;
+        require(body[key].is_number_integer() && body[key] >= 0 && body[key] <= max,
+                "Invalid hot search page");
+        return body[key].get<int>();
+    };
+    const auto limit = integer("limit", 10, 100), offset = integer("offset", 0, 10000);
+    auto now = wall_time_ms();
+    std::string date, bucket;
+    if (period == "total")
+        bucket = "T";
+    else if (period == "week" || period == "last_week") {
+        date = log_week(log_shift(log_day(now), period == "last_week" ? -7 : 0));
+        bucket = "W" + date;
+    } else {
+        date = period == "day" ? str(body, "date")
+                               : log_shift(log_day(now), period == "yesterday" ? -1 : 0);
+        (void)log_week(date);
+        require(date <= log_day(now), "Hot search date is in the future");
+        if (period == "day")
+            require(date >= log_shift(log_day(now), 1 - config.log_retention_days),
+                    "Hot search date expired");
+        bucket = "D" + date;
+    }
+    require(period == "day" || !body.contains("date"), "date is only valid for period=day");
+    json result = {{"items", json::array()},
+                   {"period", period},
+                   {"timezone", config.log_timezone},
+                   {"retention_days", config.log_retention_days},
+                   {"limit", limit},
+                   {"offset", offset}};
+    if (!date.empty())
+        result["date"] = date;
+    auto exists = store.sql("SELECT 1 FROM databases WHERE project=? AND name='log'");
+    exists.bind(1, project);
+    if (!exists.step())
+        return result;
+    const auto state = store.database(project, "log");
+    result["pending_batches"] = store.pending(project, "log").operations;
+    result["failed"] = state["error"] != "";
+    require(state["role"] == "log", "Invalid log role");
+    if (state["applied"] == 0 || limit == 0)
+        return result;
+    Xapian::Database db(
+        locate_index(project_directory(config.root, project), online_components(state).front())
+            .string());
+    Xapian::Enquire enquire(db);
+    enquire.set_query(Xapian::Query(bucket));
+    Xapian::MultiValueKeyMaker key;
+    key.add_value(0, true);
+    key.add_value(1);
+    enquire.set_sort_by_key(&key, false);
+    const auto matches = enquire.get_mset(offset, limit);
+    for (auto it = matches.begin(); it != matches.end(); ++it)
+        result["items"].push_back(json::parse(it.get_document().get_data()));
+    return result;
+}
+struct SearchLogClient::Impl {
+    Config config;
+    std::string source;
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::map<std::tuple<std::string, std::string, std::string, std::string>, std::uint64_t> pending;
+    std::size_t bytes = 0;
+    bool stopping = false;
+    std::chrono::steady_clock::time_point stop_deadline;
+    std::uint64_t sequence = 0, dropped = 0, persisted = 0, obsolete = 0, in_flight = 0;
+    std::thread thread;
+    explicit Impl(const Config &value) : config(value) {
+        std::random_device random;
+        source = config.runtime ? std::to_string(getpid()) + "-" + std::to_string(random()) + "-" +
+                                      std::to_string(random())
+                                : "";
+        thread = std::thread([this] { run(); });
+    }
+    ~Impl() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            stopping = true;
+            stop_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+        }
+        wake.notify_one();
+        thread.join();
+        if (dropped)
+            std::cerr << "search log events dropped: " << dropped << '\n';
+    }
+    bool record(const json &entry) {
+        const auto project = str(entry, "project"), identity = str(entry, "identity"),
+                   text = str(entry, "text");
+        auto key = std::make_tuple(project, identity, log_day(wall_time_ms()), text);
+        std::lock_guard<std::mutex> lock(mutex);
+        if (stopping)
+            return false;
+        auto existing = pending.find(key);
+        if (existing != pending.end()) {
+            ++existing->second;
+            return true;
+        }
+        if (pending.size() >= 4096 || bytes + text.size() > 1024 * 1024) {
+            ++dropped;
+            return false;
+        }
+        pending.emplace(std::move(key), 1);
+        bytes += text.size();
+        wake.notify_one();
+        return true;
+    }
+    void run() noexcept {
+        try {
+            std::unique_lock<std::mutex> lock(mutex);
+            std::size_t burst_remaining = 0;
+            std::string last_project, last_identity;
+            while (true) {
+                if (pending.empty())
+                    burst_remaining = 0;
+                wake.wait(lock, [&] { return stopping || !pending.empty(); });
+                if (stopping &&
+                    (pending.empty() || std::chrono::steady_clock::now() >= stop_deadline)) {
+                    for (const auto &entry : pending)
+                        dropped += entry.second;
+                    pending.clear();
+                    return;
+                }
+                if (!burst_remaining && !stopping && pending.size() < 256)
+                    wake.wait_for(lock, std::chrono::seconds(1),
+                                  [&] { return stopping || pending.size() >= 256; });
+                if (!burst_remaining)
+                    burst_remaining = pending.size();
+                auto cursor = pending.upper_bound(std::make_tuple(
+                    last_project, last_identity, std::string(1, '\xff'), std::string()));
+                if (cursor == pending.end())
+                    cursor = pending.begin();
+                const auto project = std::get<0>(cursor->first),
+                           identity = std::get<1>(cursor->first);
+                last_project = project;
+                last_identity = identity;
+                json entries = json::array();
+                for (auto it = cursor; it != pending.end() && entries.size() < 256;) {
+                    const auto &[p, instance, day, text] = it->first;
+                    if (p != project || instance != identity)
+                        break;
+                    entries.push_back({{"text", text}, {"day", day}, {"count", it->second}});
+                    bytes -= text.size();
+                    it = pending.erase(it);
+                }
+                burst_remaining -= std::min(burst_remaining, entries.size());
+                json message = {{"type", "search_logs"},       {"project", project},
+                                {"identity", identity},        {"source", source},
+                                {"sequence", ++sequence},      {"entries", entries},
+                                {"created_ms", wall_time_ms()}};
+                in_flight = 0;
+                for (const auto &entry : entries)
+                    in_flight += entry["count"].get<std::uint64_t>();
+                lock.unlock();
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+                bool success = false, removed = false;
+                do {
+                    try {
+                        auto reply = coordinator_call(config.root, message, 1000);
+                        if (reply.value("status", 500) == 200 ||
+                            reply.value("status", 500) == 404) {
+                            success = true;
+                            removed =
+                                reply.value("status", 500) == 404 || reply.value("obsolete", false);
+                            break;
+                        }
+                    } catch (const std::exception &) {
+                    }
+                    lock.lock();
+                    const bool stop = stopping;
+                    if (!stop)
+                        wake.wait_for(lock, std::chrono::seconds(1), [&] { return stopping; });
+                    lock.unlock();
+                    if (stop)
+                        break;
+                } while (std::chrono::steady_clock::now() < deadline);
+                lock.lock();
+                if (!success)
+                    dropped += in_flight;
+                else if (removed)
+                    obsolete += in_flight;
+                else
+                    persisted += in_flight;
+                in_flight = 0;
+            }
+        } catch (const std::exception &e) {
+            std::lock_guard<std::mutex> lock(mutex);
+            stopping = true;
+            dropped += in_flight;
+            in_flight = 0;
+            for (const auto &entry : pending)
+                dropped += entry.second;
+            pending.clear();
+            bytes = 0;
+            std::cerr << "search log client stopped: " << e.what() << '\n';
+        }
+    }
+};
+SearchLogClient::SearchLogClient(const Config &config) : impl_(std::make_unique<Impl>(config)) {
+}
+SearchLogClient::~SearchLogClient() = default;
+json SearchLogClient::statistics() {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    std::uint64_t buffered = 0;
+    for (const auto &entry : impl_->pending)
+        buffered += entry.second;
+    return {{"worker", getpid()},
+            {"buffered_keys", impl_->pending.size()},
+            {"buffered_events", buffered},
+            {"buffered_bytes", impl_->bytes},
+            {"in_flight_events", impl_->in_flight},
+            {"persisted_events", impl_->persisted},
+            {"dropped_events", impl_->dropped},
+            {"obsolete_events", impl_->obsolete}};
+}
+bool SearchLogClient::record(const json &entry) noexcept {
+    try {
+        return impl_->record(entry);
+    } catch (...) {
+        return false;
+    }
+}
+} // namespace xs

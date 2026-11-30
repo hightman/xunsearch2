@@ -1,6 +1,7 @@
 #include "storage.hpp"
 #include "runtime.hpp"
 #include "index_storage.hpp"
+#include "search_log.hpp"
 #include "ipc.hpp"
 #include "worker_pool.hpp"
 #include <event2/event.h>
@@ -358,12 +359,16 @@ class Imports {
                                 child.archiver =
                                     !archive_busy &&
                                     (recovering_archive ||
-                                     (state["mode"] == "normal" &&
+                                     (state["mode"] == "normal" && state["role"] != "log" &&
                                       config_.archive_due(state["layout"]) &&
                                       !fs::exists(project_directory(config_.root, project) /
                                                   (child.db + ".pending"))));
                                 if (running || (recovering_archive && archive_busy) ||
-                                    (!child.archiver && state["mode"] != "publishing" &&
+                                    (!child.archiver &&
+                                     !(state["role"] == "log" &&
+                                       log_maintenance_due(state["layout"],
+                                                           config_.log_retention_days)) &&
+                                     state["mode"] != "publishing" &&
                                      !fs::exists(project_directory(config_.root, project) /
                                                  (child.db + ".pending")) &&
                                      import_reason(config_.import_policy,
@@ -373,7 +378,8 @@ class Imports {
                                     continue;
                                 std::string root = config_.root.string(),
                                             epoch = std::to_string(child.epoch),
-                                            owner = std::to_string(getpid());
+                                            owner = std::to_string(getpid()),
+                                            retention = std::to_string(config_.log_retention_days);
                                 std::vector<char *> args = {
                                     config_.executable.data(),
                                     const_cast<char *>("--import"),
@@ -385,6 +391,8 @@ class Imports {
                                     owner.data(),
                                     child.writer_nonce.data(),
                                     const_cast<char *>(child.archiver ? "archive" : "import"),
+                                    retention.data(),
+                                    config_.log_timezone.data(),
                                     nullptr};
                                 pid_t pid;
                                 int code = posix_spawn(&pid, config_.executable.c_str(), nullptr,
@@ -502,6 +510,8 @@ class Imports {
 };
 json apply_message(const Config &config, const json &message) {
     const auto type = str(message, "type");
+    if (type == "search_logs")
+        return accept_search_counts(config, message);
     if (type == "http") {
         Request request{str(message, "method"),
                         str(message, "path"),
@@ -650,6 +660,13 @@ json apply_message(const Config &config, const json &message) {
         auto progress =
             store.sql("UPDATE databases SET applied=max(applied,?) WHERE project=? AND name=?");
         progress.bind(1, id).bind(2, project).bind(3, name).step();
+        if (message.contains("log_pruned_day")) {
+            require(state["role"] == "log", "Unexpected log maintenance report");
+            auto layout = state["layout"];
+            layout["log_pruned_day"] = message["log_pruned_day"];
+            layout["log_retention_days"] = config.log_retention_days;
+            save_layout(store, project, name, layout);
+        }
         if (message.contains("metrics")) {
             auto layout = state["layout"];
             layout["delta_documents"] = message["metrics"].at("documents").get<std::int64_t>();

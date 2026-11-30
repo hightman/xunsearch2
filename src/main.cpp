@@ -1,5 +1,6 @@
 #include "storage.hpp"
 #include "scws_context.hpp"
+#include "search_log.hpp"
 #include "process_title.hpp"
 #include <sys/file.h>
 #include <fcntl.h>
@@ -53,17 +54,19 @@ int main(int argc, char **argv) {
             xs::set_process_title("importer publish " + project);
             return xs::publish_index(root, project, name, identity, epoch, publication, owner);
         }
-        if (argc == 10 && std::string(argv[1]) == "--import") {
+        if (argc == 12 && std::string(argv[1]) == "--import") {
             const std::string root = argv[2], project = argv[3], database = argv[4];
             const auto epoch = std::stoll(argv[5]);
             const std::string identity = argv[6];
             const auto owner = std::stoi(argv[7]);
             const std::string writer_nonce = argv[8];
             const bool archive = std::string(argv[9]) == "archive";
+            const int log_retention_days = option_number(argv[10], 1, 3660);
+            xs::configure_log_timezone(argv[11]);
             xs::set_process_title(std::string(archive ? "importer archive " : "importer ") +
                                   project + "/" + database);
             return xs::run_importer(root, project, database, epoch, identity, owner, writer_nonce,
-                                    archive);
+                                    archive, log_retention_days);
         }
         xs::Config config;
         std::string executable = argv[0];
@@ -90,11 +93,13 @@ int main(int argc, char **argv) {
                     << "xunsearch2 [--data DIR] [--host IPv4] [--port PORT] [--query-threads N] "
                        "[--workers N] [--control-threads N] [--queue-capacity N] [--importers "
                        "N] [--import-documents N] [--import-bytes N] [--import-idle-ms N] "
-                       "[--import-max-wait-ms N] [--archive-documents N] [--archive-bytes "
+                       "[--import-max-wait-ms N] [--log-retention-days N] [--log-timezone "
+                       "local|UTC] [--archive-documents N] "
+                       "[--archive-bytes "
                        "N]\nDefaults: host 127.0.0.1, port 8380, data "
                        "./data; import documents 1000, bytes 1048576, idle 1000 ms, max wait 5000 "
                        "ms; archive documents 100000, bytes 268435456 (0 disables "
-                       "criterion)\nOptional "
+                       "criterion); log retention 30 days (local timezone)\nOptional "
                        "environment: XS_ADMIN_USER and XS_ADMIN_PASSWORD (both required)\n";
                 return 0;
             }
@@ -127,6 +132,10 @@ int main(int argc, char **argv) {
                 config.import_policy.bytes = option_number(value, 1, 64 * 1024 * 1024);
             else if (arg == "--import-idle-ms")
                 config.import_policy.idle_ms = option_number(value, 0, 3600000);
+            else if (arg == "--log-timezone")
+                config.log_timezone = value;
+            else if (arg == "--log-retention-days")
+                config.log_retention_days = option_number(value, 1, 3660);
             else if (arg == "--archive-documents")
                 config.archive_documents = option_number(value, 0, 1000000000);
             else if (arg == "--archive-bytes")
@@ -136,6 +145,7 @@ int main(int argc, char **argv) {
             else
                 throw std::runtime_error("Unknown option: " + arg);
         }
+        xs::configure_log_timezone(config.log_timezone);
         const char *user = std::getenv("XS_ADMIN_USER"),
                    *password = std::getenv("XS_ADMIN_PASSWORD");
         if ((user == nullptr) != (password == nullptr))

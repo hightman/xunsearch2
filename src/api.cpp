@@ -6,6 +6,7 @@
 #include "index_storage.hpp"
 #include "synonyms.hpp"
 #include "dictionary.hpp"
+#include "search_log.hpp"
 #include <event2/keyvalq_struct.h>
 #include <event2/http.h>
 #include <xapian.h>
@@ -226,7 +227,7 @@ bool is_query_request(const Request &request) {
     try {
         auto path = split_path(request.path);
         return path.size() == 5 && path[0] == "api" && path[1] == "v1" && path[2] == "projects" &&
-               (path[4] == "search" || path[4] == "tokenize");
+               (path[4] == "search" || path[4] == "tokenize" || path[4] == "hot");
     } catch (const std::exception &) {
         return false;
     }
@@ -506,6 +507,13 @@ Reply execute(const Config &config, const Request &request) {
             store.commit();
             return accepted(sequence);
         }
+        if (path.size() == 5 && path[4] == "hot" && method == "POST") {
+            auto reply =
+                Reply::data(200, read_hot_searches(config, project, store, body_json(request)));
+            reply.scope =
+                ensure_query_current(config, project, project_instance, store.project(project));
+            return reply;
+        }
         if (path.size() == 5 && path[4] == "search" && method == "POST") {
             auto body = body_json(request);
             keys(body,
@@ -523,9 +531,14 @@ Reply execute(const Config &config, const Request &request) {
             guard.reset();
             for (int attempt = 0; attempt < 2; ++attempt) {
                 try {
-                    auto result = search(config.root, project, schema, selected, body);
+                    std::string log_text;
+                    auto result = search(config.root, project, schema, selected, body, &log_text);
                     auto reply = Reply::data(200, result);
                     reply.scope = ensure_query_current(config, project, project_instance, schema);
+                    if (!log_text.empty())
+                        reply.search_log = {{"project", project},
+                                            {"identity", project_instance},
+                                            {"text", log_text}};
                     return reply;
                 } catch (const Xapian::DatabaseModifiedError &) {
                     if (attempt)
