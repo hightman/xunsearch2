@@ -96,7 +96,7 @@ struct Config {
     int port = 8380, workers = 2, query_threads = 4, control_threads = 2, capacity = 256,
         importers = 4;
     ImportPolicy import_policy;
-    int log_retention_days = 30;
+    int log_retention_days = 30, log_flush_seconds = 60;
     std::string log_timezone = "local";
     std::int64_t archive_documents = 100000, archive_bytes = 256 * 1024 * 1024;
     bool archive_due(const json &layout) const {

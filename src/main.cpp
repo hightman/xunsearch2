@@ -93,13 +93,15 @@ int main(int argc, char **argv) {
                     << "xunsearch2 [--data DIR] [--host IPv4] [--port PORT] [--query-threads N] "
                        "[--workers N] [--control-threads N] [--queue-capacity N] [--importers "
                        "N] [--import-documents N] [--import-bytes N] [--import-idle-ms N] "
-                       "[--import-max-wait-ms N] [--log-retention-days N] [--log-timezone "
+                       "[--import-max-wait-ms N] [--log-flush-seconds N] [--log-retention-days N] "
+                       "[--log-timezone "
                        "local|UTC] [--archive-documents N] "
                        "[--archive-bytes "
                        "N]\nDefaults: host 127.0.0.1, port 8380, data "
                        "./data; import documents 1000, bytes 1048576, idle 1000 ms, max wait 5000 "
                        "ms; archive documents 100000, bytes 268435456 (0 disables "
-                       "criterion); log retention 30 days (local timezone)\nOptional "
+                       "criterion); log flush 60 seconds, retention 30 days (local "
+                       "timezone)\nOptional "
                        "environment: XS_ADMIN_USER and XS_ADMIN_PASSWORD (both required)\n";
                 return 0;
             }
@@ -132,6 +134,8 @@ int main(int argc, char **argv) {
                 config.import_policy.bytes = option_number(value, 1, 64 * 1024 * 1024);
             else if (arg == "--import-idle-ms")
                 config.import_policy.idle_ms = option_number(value, 0, 3600000);
+            else if (arg == "--log-flush-seconds")
+                config.log_flush_seconds = option_number(value, 1, 3600);
             else if (arg == "--log-timezone")
                 config.log_timezone = value;
             else if (arg == "--log-retention-days")

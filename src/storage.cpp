@@ -485,6 +485,7 @@ json Store::project_status(const std::string &project, const Config &config) {
             {"idle_ms", policy.idle_ms},
             {"max_wait_ms", policy.max_wait_ms}}}}}};
     json logging = {{"created", false},
+                    {"flush_seconds", config.log_flush_seconds},
                     {"retention_days", config.log_retention_days},
                     {"failed", false},
                     {"pending_batches", 0}};

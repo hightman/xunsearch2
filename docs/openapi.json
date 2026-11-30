@@ -2347,6 +2347,11 @@
               },
               "pending_batches": {
                 "type": "integer"
+              },
+              "flush_seconds": {
+                "type": "integer",
+                "default": 60,
+                "description": "日志发送聚合间隔，达到批量阈值时提前发送。"
               }
             }
           }
@@ -2714,6 +2719,13 @@
             "format": "int64",
             "minimum": 0,
             "description": "项目已移除或被替换而撤销的次数。"
+          },
+          "flush_seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3600,
+            "default": 60,
+            "description": "当前 worker 的日志聚合间隔，--log-flush-seconds。"
           }
         }
       }

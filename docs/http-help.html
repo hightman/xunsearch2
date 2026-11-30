@@ -310,7 +310,7 @@ apple NOT green                → apple</code></pre>
 <p>默认 <code>--log-timezone local</code> 按服务本地时区计算自然日/周，可通过启动环境 TZ 指定时区，例如 TZ=Asia/Shanghai；<code>--log-timezone UTC</code> 固定使用 UTC。部署后保持统计时区稳定，更改时区不会重算已有统计。自然日边界按日历计算，支持本地时区的夏令时变化。</p>
 <p>日志是异步统计，搜索返回后热度可能暂时未增加；pending_batches 表示持久队列中待应用的批次数。历史热度反映过去的真实搜索，不表示该词现在仍有业务结果。业务词表候选、拼音、纠错、相关搜索与输入建议另行实现，不能把热搜接口视为这些能力已经完成。</p>
 <h3>异步通道、恢复与诊断</h3>
-<p>每个 HTTP worker 用独立线程按约 1 秒或达到 256 个不同键聚合发送，不占查询线程等待持久化。内存最多缓冲 4096 个不同键和 1 MiB 搜索字；协调进程按项目事务写入短队列和批次回执。日志 importer 在 Xapian 同一事务里更新计数与完成检查点，原生提交后才确认队列。IPC 回复丢失可重试，重启重放不重复累计已经提交的批次。</p>
+<p>每个 HTTP worker 用独立线程默认按 60 秒或达到 256 个不同键聚合发送，用 <code>--log-flush-seconds N</code> 配置 1～3600 秒。等待从首条待发送事件开始，持续搜索不会顺延；达到批量阈值时提前发送，同一轮的不同项目轮转处理，优雅停机会尝试立即刷出剩余缓冲。搜索不等待日志持久化，热搜可见性还包括日志 importer 的排队及提交时间。内存最多缓冲 4096 个不同键和 1 MiB 搜索字；协调进程按项目事务写入短队列和批次回执。日志 importer 在 Xapian 同一事务里更新计数与完成检查点，原生提交后才确认队列。IPC 回复丢失可重试，重启重放不重复累计已经提交的批次。</p>
 <p>内存缓冲尚未持久化时发生 worker 异常退出可能损失这些统计；过载或连续失败最多重试约 30 秒后放弃，正常搜索继续返回结果。已持久化的队列可重启恢复。记录失效项目的迟到批次会撤销，不进入同名新项目。</p>
 <p class="api-row"><a class="api-link" href="/docs/api/#/%E6%9C%8D%E5%8A%A1/loggingDiagnostics">GET /health/logging</a> <a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">GET /projects/{project}/status</a></p>
 <p>GET /health/logging 返回当前连接所属 worker 的 buffered_events、in_flight_events、persisted_events、dropped_events 和 obsolete_events；persisted_events 表示已持久入队，不保证已经计入热搜。多 worker 的数值分别统计，可用响应头 X-Xunsearch-Worker 或返回的 worker PID 区分。</p>

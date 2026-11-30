@@ -294,7 +294,7 @@ struct SearchLogClient::Impl {
                     return;
                 }
                 if (!burst_remaining && !stopping && pending.size() < 256)
-                    wake.wait_for(lock, std::chrono::seconds(1),
+                    wake.wait_for(lock, std::chrono::seconds(config.log_flush_seconds),
                                   [&] { return stopping || pending.size() >= 256; });
                 if (!burst_remaining)
                     burst_remaining = pending.size();
@@ -377,6 +377,7 @@ json SearchLogClient::statistics() {
     for (const auto &entry : impl_->pending)
         buffered += entry.second;
     return {{"worker", getpid()},
+            {"flush_seconds", impl_->config.log_flush_seconds},
             {"buffered_keys", impl_->pending.size()},
             {"buffered_events", buffered},
             {"buffered_bytes", impl_->bytes},

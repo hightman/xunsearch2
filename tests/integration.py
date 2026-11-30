@@ -37,7 +37,7 @@ FIELDS = [
 
 
 class Service:
-    def __init__(self, root, *options, auth=None):
+    def __init__(self, root, *options, auth=None, log_flush=1):
         self.root = Path(root)
         self.metadata_connections = {}
         self.expected_worker_exits = 0
@@ -50,7 +50,8 @@ class Service:
         if auth:
             env.update(XS_ADMIN_USER=auth[0], XS_ADMIN_PASSWORD=auth[1])
         self.process = subprocess.Popen(
-            [BINARY, "--data", str(root), "--port", "0", *options],
+            [BINARY, "--data", str(root), "--port", "0",
+             *([] if log_flush is None else ["--log-flush-seconds", str(log_flush)]), *options],
             stdout=subprocess.PIPE, stderr=self.log, env=env, start_new_session=True,
         )
         self.port = None
@@ -1536,6 +1537,67 @@ class SearchLogs(unittest.TestCase):
             time.sleep(.05)
         self.assertEqual(len(queued), len(bases))
         self.assertLess(time.monotonic() - start, 5)
+
+    def test_default_sixty_second_window_and_shutdown_flush(self):
+        self.put('one', {'title': 'window'})
+        self.wait()
+        self.service.stop()
+        self.service = Service(self.temp.name, '--workers', '1', log_flush=None)
+        self.addCleanup(lambda: self.service.stop())
+        self.assertEqual(self.service.request('GET', '/health/logging')['flush_seconds'], 60)
+        self.assertEqual(self.status()['search_log']['flush_seconds'], 60)
+        self.assertTrue(self.query('window')['hits'])
+        time.sleep(1.2)
+        state = self.service.request('GET', '/health/logging')
+        self.assertEqual(state['buffered_events'], 1)
+        self.assertEqual(state['persisted_events'], 0)
+        self.assertFalse(self.status()['search_log']['created'])
+        self.service.stop()
+        self.service = Service(self.temp.name)
+        self.addCleanup(lambda: self.service.stop())
+        self.await_counts({'window': 1})
+
+    def test_continuous_searches_do_not_extend_configured_flush_window(self):
+        self.put('one', {'title': 'window'})
+        self.wait()
+        self.service.stop()
+        self.service = Service(self.temp.name, '--workers', '1', '--log-flush-seconds', '3')
+        self.addCleanup(lambda: self.service.stop())
+        self.assertEqual(self.service.request('GET', '/health/logging')['flush_seconds'], 3)
+        start = time.monotonic()
+        self.query('window')
+        time.sleep(1)
+        self.assertFalse(self.status()['search_log']['created'])
+        self.query('window')
+        time.sleep(1)
+        self.query('window')
+        until = start + 4.5
+        while time.monotonic() < until:
+            if self.status()['search_log']['created']: break
+            time.sleep(.03)
+        self.assertTrue(self.status()['search_log']['created'])
+        self.assertLess(time.monotonic() - start, 4.5)
+        self.await_counts({'window': 3})
+
+    def test_full_key_batch_flushes_before_sixty_second_interval(self):
+        self.put('one', {'title': 'threshold'})
+        self.wait()
+        self.service.stop()
+        self.service = Service(self.temp.name, '--workers', '1', log_flush=None)
+        self.addCleanup(lambda: self.service.stop())
+        start = time.monotonic()
+        for n in range(256):
+            self.assertTrue(self.query('threshold OR item' + str(n))['hits'])
+            if n == 127: self.assertFalse(self.status()['search_log']['created'])
+        until = time.monotonic() + 15
+        found = 0
+        while time.monotonic() < until:
+            found = sum(len(self.hot(limit=100, offset=offset)['items']) for offset in [0, 100, 200])
+            if found == 256: break
+            time.sleep(.05)
+        self.assertEqual(found, 256)
+        self.assertLess(time.monotonic() - start, 30)
+        self.assertEqual(self.service.request('GET', '/health/logging')['dropped_events'], 0)
 
     def test_fixed_utc_option_and_expired_batch_rejection(self):
         self.service.stop()
