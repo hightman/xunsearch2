@@ -55,7 +55,7 @@
             "schema": {
               "type": "string"
             },
-            "example": "demo"
+            "example": "catalog"
           }
         ],
         "responses": {
@@ -874,9 +874,9 @@
               },
               "examples": {
                 "single": {
-                  "summary": "单篇文档（article_id 为项目主键）",
+                  "summary": "单篇文档（id 为项目主键）",
                   "value": {
-                    "article_id": "1",
+                    "id": "1",
                     "title": "南京市长江大桥",
                     "body": "南京旅行与大桥参观指南",
                     "category": "travel",
@@ -888,7 +888,7 @@
                   "summary": "多篇文档",
                   "value": [
                     {
-                      "article_id": "1",
+                      "id": "1",
                       "title": "南京市长江大桥",
                       "body": "南京旅行与大桥参观指南",
                       "category": "travel",
@@ -896,7 +896,7 @@
                       "published": "20261128"
                     },
                     {
-                      "article_id": "2",
+                      "id": "2",
                       "title": "杭州西湖导览",
                       "body": "南京旅行与大桥参观指南",
                       "category": "travel",
@@ -908,7 +908,7 @@
                 "extra": {
                   "summary": "原值为 null，仅添加索引；texts 使用字段 tokenizer",
                   "value": {
-                    "article_id": "3",
+                    "id": "3",
                     "title": "规则索引示例",
                     "body": null,
                     "_index": {
@@ -935,6 +935,498 @@
           "文档"
         ],
         "operationId": "postDocuments"
+      }
+    },
+    "/api/v1/projects/{project}/synonyms": {
+      "get": {
+        "tags": [
+          "同义词"
+        ],
+        "summary": "列出或导出全局同义词",
+        "operationId": "listSynonyms",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "demo"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "description": "JSON 每页源词数，默认 100。"
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "上一页 next；不含当前键。"
+          },
+          {
+            "name": "prefix",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "源词前缀，统一小写。"
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "json",
+                "text"
+              ]
+            },
+            "description": "默认 JSON；text 导出全表 TSV，不与分页参数组合。"
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "参数、权限、项目版本、容量或索引错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "已提交的 db/db_a 联合词表；文本按 source\\ttarget\\n 导出，一对关系一行，响应上限 4 MiB。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SynonymList"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "description": ""
+      },
+      "post": {
+        "tags": [
+          "同义词"
+        ],
+        "summary": "批量追加、设定或删除关系",
+        "operationId": "modifySynonyms",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "demo"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "同义词修改已持久入队；由单库 importer 按序提交后生效。通过项目 status 的 accepted/applied 确认进度。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Accepted"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "参数、权限、项目版本、容量或索引错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "整批校验后入队；未指定源词保持。全局单向词表适用于普通和字段查询。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SynonymMutation"
+              },
+              "example": {
+                "synonyms": {
+                  "手机": [
+                    "移动电话",
+                    "cell phone"
+                  ],
+                  "移动电话": [
+                    "手机"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "同义词"
+        ],
+        "summary": "完整替换全局词表",
+        "operationId": "replaceSynonyms",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "demo"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "同义词修改已持久入队；由单库 importer 按序提交后生效。通过项目 status 的 accepted/applied 确认进度。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Accepted"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "参数、权限、项目版本、容量或索引错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "替换全部词表，空对象清空；分页响应只是一页，不应当作完整词表直接覆盖。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SynonymWrite"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "同义词"
+        ],
+        "summary": "清空全局词表",
+        "operationId": "clearSynonyms",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "demo"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "同义词修改已持久入队；由单库 importer 按序提交后生效。通过项目 status 的 accepted/applied 确认进度。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Accepted"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "参数、权限、项目版本、容量或索引错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "清空 db 与已存在 db_a 中的同义词，不清除文档。"
+      }
+    },
+    "/api/v1/projects/{project}/synonyms/{source}": {
+      "get": {
+        "tags": [
+          "同义词"
+        ],
+        "summary": "读取一个源词",
+        "operationId": "getSynonym",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "demo"
+          },
+          {
+            "name": "source",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 180
+            },
+            "example": "手机",
+            "description": "全局源词或多词短语，URL 编码；不包含字段前缀。"
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "参数、权限、项目版本、容量或索引错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "联合词表中的关系；不存在返回 404。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SynonymEntry"
+                }
+              }
+            }
+          }
+        },
+        "description": ""
+      },
+      "put": {
+        "tags": [
+          "同义词"
+        ],
+        "summary": "替换一个源词的全部目标",
+        "operationId": "setSynonym",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "demo"
+          },
+          {
+            "name": "source",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 180
+            },
+            "example": "手机",
+            "description": "全局源词或多词短语，URL 编码；不包含字段前缀。"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "同义词修改已持久入队；由单库 importer 按序提交后生效。通过项目 status 的 accepted/applied 确认进度。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Accepted"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "参数、权限、项目版本、容量或索引错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "空数组删除该源词；覆盖组合中该源词的旧定义。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "synonyms": {
+                    "type": "array",
+                    "maxItems": 128,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 180
+                    }
+                  }
+                },
+                "required": [
+                  "synonyms"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "同义词"
+        ],
+        "summary": "删除一个源词",
+        "operationId": "deleteSynonym",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "demo"
+          },
+          {
+            "name": "source",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 180
+            },
+            "example": "手机",
+            "description": "全局源词或多词短语，URL 编码；不包含字段前缀。"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "同义词修改已持久入队；由单库 importer 按序提交后生效。通过项目 status 的 accepted/applied 确认进度。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Accepted"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "参数、权限、项目版本、容量或索引错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "幂等；删除组合中该源词的全部关系。"
+      }
+    },
+    "/api/v1/projects/{project}/synonyms/{source}/{target}": {
+      "delete": {
+        "tags": [
+          "同义词"
+        ],
+        "summary": "删除一对关系",
+        "operationId": "deleteSynonymRelation",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "demo"
+          },
+          {
+            "name": "source",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 180
+            },
+            "example": "手机",
+            "description": "全局源词或多词短语，URL 编码；不包含字段前缀。"
+          },
+          {
+            "name": "target",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 180
+            },
+            "example": "移动电话"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "同义词修改已持久入队；由单库 importer 按序提交后生效。通过项目 status 的 accepted/applied 确认进度。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Accepted"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "参数、权限、项目版本、容量或索引错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "幂等；覆盖 db 与已存在 db_a，不自动删除反向关系。"
       }
     }
   },
@@ -1148,6 +1640,18 @@
             ],
             "additionalProperties": false,
             "description": "要求目标字段 sortable=true；按有序值排序，同值再按相关性。"
+          },
+          "synonyms": {
+            "type": "boolean",
+            "default": true,
+            "description": "普通与字段查询默认使用全局同义词；false 关闭本次全部同义词扩展，包括 ~。主键和 filters 始终精确匹配。"
+          },
+          "synonym_weight": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 10,
+            "default": 0.8,
+            "description": "扩展词评分倍率，原词保持 1。0 仍召回，1 为相同倍率；与字段 weight、SCWS2 补词独立。不保证原词文档总排在扩展词之前。"
           }
         },
         "required": [],
@@ -1518,6 +2022,93 @@
           "import_trigger",
           "archive"
         ]
+      },
+      "SynonymTable": {
+        "type": "object",
+        "maxProperties": 1000,
+        "additionalProperties": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 180
+          }
+        },
+        "description": "全局单向源词→目标词数组，不指定字段；每词 1～180 UTF-8 字节，禁止控制字符，统一小写、合并 ASCII 空格并去首尾空格。目标去重、自环忽略；每请求最多 5000 关系。多词短语以空格连接，双向关系需分别配置。"
+      },
+      "SynonymList": {
+        "type": "object",
+        "properties": {
+          "synonyms": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "next": {
+            "type": "string",
+            "description": "还有下一页时返回；用作下一次 after，和相同 prefix/limit 一起提交。"
+          }
+        },
+        "required": [
+          "synonyms"
+        ]
+      },
+      "SynonymEntry": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "synonyms": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "source",
+          "synonyms"
+        ]
+      },
+      "SynonymWrite": {
+        "type": "object",
+        "properties": {
+          "synonyms": {
+            "$ref": "#/components/schemas/SynonymTable"
+          }
+        },
+        "required": [
+          "synonyms"
+        ],
+        "additionalProperties": false
+      },
+      "SynonymMutation": {
+        "type": "object",
+        "properties": {
+          "synonyms": {
+            "$ref": "#/components/schemas/SynonymTable"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "add",
+              "set",
+              "remove"
+            ],
+            "default": "add",
+            "description": "add 追加关系；set 替换提供的源词，空数组删除该源词；remove 删除提供的关系，空数组删除该源词。未提供的源词保留。"
+          }
+        },
+        "required": [
+          "synonyms"
+        ],
+        "additionalProperties": false
       }
     }
   },
@@ -1539,6 +2130,10 @@
     {
       "name": "检索",
       "description": "中文查询、过滤、排序和分页"
+    },
+    {
+      "name": "同义词",
+      "description": "全局词表维护、分页与文本导出；默认查询扩展，权重 0.8，支持字段作用域。"
     },
     {
       "name": "重建与进度",

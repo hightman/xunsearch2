@@ -269,6 +269,8 @@ json finish_publication(Store &store, const std::string &project, const std::str
         auto jobs = store.sql("SELECT kind,payload FROM queue WHERE project=? AND db=?");
         jobs.bind(1, project).bind(2, name);
         while (jobs.step()) {
+            if (jobs.text(0) == "synonyms")
+                continue;
             ++discarded_operations;
             if (jobs.text(0) == "upsert")
                 discarded_documents += json::parse(jobs.text(1)).size();

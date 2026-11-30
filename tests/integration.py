@@ -1326,6 +1326,229 @@ class Integration(unittest.TestCase):
         self.assertEqual(len(self.query("失败后重试")["hits"]), 1)
 
 
+class Synonyms(unittest.TestCase):
+    base = "/api/v1/projects/demo"
+    setUp = Integration.setUp
+    status = Integration.status
+    wait = Integration.wait
+    put = Integration.put
+    query = Integration.query
+    canonical_schema = Integration.canonical_schema
+    add_fields = Integration.add_fields
+    seed_internal = Integration.seed_internal
+    retired_delta = Integration.retired_delta
+
+    def mutate(self, method, body=None, suffix=''):
+        result = self.service.request(method, self.base + '/synonyms' + suffix, body, 202)
+        self.wait()
+        return result
+
+    def table(self):
+        return self.service.request('GET', self.base + '/synonyms')['synonyms']
+
+    def native_table(self, name):
+        result = subprocess.run([str(Path(BINARY).parent / 'index_fixture'), 'read', str(Path(self.temp.name) / 'projects/demo' / name)], check=True, capture_output=True, timeout=10)
+        return json.loads(result.stdout)['synonyms']
+
+    def test_management_normalization_direction_and_idempotent_deletion(self):
+        route = self.base + '/synonyms'
+        self.mutate('POST', {'synonyms': {' Phone ': ['Mobile', 'mobile', 'phone'], '其他': ['词语']}})
+        self.assertEqual(self.table(), {'phone': ['mobile'], '其他': ['词语']})
+        self.assertEqual(self.service.request('GET', route + '/PHONE')['synonyms'], ['mobile'])
+        self.service.request('GET', route + '/mobile', expected=404)
+        self.assertFalse((Path(self.temp.name) / 'projects/demo/db_a').exists())
+        self.mutate('POST', {'synonyms': {'phone': ['handset']}})
+        self.assertEqual(self.table()['phone'], ['handset', 'mobile'])
+        self.mutate('POST', {'action': 'set', 'synonyms': {'phone': ['new'], 'other': ['value']}})
+        self.assertEqual(self.table()['phone'], ['new'])
+        self.mutate('POST', {'action': 'remove', 'synonyms': {'other': [], 'phone': ['new']}})
+        self.assertNotIn('phone', self.table()); self.assertNotIn('other', self.table())
+        self.mutate('PUT', {'synonyms': ['mobile', 'handset']}, '/phone')
+        self.mutate('DELETE', {}, '/phone/mobile')
+        self.mutate('DELETE', {}, '/phone/mobile')
+        self.assertEqual(self.table()['phone'], ['handset'])
+        self.mutate('DELETE', {}, '/phone')
+        self.mutate('PUT', {'synonyms': {'a': ['b']}})
+        self.assertEqual(self.table(), {'a': ['b']})
+        self.mutate('DELETE', {})
+        self.assertEqual(self.table(), {})
+        self.assertEqual(self.native_table('db'), {})
+        with self.service.metadata(Path(self.temp.name) / 'projects/demo/metadata.sqlite3') as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM queue').fetchone()[0], 0)
+            self.assertFalse(any('synonym' in row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")))
+
+    def test_global_field_default_weight_disable_and_exact_id_filters(self):
+        self.service.request('POST', self.base + '/documents', [
+            {'id': 'original', 'title': 'alpha', 'tag': 'alpha'},
+            {'id': 'expanded', 'title': 'beta', 'tag': 'beta'},
+            {'id': 'alpha', 'body': 'beta'},
+        ], 202)
+        self.mutate('POST', {'synonyms': {'alpha': ['beta'], 'xsrawa': ['beta']}})
+        hits = self.query('title:alpha')['hits']
+        self.assertEqual([hit['id'] for hit in hits], ['original', 'expanded'])
+        self.assertGreater(hits[0]['weight'], hits[1]['weight'])
+        self.assertEqual({h['id'] for h in self.query('alpha')['hits']}, {'original', 'expanded', 'alpha'})
+        for query in ('alpha', 'title:alpha', '~alpha'):
+            self.assertEqual([h['id'] for h in self.query(query, synonyms=False)['hits']], ['original'])
+        hits = {hit['id']: hit for hit in self.query('title:alpha', synonym_weight=0)['hits']}
+        self.assertEqual(hits['expanded']['weight'], 0)
+        self.assertGreater(hits['original']['weight'], 0)
+        self.assertEqual({h['id'] for h in self.query('tag:ALPHA')['hits']}, {'original', 'expanded'})
+        self.assertEqual([h['id'] for h in self.query('id:alpha')['hits']], ['alpha'])
+        self.assertEqual([h['id'] for h in self.query(filters=[{'field': 'tag', 'term': 'alpha'}])['hits']], ['original'])
+
+    def test_chinese_multiword_sources_targets_and_literal_boolean_words(self):
+        self.service.request('POST', self.base + '/documents', [
+            {'id': 'cn', 'title': '移动电话'}, {'id': 'phrase', 'title': 'cell phone'},
+            {'id': 'single', 'title': 'smartphone'}, {'id': 'injection', 'title': 'alpha'},
+            {'id': 'literal', 'title': 'alpha or beta'},
+        ], 202)
+        self.mutate('PUT', {'synonyms': {'手机': ['移动电话', 'cell phone'], 'mobile phone': ['smartphone'], 'trigger': ['alpha OR beta']}})
+        self.assertEqual({h['id'] for h in self.query('手机')['hits']}, {'cn', 'phrase'})
+        self.assertEqual({h['id'] for h in self.query('title:手机')['hits']}, {'cn', 'phrase'})
+        self.assertEqual([h['id'] for h in self.query('mobile phone')['hits']], ['single'])
+        self.assertEqual([h['id'] for h in self.query('title:(mobile phone)')['hits']], ['single'])
+        self.assertEqual([h['id'] for h in self.query('trigger')['hits']], ['literal'])
+
+    def test_custom_tokenizers_and_mixed_default_queries_expand_using_field_rules(self):
+        self.add_fields([{'name': 'full', 'index': True, 'index_field': True, 'tokenizer': 'full'},
+                         {'name': 'split', 'index_field': True, 'tokenizer': 'split(|)'},
+                         {'name': 'fixed', 'index_field': True, 'tokenizer': 'xlen(2)'}])
+        self.service.request('POST', self.base + '/documents', [
+            {'id': 'whole', 'full': 'cell phone'}, {'id': 'split', 'split': 'gamma|delta'},
+            {'id': 'fixed', 'fixed': 'abcd'}, {'id': 'default', 'title': 'beta'},
+        ], 202)
+        self.mutate('PUT', {'synonyms': {'mobile': ['cell phone'], 'alias': ['gamma|delta'], 'xy': ['abcd'], 'alpha': ['beta']}})
+        for query, expected in [('full:mobile', {'whole'}), ('mobile', {'whole'}), ('split:alias', {'split'}), ('fixed:xy', {'fixed'}), ('alpha', {'default'})]:
+            self.assertEqual({h['id'] for h in self.query(query)['hits']}, expected, query)
+            self.assertEqual(self.query(query, synonyms=False)['hits'], [])
+
+    def test_union_removal_clear_and_text_export_cover_both_components(self):
+        self.seed_internal('db_a', [{'id': 'old', 'title': 'archived'}])
+        root = Path(self.temp.name) / 'projects/demo'
+        fixture = str(Path(BINARY).parent / 'index_fixture')
+        for name, table in [('db', {'phone': ['left', 'shared']}), ('db_a', {'phone': ['right', 'shared']})]:
+            subprocess.run([fixture, 'write', str(root / name), json.dumps(table)], check=True, capture_output=True)
+        self.assertEqual(self.table(), {'phone': ['left', 'right', 'shared']})
+        self.mutate('DELETE', {}, '/phone/shared')
+        self.assertEqual(self.table()['phone'], ['left', 'right'])
+        self.mutate('PUT', {'synonyms': ['latest']}, '/phone')
+        self.assertEqual(self.native_table('db'), {})
+        self.assertEqual(self.native_table('db_a'), {'phone': ['latest']})
+        with urllib.request.urlopen(f'http://127.0.0.1:{self.service.port}' + self.base + '/synonyms?format=text') as response:
+            self.assertEqual(response.read(), b'phone\tlatest\n')
+        self.mutate('DELETE', {})
+        self.assertEqual(self.native_table('db'), {}); self.assertEqual(self.native_table('db_a'), {})
+
+    def test_online_rebuild_uses_latest_complete_table_and_later_updates(self):
+        self.put('old', {'title': 'handset'}); self.wait()
+        self.mutate('POST', {'synonyms': {'phone': ['mobile']}})
+        self.service.request('POST', self.base + '/rebuild', {'action': 'begin'}, 202)
+        self.put('new', {'title': 'handset'})
+        self.mutate('POST', {'synonyms': {'phone': ['handset']}})
+        self.mutate('DELETE', {}, '/phone/mobile')
+        self.assertEqual([h['id'] for h in self.query('phone')['hits']], ['old'])
+        subprocess.run([str(Path(BINARY).parent / 'index_fixture'), 'write', str(Path(self.temp.name) / 'projects/demo/db_re'), '{"phone":["mobile"]}'], check=True, capture_output=True)
+        self.service.request('POST', self.base + '/rebuild', {'action': 'finish'}, 202)
+        self.service.request('POST', self.base + '/synonyms', {'synonyms': {'phone': ['smartphone']}}, 202)
+        self.wait(mode='normal')
+        self.assertEqual(self.table(), {'phone': ['handset', 'smartphone']})
+        self.assertEqual([h['id'] for h in self.query('phone')['hits']], ['new'])
+        self.service.request('POST', self.base + '/rebuild', {'action': 'begin'}, 202)
+        self.mutate('DELETE', {}, '/phone/handset')
+        self.service.request('POST', self.base + '/rebuild', {'action': 'cancel'}, 202)
+        self.wait(mode='normal')
+        self.assertEqual(self.table(), {'phone': ['smartphone']})
+
+    def test_reset_preserves_pending_configuration_but_discards_document_queue(self):
+        self.service.stop(); self.service = Service(self.temp.name, '--importers', '1')
+        other = '/api/v1/projects/busy'
+        self.service.request('PUT', other, {'fields': FIELDS}, 201)
+        directory = Path(self.temp.name) / 'projects/busy'
+        with (directory / 'publish.lock').open('r+b') as gate:
+            fcntl.flock(gate, fcntl.LOCK_SH)
+            self.service.request('PUT', other + '/documents/occupied', {'title': 'occupies importer slot'}, 202)
+            until = time.monotonic() + 10
+            while time.monotonic() < until:
+                with closing(sqlite3.connect(f'file:{directory}/metadata.sqlite3?mode=ro', uri=True)) as db:
+                    nonce = db.execute("SELECT writer_nonce FROM databases WHERE name='db'").fetchone()[0]
+                if nonce: break
+                time.sleep(.03)
+            self.assertTrue(nonce)
+            self.service.request('POST', self.base + '/synonyms', {'synonyms': {'phone': ['handset']}}, 202)
+            self.put('discarded', {'title': 'handset'})
+            with self.service.metadata(Path(self.temp.name) / 'projects/demo/metadata.sqlite3') as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM queue WHERE kind='synonyms'").fetchone()[0], 1)
+            result = self.service.request('POST', self.base + '/rebuild', {'action': 'reset'})
+            self.assertEqual(result['discarded'], {'operations': 1, 'documents': 1})
+            self.assertEqual(self.table(), {'phone': ['handset']})
+            self.assertEqual(self.query()['hits'], [])
+        self.put('fresh', {'title': 'handset'}); self.wait()
+        self.assertEqual([h['id'] for h in self.query('phone')['hits']], ['fresh'])
+
+    def test_queued_changes_survive_archive_publication_in_original_order(self):
+        self.service.request('POST', self.base + '/documents', [{'id': 'a', 'title': 'beta'}, {'id': 'b', 'title': 'beta'}], 202)
+        self.mutate('POST', {'synonyms': {'alpha': ['beta']}})
+        project = Path(self.temp.name) / 'projects/demo'
+        with (project / 'db.import.lock').open('r+b') as writer:
+            fcntl.flock(writer, fcntl.LOCK_EX)
+            self.service.stop(); self.service = Service(self.temp.name, '--archive-documents', '2', '--archive-bytes', '0')
+            self.service.request('PUT', self.base + '/synonyms/alpha', {'synonyms': ['gamma']}, 202)
+            with (project / 'publish.lock').open('r+b') as gate:
+                fcntl.flock(gate, fcntl.LOCK_SH)
+                fcntl.flock(writer, fcntl.LOCK_UN)
+                until = time.monotonic() + 10
+                while self.status()['mode'] != 'publishing' and time.monotonic() < until: time.sleep(.03)
+                self.assertEqual(self.status()['mode'], 'publishing')
+                self.service.request('POST', self.base + '/synonyms', {'synonyms': {'alpha': ['delta']}}, 202)
+                self.assertEqual(self.table(), {'alpha': ['beta']})
+        state = self.wait(mode='normal')
+        self.assertEqual(state['archive']['count'], 1)
+        self.assertEqual(self.table(), {'alpha': ['delta', 'gamma']})
+        self.assertEqual(self.query('alpha')['hits'], [])
+        self.put('fresh', {'title': 'gamma'}); self.wait()
+        self.assertEqual([h['id'] for h in self.query('alpha')['hits']], ['fresh'])
+
+    def test_interrupted_two_component_update_replays_without_stale_relations(self):
+        self.seed_internal('db_a', [{'id': 'old', 'title': 'archived'}])
+        self.mutate('POST', {'synonyms': {'phone': ['old']}})
+        project = Path(self.temp.name) / 'projects/demo'
+        fixture = str(Path(BINARY).parent / 'index_fixture')
+        subprocess.run([fixture, 'write', str(project / 'db'), '{"phone":["stale"]}'], check=True, capture_output=True)
+        with (project / 'db.import.lock').open('r+b') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            sequence = self.service.request('PUT', self.base + '/synonyms/phone', {'synonyms': ['latest']}, 202)['sequence']
+            self.service.stop()
+            with closing(sqlite3.connect(project / 'metadata.sqlite3')) as db:
+                layout = json.loads(db.execute("SELECT layout FROM databases WHERE name='db'").fetchone()[0])
+            subprocess.run([fixture, 'replace', str(project / 'db_a'), '{"phone":["latest"]}'], check=True, capture_output=True)
+            (project / 'db.pending').write_text(json.dumps({'delta': layout['delta'], 'sequence': sequence}))
+            self.service = Service(self.temp.name)
+            self.service.request('GET', self.base + '/synonyms', expected=503)
+        self.wait()
+        self.assertEqual(self.table(), {'phone': ['latest']})
+        self.assertEqual(self.native_table('db'), {})
+        self.assertEqual(self.native_table('db_a'), {'phone': ['latest']})
+        self.assertFalse((project / 'db.pending').exists())
+
+    def test_list_pagination_and_validation_do_not_poison_queue(self):
+        self.mutate('PUT', {'synonyms': {key: ['target'] for key in ('aaa', 'aab', 'aac', 'other')}})
+        first = self.service.request('GET', self.base + '/synonyms?prefix=aa&limit=2')
+        self.assertEqual(first, {'synonyms': {'aaa': ['target'], 'aab': ['target']}, 'next': 'aab'})
+        second = self.service.request('GET', self.base + '/synonyms?prefix=aa&limit=2&after=' + first['next'])
+        self.assertEqual(second, {'synonyms': {'aac': ['target']}})
+        accepted = self.status()['accepted']
+        for body in ({'synonyms': {'bad': [3]}}, {'synonyms': {'a': ['b']}, 'field': 'title'},
+                     {'synonyms': {'A': ['b'], 'a': ['c']}}, {'synonyms': {'bad\t': ['x']}}):
+            self.service.request('POST', self.base + '/synonyms', body, 400)
+        for suffix in ('?limit=0', '?limit=1001', '?limit=no', '?limit=1&limit=2', '?field=title', '?format=text&limit=1'):
+            self.service.request('GET', self.base + '/synonyms' + suffix, expected=400)
+        for options in ({'synonyms': 1}, {'synonym_weight': -1}, {'synonym_weight': 11}, {'synonym_weight': '0.8'}):
+            self.service.request('POST', self.base + '/search', {'query': 'aaa', **options}, 400)
+        self.assertEqual(self.status()['accepted'], accepted)
+        self.assertEqual(self.status()['error'], '')
+
+
 class AutoArchive(unittest.TestCase):
     base = '/api/v1/projects/demo'
     status = Integration.status

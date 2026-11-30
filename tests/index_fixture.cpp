@@ -18,9 +18,16 @@ int main(int argc, char **argv) {
             db.commit();
             return 0;
         }
-        if (argc == 4 && std::string(argv[1]) == "write") {
+        if (argc == 4 && (std::string(argv[1]) == "write" || std::string(argv[1]) == "replace")) {
             auto synonyms = nlohmann::json::parse(argv[3]);
             Xapian::WritableDatabase db(argv[2], Xapian::DB_OPEN);
+            if (std::string(argv[1]) == "replace") {
+                std::vector<std::string> keys;
+                for (auto key = db.synonym_keys_begin(); key != db.synonym_keys_end(); ++key)
+                    keys.push_back(*key);
+                for (const auto &key : keys)
+                    db.clear_synonyms(key);
+            }
             for (auto key = synonyms.begin(); key != synonyms.end(); ++key)
                 for (const auto &term : key.value())
                     db.add_synonym(key.key(), term.get<std::string>());

@@ -649,7 +649,6 @@ json apply_message(const Config &config, const json &message) {
         if (state["layout"]["publication"]["kind"] == "reset")
             publication_ticket = change_barrier(config, store);
         finish_publication(store, project, name, str(message, "publication"));
-        project_directory_handle.remove_file(name + ".pending");
     } else {
         auto q = store.sql("SELECT generation,kind FROM queue WHERE id=? AND project=? AND db=?");
         q.bind(1, id).bind(2, project).bind(3, name);
@@ -685,6 +684,8 @@ json apply_message(const Config &config, const json &message) {
     store.commit();
     if (publication_ticket)
         config.runtime->publish(publication_ticket);
+    if (type == "publish")
+        project_directory_handle.remove_file(name + ".pending");
     return {{"status", 200}};
 }
 struct IpcServer;

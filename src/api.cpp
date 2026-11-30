@@ -4,6 +4,8 @@
 #include "ipc.hpp"
 #include "fields.hpp"
 #include "index_storage.hpp"
+#include "synonyms.hpp"
+#include <event2/keyvalq_struct.h>
 #include <event2/http.h>
 #include <xapian.h>
 #include <shared_mutex>
@@ -26,7 +28,6 @@ std::vector<std::string> split_path(const std::string &path) {
     std::string value = raw ? raw : "/";
     bool has_query = evhttp_uri_get_query(uri) != nullptr;
     evhttp_uri_free(uri);
-    require(!has_query, "Use a JSON body rather than URL query parameters");
     std::vector<std::string> parts;
     std::size_t start = 1;
     while (start < value.size()) {
@@ -43,7 +44,58 @@ std::vector<std::string> split_path(const std::string &path) {
         parts.push_back(std::move(piece));
         start = end + 1;
     }
+    require(!has_query || (parts.size() == 5 && parts[0] == "api" && parts[1] == "v1" &&
+                           parts[2] == "projects" && parts[4] == "synonyms"),
+            "Use a JSON body rather than URL query parameters");
     return parts;
+}
+json synonym_options(const Request &request) {
+    auto *uri = evhttp_uri_parse(request.path.c_str());
+    require(uri, "Invalid URI");
+    const auto *raw = evhttp_uri_get_query(uri);
+    std::string query = raw ? raw : "";
+    evhttp_uri_free(uri);
+    json options = json::object();
+    require(query.find("%00") == std::string::npos, "Invalid NUL in synonym list parameters");
+    if (!query.empty()) {
+        evkeyvalq entries;
+        if (evhttp_parse_query_str(query.c_str(), &entries) < 0) {
+            evhttp_clear_headers(&entries);
+            throw Error(400, "invalid_request", "Invalid synonym list parameters");
+        }
+        try {
+            for (auto *entry = entries.tqh_first; entry; entry = entry->next.tqe_next) {
+                std::string key = entry->key, value = entry->value;
+                require(!options.contains(key), "Duplicate synonym list parameter");
+                require(key == "limit" || key == "after" || key == "prefix" || key == "format",
+                        "Unknown synonym list parameter");
+                if (key == "limit") {
+                    require(!value.empty() && value.size() <= 4 &&
+                                std::all_of(value.begin(), value.end(),
+                                            [](char c) { return c >= '0' && c <= '9'; }),
+                            "Invalid synonym page limit");
+                    const auto n = std::stoi(value);
+                    require(n >= 1 && n <= 1000, "Synonym page limit must be 1..1000");
+                    options[key] = n;
+                } else if (key == "format") {
+                    require(value == "json" || value == "text",
+                            "Synonym format must be json or text");
+                    options[key] = value;
+                } else {
+                    if (!value.empty())
+                        valid_literal_term(value);
+                    options[key] = Xapian::Unicode::tolower(value);
+                }
+            }
+        } catch (...) {
+            evhttp_clear_headers(&entries);
+            throw;
+        }
+        evhttp_clear_headers(&entries);
+    }
+    if (options.value("format", std::string()) == "text")
+        require(options.size() == 1, "Text export cannot be combined with page parameters");
+    return options;
 }
 json body_json(const Request &request) {
     if (request.body.empty())
@@ -182,8 +234,8 @@ Reply execute(const Config &config, const Request &request) {
             auto path = split_path(request.path);
             if (path.size() >= 4 && path[0] == "api" && path[1] == "v1" && path[2] == "projects" &&
                 ((path.size() == 4 && request.method == "DELETE") ||
-                 (path.size() >= 5 &&
-                  (path[4] == "documents" || path[4] == "rebuild" || path[4] == "retry")))) {
+                 (path.size() >= 5 && (path[4] == "documents" || path[4] == "rebuild" ||
+                                       path[4] == "retry" || path[4] == "synonyms")))) {
                 ProjectDirectory directory(project_directory(config.root, path[3]));
                 ProjectGate snapshot(directory, false);
                 Store store(project_directory(config.root, path[3]), false, true);
@@ -307,8 +359,9 @@ Reply execute(const Config &config, const Request &request) {
                                           request.revision != store.project(project)["revision"]))
             throw Error(409, "project_changed",
                         "Project changed before the write was accepted; retry with current fields");
-        if ((path.size() >= 5 && (path[4] == "documents" || path[4] == "search" ||
-                                  path[4] == "rebuild" || path[4] == "retry")) ||
+        if ((path.size() >= 5 &&
+             (path[4] == "documents" || path[4] == "search" || path[4] == "rebuild" ||
+              path[4] == "retry" || path[4] == "synonyms")) ||
             (path.size() == 4 && method == "DELETE"))
             check_admission(config, request, store);
         if (path.size() == 4 && method == "GET") {
@@ -346,9 +399,79 @@ Reply execute(const Config &config, const Request &request) {
             config.runtime->publish(ticket);
             return Reply::data(200, {{"name", project}, {"deleted", true}});
         }
+        if (path.size() >= 5 && path[4] == "synonyms") {
+            require(path.size() <= 7, "Invalid synonym path");
+            if (method == "GET" && path.size() <= 6) {
+                auto options = path.size() == 6 ? json{{"source", synonym_term(path[5])}}
+                                                : synonym_options(request);
+                store.begin(false);
+                auto schema = store.project(project);
+                auto states = store.search_indexes(project);
+                store.commit();
+                std::vector<fs::path> paths;
+                for (const auto &state : states)
+                    paths.push_back(reader_lock_path(config.root, project, str(state, "name"),
+                                                     state["active_generation"].get<int>()));
+                IndexLease lease(std::move(paths));
+                guard.reset();
+                for (int attempt = 0; attempt < 2; ++attempt) {
+                    try {
+                        auto reply =
+                            read_synonyms(config.root, project, states, options,
+                                          options.value("format", std::string()) == "text");
+                        reply.scope =
+                            ensure_query_current(config, project, project_instance, schema);
+                        return reply;
+                    } catch (const Xapian::DatabaseModifiedError &) {
+                        if (attempt)
+                            throw;
+                    }
+                }
+            }
+            require(request.path.find('?') == std::string::npos,
+                    "List parameters apply only to GET");
+            const auto body = body_json(request);
+            json operation;
+            if (path.size() == 5 && (method == "POST" || method == "PUT")) {
+                if (method == "PUT")
+                    keys(body, {"synonyms"});
+                else
+                    keys(body, {"synonyms", "action"});
+                require(body.contains("synonyms"), "synonyms is required");
+                auto action = method == "PUT" ? std::string("replace")
+                                              : body.value("action", std::string("add"));
+                require(method == "PUT" || action == "add" || action == "set" || action == "remove",
+                        "Invalid synonym action");
+                operation = {{"action", action == "remove" ? "subtract" : action},
+                             {"synonyms", synonym_table(body["synonyms"])}};
+            } else if (path.size() == 6 && method == "PUT") {
+                keys(body, {"synonyms"});
+                require(body.contains("synonyms"), "synonyms is required");
+                operation = {
+                    {"action", "set"},
+                    {"synonyms", synonym_table(json{{synonym_term(path[5]), body["synonyms"]}})}};
+            } else if (method == "DELETE") {
+                keys(body, {});
+                operation = {{"action", path.size() == 5 ? "clear" : "remove"}};
+                if (path.size() >= 6)
+                    operation["source"] = synonym_term(path[5]);
+                if (path.size() == 7)
+                    operation["target"] = synonym_term(path[6]);
+            } else
+                throw Error(404, "route_not_found", "Route or method not found");
+            store.begin();
+            const auto state = store.primary(project);
+            writable(state);
+            auto sequence =
+                store.enqueue(project, str(state, "name"), state["active_generation"].get<int>(),
+                              "synonyms", operation, json::object());
+            store.commit();
+            return accepted(sequence);
+        }
         if (path.size() == 5 && path[4] == "search" && method == "POST") {
             auto body = body_json(request);
-            keys(body, {"query", "limit", "offset", "filters", "sort"});
+            keys(body,
+                 {"query", "limit", "offset", "filters", "sort", "synonyms", "synonym_weight"});
             store.begin(false);
             auto schema = store.project(project);
             auto selected = store.search_indexes(project);

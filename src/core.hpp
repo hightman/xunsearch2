@@ -124,6 +124,8 @@ int publish_index(const fs::path &root, const std::string &project, const std::s
                   int owner);
 json search(const fs::path &root, const std::string &project, const json &schema,
             const json &databases, const json &query);
+Reply read_synonyms(const fs::path &root, const std::string &project, const json &states,
+                    const json &options, bool export_text = false);
 json read_document(const fs::path &root, const std::string &project, const json &schema,
                    const json &indexes, const std::string &id);
 } // namespace xs

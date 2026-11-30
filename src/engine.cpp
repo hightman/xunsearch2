@@ -4,6 +4,7 @@
 #include "fields.hpp"
 #include "document_index.hpp"
 #include "index_storage.hpp"
+#include "synonyms.hpp"
 #include <xapian.h>
 #include <sys/file.h>
 #include <fcntl.h>
@@ -49,12 +50,15 @@ class CompactOwnerWatch {
 };
 class TokenFieldProcessor : public Xapian::FieldProcessor {
     Field field_;
+    const Xapian::Database &database_;
+    SynonymOptions options_;
     std::shared_ptr<const std::map<std::string, std::string>> raw_;
 
   public:
     explicit TokenFieldProcessor(const Field &field,
-                                 std::shared_ptr<const std::map<std::string, std::string>> raw)
-        : field_(field), raw_(std::move(raw)) {}
+                                 std::shared_ptr<const std::map<std::string, std::string>> raw,
+                                 const Xapian::Database &database, const SynonymOptions &options)
+        : field_(field), database_(database), options_(options), raw_(std::move(raw)) {}
     Xapian::Query operator()(const std::string &argument) override {
         auto found = raw_->find(argument);
         const auto &text = found == raw_->end() ? argument : found->second;
@@ -63,10 +67,7 @@ class TokenFieldProcessor : public Xapian::FieldProcessor {
             valid_id(text);
             return Xapian::Query(0.0, Xapian::Query(key_term(text)));
         }
-        std::vector<Xapian::Query> terms;
-        for (const auto &term : tokenize(field_.tokenizer, text))
-            terms.emplace_back(prefix(field_.vno) + Xapian::Unicode::tolower(term));
-        Xapian::Query result(Xapian::Query::OP_AND, terms.begin(), terms.end());
+        auto result = token_query(field_.tokenizer, text, prefix(field_.vno), database_, options_);
         return field_.weight ? result : Xapian::Query(0.0, result);
     }
 };
@@ -197,12 +198,13 @@ class MixedProcessor : public Xapian::FieldProcessor {
     std::shared_ptr<const FieldPlan> plan_;
     std::shared_ptr<const std::map<std::string, std::string>> raw_;
     const Xapian::Database &database_;
+    SynonymOptions options_;
 
   public:
     MixedProcessor(std::shared_ptr<const FieldPlan> plan,
                    std::shared_ptr<const std::map<std::string, std::string>> raw,
-                   const Xapian::Database &database)
-        : plan_(std::move(plan)), raw_(std::move(raw)), database_(database) {}
+                   const Xapian::Database &database, const SynonymOptions &options)
+        : plan_(std::move(plan)), raw_(std::move(raw)), database_(database), options_(options) {}
     Xapian::Query operator()(const std::string &name) override {
         auto found = raw_->find(name);
         if (found == raw_->end())
@@ -217,20 +219,18 @@ class MixedProcessor : public Xapian::FieldProcessor {
                     configure_scws2(parser);
                     parser.set_database(database_);
                     parser.set_default_op(Xapian::Query::OP_AND);
-                    auto candidate = parser.parse_query(found->second, 0);
+                    options_.configure(parser);
+                    auto candidate = parser.parse_query(found->second, options_.flags(0));
                     if (query_shapes.insert(candidate.get_description()).second)
                         alternatives.push_back(std::move(candidate));
                 } else {
-                    std::vector<std::string> tokens;
+                    Xapian::Query candidate;
                     try {
-                        tokens = tokenize(field.tokenizer, found->second);
+                        candidate =
+                            token_query(field.tokenizer, found->second, "", database_, options_);
                     } catch (const Error &) {
                         continue;
                     } // This rule cannot represent the input; other mixed rules still apply.
-                    std::vector<Xapian::Query> terms;
-                    for (const auto &term : tokens)
-                        terms.emplace_back(Xapian::Unicode::tolower(term));
-                    Xapian::Query candidate(Xapian::Query::OP_AND, terms.begin(), terms.end());
                     if (query_shapes.insert(candidate.get_description()).second)
                         alternatives.push_back(std::move(candidate));
                 }
@@ -282,6 +282,13 @@ struct IndexView {
         }
     }
 };
+json index_metrics(const Xapian::Database &database, const fs::path &path) {
+    std::int64_t bytes = 0;
+    for (const auto &item : fs::directory_iterator(path))
+        if (item.is_regular_file() && !item.is_symlink())
+            bytes += item.file_size();
+    return {{"documents", database.get_doccount()}, {"bytes", bytes}};
+}
 json stored_fields(const json &data, const json &schema) {
     json fields = json::object();
     for (const auto &field : schema["fields"]) {
@@ -458,6 +465,38 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
                 }
                 break;
             }
+            if (jobs[0]["kind"] == "synonyms") {
+                const auto sequence = jobs[0]["id"].get<std::int64_t>();
+                const auto components = online_components(state);
+                std::vector<std::unique_ptr<Xapian::WritableDatabase>> handles;
+                std::vector<Xapian::WritableDatabase *> targets;
+                for (const auto &component : components) {
+                    handles.push_back(std::make_unique<Xapian::WritableDatabase>(
+                        locate_index(".", component).string(), Xapian::DB_OPEN));
+                    targets.push_back(handles.back().get());
+                    targets.back()->begin_transaction();
+                }
+                const auto checkpoint = std::stoll(targets.front()->get_metadata("xs.applied"));
+                if (sequence > checkpoint)
+                    apply_synonyms(targets, jobs[0]["payload"], current);
+                {
+                    ProjectGate gate(directory, true);
+                    if (!current())
+                        break;
+                    if (targets.size() > 1)
+                        write_journal(name + ".pending", {{"delta", state["layout"]["delta"]},
+                                                          {"sequence", sequence}});
+                    if (targets.size() > 1)
+                        targets.back()->commit_transaction();
+                    targets.front()->set_metadata("xs.applied",
+                                                  std::to_string(std::max(checkpoint, sequence)));
+                    targets.front()->commit_transaction();
+                    clear_journal(name + ".pending");
+                }
+                rpc("applied", sequence,
+                    {{"metrics", index_metrics(*targets.front(), fs::path(name))}});
+                continue;
+            }
             const auto generation = jobs[0]["generation"].get<int>();
             const auto kind = jobs[0]["kind"].get<std::string>();
             const auto sequence = jobs[0]["id"].get<std::int64_t>();
@@ -520,7 +559,8 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
                 archive->begin_transaction();
             for (const auto &job : jobs) {
                 const auto k = job["kind"].get<std::string>();
-                if (job["generation"].get<int>() != generation || k == "publish" || k == "cancel")
+                if (job["generation"].get<int>() != generation || k == "publish" || k == "cancel" ||
+                    k == "synonyms")
                     break;
                 const auto seq = job["id"].get<std::int64_t>();
                 if (seq > applied) {
@@ -560,13 +600,8 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
                 clear_journal(name + ".pending");
             }
             json extra = json::object();
-            if (online) {
-                std::int64_t bytes = 0;
-                for (const auto &item : fs::directory_iterator(path))
-                    if (item.is_regular_file() && !item.is_symlink())
-                        bytes += item.file_size();
-                extra["metrics"] = {{"documents", db.get_doccount()}, {"bytes", bytes}};
-            }
+            if (online)
+                extra["metrics"] = index_metrics(db, path);
             rpc("applied", last, extra);
         }
         close(lock);
@@ -617,6 +652,12 @@ int prepare_reset(const fs::path &root, const std::string &project, const std::s
         {
             Xapian::WritableDatabase target(path.string(), Xapian::DB_OPEN);
             replace_synonyms(target, sources);
+            auto pending = store.sql("SELECT payload FROM queue WHERE project=? AND db=? AND "
+                                     "kind='synonyms' ORDER BY id");
+            pending.bind(1, project).bind(2, name);
+            while (pending.step())
+                apply_synonyms({&target}, json::parse(pending.text(0)),
+                               [&] { return getppid() == owner && directory.current(); });
             if (getppid() != owner || !directory.current())
                 throw std::runtime_error("Reset owner or project was removed");
             target.commit();
@@ -648,7 +689,8 @@ int publish_index(const fs::path &root, const std::string &project, const std::s
 }
 json search(const fs::path &root, const std::string &project, const json &schema,
             const json &databases, const json &body) {
-    keys(body, {"query", "limit", "offset", "filters", "sort"});
+    keys(body, {"query", "limit", "offset", "filters", "sort", "synonyms", "synonym_weight"});
+    SynonymOptions synonyms(body);
     std::string text = body.value("query", std::string());
     require(text.size() <= 4096, "query exceeds 4096 bytes");
     auto number = [&](const char *key, int def, int max) {
@@ -664,6 +706,7 @@ json search(const fs::path &root, const std::string &project, const json &schema
     Xapian::QueryParser qp;
     configure_scws2(qp);
     qp.set_database(combined);
+    synonyms.configure(qp);
     qp.set_default_op(Xapian::Query::OP_AND);
     auto plan = field_plan(schema);
     bool custom_mixed = false;
@@ -675,12 +718,13 @@ json search(const fs::path &root, const std::string &project, const json &schema
         if (f.self() && !f.primary() && f.tokenizer.kind == TokenKind::Default)
             qp.add_prefix(query_alias(f.vno), prefix(f.vno));
         else
-            qp.add_prefix(query_alias(f.vno), (new TokenFieldProcessor(f, input.raw))->release());
+            qp.add_prefix(query_alias(f.vno),
+                          (new TokenFieldProcessor(f, input.raw, combined, synonyms))->release());
     }
     if (custom_mixed)
-        qp.add_prefix("", (new MixedProcessor(plan, input.raw, combined))->release());
-    Xapian::Query query =
-        text.empty() ? Xapian::Query(std::string_view()) : qp.parse_query(input.text);
+        qp.add_prefix("", (new MixedProcessor(plan, input.raw, combined, synonyms))->release());
+    Xapian::Query query = text.empty() ? Xapian::Query(std::string_view())
+                                       : qp.parse_query(input.text, synonyms.flags());
     check_positions(query, *plan);
     if (body.contains("filters")) {
         require(body["filters"].is_array() && body["filters"].size() <= 32,
@@ -761,6 +805,13 @@ json search(const fs::path &root, const std::string &project, const json &schema
               {"upper_bound", matches.get_matches_upper_bound()}}},
             {"offset", offset},
             {"limit", limit}};
+}
+Reply read_synonyms(const fs::path &root, const std::string &project, const json &states,
+                    const json &options, bool export_text) {
+    IndexView view(root, project, states);
+    if (export_text)
+        return {200, synonym_export(view.combined), "text/plain; charset=utf-8"};
+    return Reply::data(200, synonym_page(view.combined, options));
 }
 json read_document(const fs::path &root, const std::string &project, const json &schema,
                    const json &states, const std::string &id) {
