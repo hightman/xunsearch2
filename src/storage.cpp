@@ -2,6 +2,7 @@
 #include <cctype>
 #include <mutex>
 #include <map>
+#include <set>
 #include <sys/file.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -9,6 +10,109 @@
 #include <sys/stat.h>
 namespace xs {
 namespace {
+constexpr std::int64_t queue_count_limit = 10000, queue_byte_limit = 64 * 1024 * 1024;
+using Usage = std::pair<std::int64_t, std::int64_t>;
+std::string filesystem_token(const fs::path &path) {
+    struct stat directory{}, metadata{};
+    if (lstat(path.c_str(), &directory) || !S_ISDIR(directory.st_mode) ||
+        lstat((path / "metadata.sqlite3").c_str(), &metadata) || !S_ISREG(metadata.st_mode))
+        return "";
+    return std::to_string(directory.st_dev) + ":" + std::to_string(directory.st_ino) + ":" +
+           std::to_string(metadata.st_dev) + ":" + std::to_string(metadata.st_ino);
+}
+// Only the coordinator writer observes and reserves usage. Importers never insert
+// into SQL queues. A failed transaction may over-reserve, never under-reserve.
+// At most 128 read-only metadata descriptors pin file identities against inode
+// reuse. No SQLite connections or persistent catalogue are retained.
+struct BudgetSnapshots {
+    struct Pin {
+        int fd = -1;
+        ~Pin() {
+            if (fd >= 0)
+                close(fd);
+        }
+    };
+    struct Entry {
+        std::string token;
+        Usage usage;
+        std::shared_ptr<Pin> pin;
+        std::uint64_t touched;
+    };
+    std::mutex mutex;
+    std::map<fs::path, Entry> entries;
+    std::uint64_t clock = 0;
+    void remember(const fs::path &path, const std::string &token, Usage value, bool reserve) {
+        if (path.filename().string().front() == '.')
+            return; // Unpublished project creation cannot consume the shared queue.
+        value.first = std::min(value.first, queue_count_limit);
+        value.second = std::min(value.second, queue_byte_limit);
+        std::lock_guard<std::mutex> lock(mutex);
+        auto found = entries.find(path);
+        if (found == entries.end()) {
+            for (auto it = entries.begin(); it != entries.end();)
+                if (filesystem_token(it->first) != it->second.token)
+                    it = entries.erase(it);
+                else
+                    ++it;
+        }
+        if (found != entries.end() && found->second.token == token) {
+            if (reserve) {
+                value.first = std::max(value.first, found->second.usage.first);
+                value.second = std::max(value.second, found->second.usage.second);
+            }
+            found->second.usage = value;
+            found->second.touched = ++clock;
+            return;
+        }
+        auto pin = std::make_shared<Pin>();
+        pin->fd = open((path / "metadata.sqlite3").c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        struct stat opened{}, named{};
+        if (pin->fd < 0 || fstat(pin->fd, &opened) ||
+            lstat((path / "metadata.sqlite3").c_str(), &named) || opened.st_dev != named.st_dev ||
+            opened.st_ino != named.st_ino || filesystem_token(path) != token)
+            return; // Normal accounting still works; fallback must remain unavailable.
+        if (found == entries.end() && entries.size() >= 128) {
+            auto oldest =
+                std::min_element(entries.begin(), entries.end(), [](const auto &a, const auto &b) {
+                    return a.second.touched < b.second.touched;
+                });
+            entries.erase(oldest);
+        }
+        entries[path] = {token, value, std::move(pin), ++clock};
+    }
+    Usage known(const fs::path &path) {
+        const auto token = filesystem_token(path);
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto found = entries.find(path);
+        if (!token.empty() && found != entries.end() && found->second.token == token) {
+            found->second.touched = ++clock;
+            return found->second.usage;
+        }
+        throw Error(503, "write_budget_unknown",
+                    "A project's queue usage is unavailable; repair or remove its metadata");
+    }
+    void prune(const fs::path &parent, const std::set<fs::path> &live) {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (auto it = entries.begin(); it != entries.end();)
+            if (it->first.parent_path() == parent && !live.count(it->first))
+                it = entries.erase(it);
+            else
+                ++it;
+    }
+    void prune_stale(const fs::path &parent) {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (auto it = entries.begin(); it != entries.end();)
+            if (it->first.parent_path() == parent &&
+                filesystem_token(it->first) != it->second.token)
+                it = entries.erase(it);
+            else
+                ++it;
+    }
+};
+BudgetSnapshots &budget_snapshots() {
+    static BudgetSnapshots snapshots;
+    return snapshots;
+}
 int lock_file(const fs::path &path, int operation) {
     int fd = open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0)
@@ -32,6 +136,9 @@ int lock_file(const fs::path &path, int operation) {
     throw std::runtime_error(std::string("SQLite: ") + sqlite3_errmsg(db));
 }
 } // namespace
+void prune_queue_snapshots(const fs::path &root) {
+    budget_snapshots().prune_stale(root / "projects");
+}
 fs::path project_directory(const fs::path &root, const std::string &project) {
     valid_name(project);
     return root / "projects" / project;
@@ -298,6 +405,9 @@ std::int64_t Statement::number(int i) const {
 }
 Store::Store(const fs::path &root, bool initialize, bool readonly)
     : directory_(fs::absolute(root)) {
+    const bool project = directory_.parent_path().filename() == "projects";
+    if (project)
+        directory_token_ = filesystem_token(directory_);
     if (sqlite3_open_v2((root / "metadata.sqlite3").c_str(), &db_,
                         (readonly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) |
                             (initialize ? SQLITE_OPEN_CREATE : 0) | SQLITE_OPEN_NOMUTEX,
@@ -356,6 +466,12 @@ Store::Store(const fs::path &root, bool initialize, bool readonly)
             exec("CREATE UNIQUE INDEX IF NOT EXISTS one_primary_per_project ON databases(project) "
                  "WHERE role='primary'");
         }
+        if (project) {
+            const auto token = filesystem_token(directory_);
+            if (token.empty() || (!directory_token_.empty() && directory_token_ != token))
+                throw Error(409, "project_changed", "Project metadata was removed or replaced");
+            directory_token_ = token;
+        }
     } catch (...) {
         sqlite3_close(db_);
         db_ = nullptr;
@@ -376,10 +492,41 @@ void Store::exec(const char *sql) {
 void Store::begin(bool write) {
     exec(write ? "BEGIN IMMEDIATE" : "BEGIN");
     transaction_ = true;
+    write_transaction_ = write && !directory_token_.empty();
+    if (write_transaction_) {
+        committed_usage_ = queue_usage();
+        remember_usage(committed_usage_);
+    }
 }
 void Store::commit() {
+    const auto usage = write_transaction_ ? queue_usage() : Usage{};
     exec("COMMIT");
     transaction_ = false;
+    if (write_transaction_)
+        budget_snapshots().remember(directory_, directory_token_, usage, false);
+    write_transaction_ = false;
+}
+Usage Store::queue_usage() {
+    auto usage =
+        sql("SELECT count,bytes,typeof(count),typeof(bytes) FROM queue_usage WHERE singleton=1");
+    if (!usage.step() || usage.text(2) != "integer" || usage.text(3) != "integer" ||
+        usage.number(0) < 0 || usage.number(1) < 0)
+        throw Error(503, "write_budget_unknown", "Project queue usage is invalid");
+    return {std::min(usage.number(0), queue_count_limit),
+            std::min(usage.number(1), queue_byte_limit)};
+}
+void Store::remember_usage(Usage usage, bool reserve) {
+    if (directory_token_.empty())
+        return;
+    if (filesystem_token(directory_) != directory_token_)
+        throw Error(409, "project_changed", "Project metadata was removed or replaced");
+    budget_snapshots().remember(directory_, directory_token_, usage, reserve);
+}
+Usage Store::observe_queue_usage() {
+    require(!transaction_, "Queue observation requires a committed view");
+    auto usage = queue_usage();
+    remember_usage(usage);
+    return usage;
 }
 std::string Store::identity() {
     auto value = sql("SELECT value FROM metadata WHERE key='instance'");
@@ -512,29 +659,42 @@ PendingImport Store::pending(const std::string &project, const std::string &db) 
 }
 std::int64_t Store::enqueue(const std::string &project, const std::string &db, int generation,
                             const std::string &kind, const json &payload, const json &schema) {
-    auto count = sql("SELECT count,bytes FROM queue_usage WHERE singleton=1");
-    count.step();
-    auto queued = count.number(0), bytes = count.number(1);
+    const auto own = transaction_ ? queue_usage() : observe_queue_usage();
+    auto queued = own.first, bytes = own.second;
     // Enqueues are serialized by the coordinator. Splitting metadata across
     // projects must not multiply the service-wide persistent queue budget.
     if (directory_.parent_path().filename() == "projects") {
         const auto root = directory_.parent_path().parent_path();
+        std::set<fs::path> live{directory_};
         for (const auto &name : list_projects(root)) {
             const auto path = project_directory(root, name);
+            live.insert(path);
             if (path == directory_)
                 continue;
-            Store other(path, false, true);
-            auto usage = other.sql("SELECT count,bytes FROM queue_usage WHERE singleton=1");
-            usage.step();
-            queued += usage.number(0);
-            bytes += usage.number(1);
+            Usage usage;
+            try {
+                Store other(path, false, true);
+                usage = other.observe_queue_usage();
+            } catch (const std::exception &) {
+                usage = budget_snapshots().known(path);
+            }
+            queued = std::min(queue_count_limit, queued + usage.first);
+            bytes = std::min(queue_byte_limit, bytes + usage.second);
         }
+        budget_snapshots().prune(directory_.parent_path(), live);
     }
-    if (queued >= 10000)
+    if (queued >= queue_count_limit)
         throw Error(503, "write_queue_full", "Persistent write queue is full");
     const auto data = payload.dump(), definition = schema.dump();
-    if (bytes + static_cast<std::int64_t>(data.size() + definition.size()) > 64 * 1024 * 1024)
+    const auto added_bytes = static_cast<std::int64_t>(data.size() + definition.size());
+    if (bytes + added_bytes > queue_byte_limit)
         throw Error(503, "write_queue_full", "Persistent write queue byte budget exceeded");
+    // Reserve before INSERT/COMMIT, retaining the pre-transaction snapshot if
+    // earlier operations deleted rows. Rollback or a lost reply cannot release it.
+    remember_usage(
+        {std::max(own.first + 1, write_transaction_ ? committed_usage_.first : 0),
+         std::max(own.second + added_bytes, write_transaction_ ? committed_usage_.second : 0)},
+        true);
     auto s = sql(
         "INSERT INTO queue(project,db,generation,kind,payload,schema,documents,created_ms,bytes) "
         "VALUES(?,?,?,?,?,?,?,?,?)");

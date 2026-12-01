@@ -5,6 +5,7 @@
 namespace xs {
 fs::path project_directory(const fs::path &root, const std::string &project);
 std::vector<std::string> list_projects(const fs::path &root);
+void prune_queue_snapshots(const fs::path &root);
 class ProjectDirectory {
     friend class ProjectGate;
     fs::path path_;
@@ -39,8 +40,12 @@ class Statement {
 };
 class Store {
     sqlite3 *db_ = nullptr;
-    bool transaction_ = false;
+    bool transaction_ = false, write_transaction_ = false;
     fs::path directory_;
+    std::string directory_token_;
+    std::pair<std::int64_t, std::int64_t> committed_usage_{};
+    std::pair<std::int64_t, std::int64_t> queue_usage();
+    void remember_usage(std::pair<std::int64_t, std::int64_t> usage, bool reserve = false);
 
   public:
     explicit Store(const fs::path &root, bool initialize = false, bool readonly = false);
@@ -51,6 +56,8 @@ class Store {
     void exec(const char *sql);
     void begin(bool write = true);
     void commit();
+    // Coordinator startup/admission only: remember a committed queue snapshot.
+    std::pair<std::int64_t, std::int64_t> observe_queue_usage();
     std::string identity();
     std::string new_id();
     json project(const std::string &project);

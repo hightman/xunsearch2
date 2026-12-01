@@ -455,6 +455,7 @@ Reply execute(const Config &config, const Request &request) {
             const auto ticket = config.runtime->advance();
             fs::rename(project_directory(config.root, project),
                        config.root / "projects" / (".deleted-" + store.identity()));
+            prune_queue_snapshots(config.root);
             sync_directory(config.root / "projects");
             config.runtime->publish(ticket);
             return Reply::data(200, {{"name", project}, {"deleted", true}});

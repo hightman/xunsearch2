@@ -431,6 +431,7 @@ class Imports {
                     }
                 }
                 if (std::chrono::steady_clock::now() >= next_cleanup) {
+                    prune_queue_snapshots(config_.root);
                     bool idle = false;
                     if (cleaning_.compare_exchange_strong(idle, true)) {
                         if (!cleaner_.submit(
@@ -987,6 +988,7 @@ int run_coordinator(const Config &config, int listener, int ready_fd) {
             directory.touch("publish.lock");
             ProjectGate gate(directory, true);
             Store store(project_directory(config.root, project));
+            store.observe_queue_usage();
             store.identity();
             store.project(project);
             for (const auto &db : store.databases(project)) {

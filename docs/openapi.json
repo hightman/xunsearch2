@@ -2474,7 +2474,8 @@
           "accepted",
           "sequence"
         ],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "202 表示已持久入队，不保证已可检索。持久队列受全服务条数/字节预算限制；其他项目元数据不可读时保留同一物理身份的已知占用。协调进程重启后未知且不可读的占用返回 503/write_budget_unknown，需修复或移除该项目；不将其视为零占用。"
       },
       "Error": {
         "type": "object",

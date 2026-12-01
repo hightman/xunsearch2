@@ -3338,6 +3338,193 @@ class ProjectAuthorization(unittest.TestCase):
         for role, result in results:self.assertEqual([h['id'] for h in result['hits']], [role])
 
 
+class QueueBudgetIsolation(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='xs2-budget-')
+        self.addCleanup(self.temp.cleanup)
+        self.locks = []
+        self.service = Service(self.temp.name)
+        self.addCleanup(self.finish)
+        for project in ['bad', 'good']:
+            self.service.request('PUT', '/api/v1/projects/' + project, {'fields': FIELDS}, 201)
+            lock = (self.path(project) / 'db.import.lock').open('r+b')
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.locks.append(lock)
+
+    def finish(self):
+        try:self.service.stop()
+        finally:
+            for lock in self.locks:lock.close()
+
+    def path(self, project='bad'):
+        return Path(self.temp.name) / 'projects' / project
+
+    def put(self, key, *, project='good', body=None, expected=202):
+        return self.service.request('PUT', '/api/v1/projects/' + project + '/documents/' + key,
+                                    body or {'title': key}, expected)
+
+    def seed_count(self, count):
+        with self.service.metadata(self.path() / 'metadata.sqlite3') as db:
+            db.execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?) "
+                       "INSERT INTO queue(project,db,generation,kind,payload,schema) "
+                       "SELECT 'bad','db',1,'init','{}',schema FROM n,projects", (count,))
+            db.execute("UPDATE databases SET accepted=(SELECT max(id) FROM queue) WHERE name='db'")
+
+    def test_known_failed_project_keeps_count_reserved_and_other_writes_progress(self):
+        self.seed_count(9998)
+        self.put('prime')
+        metadata = self.path() / 'metadata.sqlite3'
+        mode = metadata.stat().st_mode
+        metadata.chmod(0)
+        try:
+            self.put('last')
+            rejected = self.put('full', expected=503)
+            self.assertEqual(rejected['error']['code'], 'write_queue_full')
+            self.assertEqual(self.service.request('GET', '/health/live')['status'], 'live')
+            self.service.request('POST', '/api/v1/projects/good/search', {'limit': 0})
+        finally:metadata.chmod(mode)
+        with self.service.metadata(self.path('good') / 'metadata.sqlite3') as db:
+            self.assertEqual(db.execute('SELECT count FROM queue_usage').fetchone()[0], 2)
+
+    def test_known_failed_project_keeps_byte_budget_reserved(self):
+        payload = '"' + 'x' * (64 * 1024 * 1024 - 250000) + '"'
+        with self.service.metadata(self.path() / 'metadata.sqlite3') as db:
+            db.execute("INSERT INTO queue(project,db,generation,kind,payload,schema) VALUES('bad','db',1,'init',?,'{}')", (payload,))
+            db.execute("UPDATE databases SET accepted=(SELECT max(id) FROM queue) WHERE name='db'")
+        self.put('prime')
+        metadata = self.path() / 'metadata.sqlite3'
+        mode = metadata.stat().st_mode
+        metadata.chmod(0)
+        try:
+            self.put('large-one', body={'body': 'y' * 100000})
+            self.put('large-two', body={'body': 'y' * 100000})
+            rejected = self.put('large-three', body={'body': 'y' * 100000}, expected=503)
+            self.assertEqual(rejected['error']['code'], 'write_queue_full')
+        finally:metadata.chmod(mode)
+
+    def test_restart_requires_known_usage_and_recovers_after_repair(self):
+        self.put('bad-pending', project='bad')
+        self.put('prime')
+        metadata = self.path() / 'metadata.sqlite3'
+        mode = metadata.stat().st_mode
+        metadata.chmod(0)
+        try:
+            self.put('known-before-restart')
+            self.service.stop()
+            self.service = Service(self.temp.name)
+            rejected = self.put('unknown-after-restart', expected=503)
+            self.assertEqual(rejected['error']['code'], 'write_budget_unknown')
+            self.assertEqual(self.service.request('GET', '/health/live')['status'], 'live')
+            self.service.request('POST', '/api/v1/projects/good/search', {})
+        finally:metadata.chmod(mode)
+        self.put('repaired')
+
+    def test_directory_replacement_cannot_reuse_previous_instance_snapshot(self):
+        self.put('prime')
+        original = self.path().with_name('.held-bad')
+        self.path().rename(original)
+        self.path().mkdir()
+        (self.path() / 'metadata.sqlite3').write_bytes(b'not a database')
+        try:
+            rejected = self.put('unknown-instance', expected=503)
+            self.assertEqual(rejected['error']['code'], 'write_budget_unknown')
+        finally:
+            shutil.rmtree(self.path())
+            original.rename(self.path())
+        self.put('restored-instance')
+        # Replacing only metadata must also invalidate the remembered identity.
+        metadata = self.path() / 'metadata.sqlite3'
+        held = self.path() / '.held-metadata.sqlite3'
+        metadata.rename(held)
+        metadata.write_bytes(b'not a database')
+        try:
+            rejected = self.put('unknown-metadata', expected=503)
+            self.assertEqual(rejected['error']['code'], 'write_budget_unknown')
+        finally:
+            metadata.unlink()
+            held.rename(metadata)
+        self.put('restored-metadata')
+
+    def test_bounded_identity_cache_does_not_limit_normal_project_count(self):
+        # More healthy projects than the identity-pin cache remain usable. An
+        # unavailable, evicted project has unknown usage rather than a zero charge.
+        with (self.path() / 'publish.lock').open('r+b') as gate:
+            # Avoid a background metadata transaction refreshing this entry
+            # between admission's deterministic scan and the fault injection.
+            fcntl.flock(gate, fcntl.LOCK_EX)
+            minimal = [{'name': 'id', 'type': 'id'}]
+            for i in range(128):
+                self.service.request('PUT', f'/api/v1/projects/cache-{i:03}', {'fields': minimal}, 201)
+            self.put('prime-all-projects')
+            metadata = self.path() / 'metadata.sqlite3'
+            mode = metadata.stat().st_mode
+            metadata.chmod(0)
+            try:
+                self.assertEqual(self.put('evicted-unknown', expected=503)['error']['code'], 'write_budget_unknown')
+            finally:metadata.chmod(mode)
+            self.put('all-healthy-again')
+
+    def test_background_cleanup_releases_removed_project_snapshot_without_new_writes(self):
+        self.put('prime')
+        metadata = self.path() / 'metadata.sqlite3'
+        with self.service.metadata(metadata) as db:db.execute('UPDATE queue_usage SET count=-1')
+        removed = self.path().with_name('.removed-bad')
+        self.path().rename(removed)
+        try:
+            # No new admissions run while the periodic maintenance purges the pin.
+            time.sleep(2.2)
+        finally:removed.rename(self.path())
+        self.assertEqual(self.put('returned-invalid', expected=503)['error']['code'], 'write_budget_unknown')
+        with self.service.metadata(metadata) as db:db.execute('UPDATE queue_usage SET count=0')
+        self.put('repaired')
+
+    def test_failed_transaction_reservation_is_conservative_then_reconciled(self):
+        self.seed_count(9999)
+        with self.service.metadata(self.path() / 'metadata.sqlite3') as db:
+            db.execute("CREATE TRIGGER fail_admission BEFORE UPDATE OF accepted ON databases "
+                       "BEGIN SELECT RAISE(ABORT,'test rollback'); END")
+        self.put('rolled-back', project='bad', expected=500)
+        with self.service.metadata(self.path() / 'metadata.sqlite3') as db:
+            self.assertEqual(db.execute('SELECT count FROM queue_usage').fetchone()[0], 9999)
+        metadata = self.path() / 'metadata.sqlite3'
+        mode = metadata.stat().st_mode
+        metadata.chmod(0)
+        try:
+            req = urllib.request.Request(f'http://127.0.0.1:{self.service.port}/api/v1/projects/good/documents/conservative-last',
+                                         b'{"title":"last"}', {'Content-Type':'application/json'}, method='PUT')
+            try:response = urllib.request.urlopen(req, timeout=5)
+            except urllib.error.HTTPError as error:response = error
+            with response:
+                status, result = response.status, json.load(response)
+            # A background metadata transaction may already have reconciled the
+            # rollback. Either retain its extra reservation, or admit only one.
+            self.assertIn(status, [202, 503])
+            if status == 503:self.assertEqual(result['error']['code'], 'write_queue_full')
+            else:self.assertEqual(self.put('full-after-reconciled', expected=503)['error']['code'], 'write_queue_full')
+        finally:metadata.chmod(mode)
+        with self.service.metadata(metadata) as db:db.execute('DROP TRIGGER fail_admission')
+        self.put('reconciled-last', expected=202 if status == 503 else 503)
+
+    def test_invalid_usage_cannot_reduce_reservation_and_removed_project_releases_it(self):
+        self.seed_count(9998)
+        self.put('prime')
+        metadata = self.path() / 'metadata.sqlite3'
+        with self.service.metadata(metadata) as db:db.execute('UPDATE queue_usage SET count=-1,bytes=-1')
+        self.put('last')
+        self.assertEqual(self.put('full', expected=503)['error']['code'], 'write_queue_full')
+        removed = self.path().with_name('.removed-bad')
+        self.path().rename(removed)
+        try:
+            self.put('released')
+        finally:removed.rename(self.path())
+        # The directory disappeared from discovery, so the old snapshot was purged.
+        self.assertEqual(self.put('returned-invalid', expected=503)['error']['code'], 'write_budget_unknown')
+        with self.service.metadata(metadata) as db:
+            db.execute('UPDATE queue_usage SET count=(SELECT count(*) FROM queue),'
+                       'bytes=(SELECT coalesce(sum(length(CAST(payload AS BLOB))+length(CAST(schema AS BLOB))),0) FROM queue)')
+        self.assertEqual(self.put('repaired-still-full', expected=503)['error']['code'], 'write_queue_full')
+
+
 class Capacity(unittest.TestCase):
     def test_bounded_control_queue_and_query_isolation(self):
         with tempfile.TemporaryDirectory(prefix="xs2-capacity-") as root:
