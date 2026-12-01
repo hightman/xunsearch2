@@ -242,6 +242,11 @@ curl -X DELETE http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code>
 <h3>排序、分页与计数</h3>
 <pre><code>{"query":"","sort":{"field":"price","order":"asc"},"limit":10,"offset":0}</code></pre>
 <p>sort 要求 sortable=true。默认按相关性，指定字段后按有序值排序、同值再按相关性；order 默认 asc，可用 desc。缺失值没有业务专用的“总在最后”规则。limit 默认 10，范围 0～100；offset 默认 0，范围 0～10000。total 提供 estimated/lower_bound/upper_bound，不承诺估计值总是精确计数。</p>
+<h3>按字段折叠重复类别</h3>
+<p class="api-row"><a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a></p>
+<pre><code>{"query":"手机","collapse":{"field":"category","max":1},"sort":{"field":"price","order":"asc"}}</code></pre>
+<p>collapse.field 要求 sortable=true，可为字符串或 numeric；max 默认 1，范围 1～100。对满足 query 与 filters 的整体结果分组，按本次排序保留每组最靠前的记录，再分页。未设 sort 时按相关性选择；联合 db/db_a 后统一折叠。缺失或 null 不互相折叠，每篇独立保留；空字符串是一个实际分组。numeric 使用有序比较值分组，1 与 1.0 属于同组。</p>
+<p>开启后 total 表示折叠后保留记录数量的估算及上下界，顶层 collapse.uncollapsed_total 提供折叠前的 estimated/lower_bound/upper_bound。每条 hits[].collapse.others_lower_bound 表示同键至少还有多少其他匹配；0 不代表没有其他匹配，也不能将其加 1 当作精确组大小。每组允许保留多篇时，它也不是额外保留篇数。若需普通检索结果，省略 collapse 即可。</p>
 <p>检索自动联合项目主索引和有效归档，排除内部日志与未发布的重建索引，不接受 databases 选库参数。待处理写入不会阻塞查询。</p></section>
 <section id="synonyms"><h2><small>11</small>全局同义词</h2>
 <p>同义词是项目级的全局词表，维护时不指定字段、不添加内部 prefix。检索默认对普通查询与字段查询启用；例如“手机 → 移动电话”同时适用于 <code>手机</code> 与 <code>title:手机</code>，后者的扩展词仍只查 title。主键查询和 filters 不扩展。</p>

@@ -1327,6 +1327,75 @@ class Integration(unittest.TestCase):
         self.assertEqual(len(self.query("失败后重试")["hits"]), 1)
 
 
+class ResultFeatures(unittest.TestCase):
+    setUp = Integration.setUp
+    status = Integration.status
+    wait = Integration.wait
+    put = Integration.put
+    query = Integration.query
+    seed_internal = Integration.seed_internal
+    canonical_schema = Integration.canonical_schema
+
+    def seed_groups(self):
+        self.service.request('POST', self.base + '/documents', [
+            {'id': 'a1', 'title': 'common', 'tag': 'A', 'price': 1},
+            {'id': 'a2', 'title': 'common', 'tag': 'A', 'price': 2},
+            {'id': 'b1', 'title': 'common', 'tag': 'B', 'price': 3},
+            {'id': 'b2', 'title': 'common', 'tag': 'B', 'price': 4},
+            {'id': 'e1', 'title': 'common', 'tag': '', 'price': 5},
+            {'id': 'e2', 'title': 'common', 'tag': '', 'price': 6},
+            {'id': 'm1', 'title': 'common', 'price': 7},
+            {'id': 'm2', 'title': 'common', 'tag': None, 'price': 8}], 202)
+        self.wait()
+
+    def test_collapse_groups_empty_and_missing_values_with_sorting_and_paging(self):
+        self.seed_groups()
+        body = {'query': 'common', 'collapse': {'field': 'tag'},
+                'sort': {'field': 'price', 'order': 'desc'}, 'limit': 100}
+        result = self.service.request('POST', self.base + '/search', body)
+        self.assertEqual([h['id'] for h in result['hits']], ['m2', 'm1', 'e2', 'b2', 'a2'])
+        self.assertEqual(result['collapse']['max'], 1)
+        self.assertEqual(result['collapse']['uncollapsed_total']['estimated'], 8)
+        self.assertTrue(all(h['collapse']['others_lower_bound'] >= 0 for h in result['hits']))
+        page = self.service.request('POST', self.base + '/search', {**body, 'offset': 2, 'limit': 2})
+        self.assertEqual([h['id'] for h in page['hits']], ['e2', 'b2'])
+        two = self.service.request('POST', self.base + '/search', {**body, 'collapse': {'field': 'tag', 'max': 2}})
+        self.assertEqual(len(two['hits']), 8)
+        raw = self.query('common', limit=100)
+        self.assertNotIn('collapse', raw)
+        self.assertTrue(all('collapse' not in h for h in raw['hits']))
+
+    def test_collapse_joint_archive_and_delta_tracks_updates_and_deletions(self):
+        self.seed_internal('db_a', [{'id': 'old', 'title': 'common', 'tag': 'same', 'price': 10}])
+        self.put('live', {'title': 'common', 'tag': 'same', 'price': 20})
+        self.wait()
+        body = {'query': 'common', 'collapse': {'field': 'tag'}, 'sort': {'field': 'price', 'order': 'desc'}}
+        self.assertEqual([h['id'] for h in self.service.request('POST', self.base + '/search', body)['hits']], ['live'])
+        self.put('old', {'title': 'common', 'tag': 'same', 'price': 30})
+        self.service.request('DELETE', self.base + '/documents/live', expected=202)
+        self.wait()
+        self.assertEqual([h['id'] for h in self.service.request('POST', self.base + '/search', body)['hits']], ['old'])
+
+    def test_numeric_collapse_filters_and_count_only(self):
+        self.service.request('POST', self.base + '/documents', [
+            {'id': 'one', 'title': 'common', 'price': 1},
+            {'id': 'float', 'title': 'common', 'price': 1.0},
+            {'id': 'two', 'title': 'common', 'price': 2}], 202)
+        self.wait()
+        result = self.query('common', collapse={'field': 'price'}, filters=[{'field': 'price', 'from': 1}])
+        self.assertEqual(len(result['hits']), 2)
+        count = self.query('common', collapse={'field': 'price'}, limit=0)
+        self.assertEqual(count['hits'], [])
+        self.assertIn('uncollapsed_total', count['collapse'])
+
+    def test_collapse_validation(self):
+        for option in [None, False, {}, {'field': 'id'}, {'field': 'title'}, {'field': 'missing'},
+                       {'field': 'tag', 'max': 0}, {'field': 'tag', 'max': 101},
+                       {'field': 'tag', 'max': True}, {'field': 'tag', 'max': 1.5},
+                       {'field': 'tag', 'other': 1}]:
+            self.service.request('POST', self.base + '/search', {'collapse': option}, 400)
+
+
 class Candidates(unittest.TestCase):
     setUp = Integration.setUp
     status = Integration.status

@@ -334,7 +334,7 @@
           "检索"
         ],
         "operationId": "searchProject",
-        "description": " 成功有命中的首页且 limit>0 时自动记录净化搜索字；limit=0、翻页、空查询及仅字段条件不计次。日志异步写入，不增加搜索接口的持久化等待。"
+        "description": " 成功有命中的首页且 limit>0 时自动记录净化搜索字；limit=0、翻页、空查询及仅字段条件不计次。日志异步写入，不增加搜索接口的持久化等待。 可通过 collapse 按 sortable 字段分组保留代表结果。启用时 total 是折叠后数量估算，collapse.uncollapsed_total 是折叠前估算；每条命中的 collapse.others_lower_bound 是同键其他匹配的下界，不是精确组大小。"
       }
     },
     "/api/v1/projects/{project}/status": {
@@ -2258,6 +2258,9 @@
             "maximum": 10,
             "default": 0.8,
             "description": "扩展词评分倍率，原词保持 1。0 仍召回，1 为相同倍率；与字段 weight、SCWS2 补词独立。不保证原词文档总排在扩展词之前。"
+          },
+          "collapse": {
+            "$ref": "#/components/schemas/Collapse"
           }
         },
         "required": [],
@@ -3114,6 +3117,25 @@
           "incremental_pending": {
             "type": "boolean",
             "description": "已请求增量刷新，等待后台安排。"
+          }
+        }
+      },
+      "Collapse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "field"
+        ],
+        "description": "按 sortable 字段折叠整个查询结果，排序后每组最多保留 max 篇；缺失/null 不折叠，空字符串单独成组。",
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "max": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 1
           }
         }
       }

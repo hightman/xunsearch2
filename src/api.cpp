@@ -564,8 +564,8 @@ Reply execute(const Config &config, const Request &request) {
         }
         if (path.size() == 5 && path[4] == "search" && method == "POST") {
             auto body = body_json(request);
-            keys(body,
-                 {"query", "limit", "offset", "filters", "sort", "synonyms", "synonym_weight"});
+            keys(body, {"query", "limit", "offset", "filters", "sort", "synonyms", "synonym_weight",
+                        "collapse"});
             store.begin(false);
             auto schema = store.project(project);
             auto selected = store.search_indexes(project);

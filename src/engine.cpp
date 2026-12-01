@@ -781,7 +781,8 @@ int publish_index(const fs::path &root, const std::string &project, const std::s
 }
 json search(const fs::path &root, const std::string &project, const json &schema,
             const json &databases, const json &body, std::string *log_text) {
-    keys(body, {"query", "limit", "offset", "filters", "sort", "synonyms", "synonym_weight"});
+    keys(body,
+         {"query", "limit", "offset", "filters", "sort", "synonyms", "synonym_weight", "collapse"});
     SynonymOptions synonyms(body);
     std::string text = body.value("query", std::string());
     require(text.size() <= 4096, "query exceeds 4096 bytes");
@@ -880,6 +881,21 @@ json search(const fs::path &root, const std::string &project, const json &schema
         require(order == "asc" || order == "desc", "sort.order must be asc or desc");
         enquire.set_sort_by_value_then_relevance(field.vno, order == "desc");
     }
+    const Field *collapse_field = nullptr;
+    int collapse_max = 1;
+    if (body.contains("collapse")) {
+        const auto &option = body["collapse"];
+        keys(option, {"field", "max"});
+        collapse_field = &plan->at(str(option, "field"));
+        require(collapse_field->sortable,
+                "Collapsing requires sortable=true: " + collapse_field->name);
+        if (option.contains("max")) {
+            require(option["max"].is_number_integer() && option["max"] >= 1 && option["max"] <= 100,
+                    "collapse.max must be between 1 and 100");
+            collapse_max = option["max"].get<int>();
+        }
+        enquire.set_collapse_key(collapse_field->vno, collapse_max);
+    }
     enquire.set_query(query);
     auto matches = enquire.get_mset(offset, limit);
     json hits = json::array();
@@ -889,6 +905,8 @@ json search(const fs::path &root, const std::string &project, const json &schema
         json hit = {{"id", data["id"]},
                     {"weight", it.get_weight()},
                     {"fields", stored_fields(data, schema)}};
+        if (collapse_field)
+            hit["collapse"] = {{"others_lower_bound", it.get_collapse_count()}};
         bytes += hit.dump().size();
         if (bytes > 4 * 1024 * 1024)
             throw Error(413, "result_too_large", "Result exceeds 4 MiB; reduce limit");
@@ -944,13 +962,21 @@ json search(const fs::path &root, const std::string &project, const json &schema
             // Diagnostics/statistics must not change a successful business query response.
         }
     }
-    return {{"hits", hits},
-            {"total",
-             {{"estimated", matches.get_matches_estimated()},
-              {"lower_bound", matches.get_matches_lower_bound()},
-              {"upper_bound", matches.get_matches_upper_bound()}}},
-            {"offset", offset},
-            {"limit", limit}};
+    json result = {{"hits", hits},
+                   {"total",
+                    {{"estimated", matches.get_matches_estimated()},
+                     {"lower_bound", matches.get_matches_lower_bound()},
+                     {"upper_bound", matches.get_matches_upper_bound()}}},
+                   {"offset", offset},
+                   {"limit", limit}};
+    if (collapse_field)
+        result["collapse"] = {{"field", collapse_field->name},
+                              {"max", collapse_max},
+                              {"uncollapsed_total",
+                               {{"estimated", matches.get_uncollapsed_matches_estimated()},
+                                {"lower_bound", matches.get_uncollapsed_matches_lower_bound()},
+                                {"upper_bound", matches.get_uncollapsed_matches_upper_bound()}}}};
+    return result;
 }
 Reply read_synonyms(const fs::path &root, const std::string &project, const json &states,
                     const json &options, bool export_text) {
