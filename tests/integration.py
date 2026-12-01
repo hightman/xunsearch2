@@ -1396,6 +1396,126 @@ class ResultFeatures(unittest.TestCase):
             self.service.request('POST', self.base + '/search', {'collapse': option}, 400)
 
 
+class Facets(unittest.TestCase):
+    setUp = Integration.setUp
+    status = Integration.status
+    wait = Integration.wait
+    put = Integration.put
+    query = Integration.query
+    seed_internal = Integration.seed_internal
+    canonical_schema = Integration.canonical_schema
+    seed_groups = ResultFeatures.seed_groups
+
+    def test_exact_values_missing_filters_and_result_limit(self):
+        self.seed_groups()
+        result = self.query('common', limit=0, facets={'fields': ['tag', 'price'], 'exact': True, 'limit': 2})
+        stats = result['facets']
+        self.assertEqual(result['hits'], [])
+        self.assertTrue(stats['exact'])
+        self.assertEqual(stats['checked'], 8)
+        self.assertNotIn('budget', stats)
+        self.assertEqual(stats['fields']['tag'], {'items': [{'value': '', 'count': 2}, {'value': 'A', 'count': 2}], 'missing': 2, 'distinct': 3, 'truncated': True})
+        self.assertEqual(stats['fields']['price']['items'], [{'value': 1, 'count': 1}, {'value': 2, 'count': 1}])
+        filtered = self.query('common', limit=0, filters=[{'field': 'price', 'from': 5}], facets={'fields': ['tag'], 'exact': True})['facets']
+        self.assertEqual(filtered['checked'], 4)
+        self.assertEqual(filtered['fields']['tag']['items'], [{'value': '', 'count': 2}])
+        self.assertEqual(filtered['fields']['tag']['missing'], 2)
+        self.assertNotIn('facets', self.query())
+        self.assertEqual(self.service.request('POST', self.base + '/hot', {})['items'], [])
+
+    def test_default_and_bounded_counts_are_explicit(self):
+        self.seed_groups()
+        limited = self.query('common', limit=100, facets={'fields': ['tag'], 'budget': 1})['facets']
+        self.assertEqual(limited['checked'], 1)
+        self.assertFalse(limited['exact'])
+        self.assertEqual(limited['budget'], 1)
+        field = limited['fields']['tag']
+        self.assertEqual(sum(i['count'] for i in field['items']) + field['missing'], 1)
+        default = self.query('common', facets={'fields': ['tag']})['facets']
+        self.assertTrue(default['exact'])
+        self.assertEqual((default['budget'], default['checked']), (10000, 8))
+        empty = self.query('nohit', facets={'fields': ['tag'], 'exact': True})['facets']
+        self.assertTrue(empty['exact'])
+        self.assertEqual(empty['checked'], 0)
+        self.assertEqual(empty['fields']['tag']['items'], [])
+
+    def test_facets_count_before_collapse_and_ignore_page(self):
+        self.seed_groups()
+        result = self.query('common', limit=1, offset=1, collapse={'field': 'tag'}, facets={'fields': ['tag'], 'exact': True})
+        self.assertEqual(len(result['hits']), 1)
+        self.assertEqual(result['facets']['checked'], 8)
+        self.assertEqual(result['facets']['fields']['tag']['items'], [{'value': '', 'count': 2}, {'value': 'A', 'count': 2}, {'value': 'B', 'count': 2}])
+
+    def test_joint_archive_delta_updates_and_deletions(self):
+        self.seed_internal('db_a', [{'id': 'old', 'title': 'common', 'tag': 'old'}])
+        self.put('live', {'title': 'common', 'tag': 'live'})
+        self.wait()
+        option = {'fields': ['tag'], 'exact': True}
+        self.assertEqual(self.query('common', facets=option)['facets']['checked'], 2)
+        self.put('old', {'title': 'common', 'tag': 'live'})
+        self.wait()
+        self.assertEqual(self.query('common', facets=option)['facets']['fields']['tag']['items'], [{'value': 'live', 'count': 2}])
+        self.service.request('DELETE', self.base + '/documents/live', expected=202)
+        self.wait()
+        self.assertEqual(self.query('common', facets=option)['facets']['fields']['tag']['items'], [{'value': 'live', 'count': 1}])
+
+    def test_validation_does_not_poison_search(self):
+        invalid = [None, False, {}, {'fields': []}, {'fields': 'tag'}, {'fields': [1]},
+                   {'fields': ['id']}, {'fields': ['title']}, {'fields': ['missing']},
+                   {'fields': ['tag', 'tag']}, {'fields': ['tag'] * 9}]
+        invalid += [{'fields': ['tag'], **extra} for extra in [
+            {'limit': 0}, {'limit': 101}, {'limit': True}, {'limit': 1.2},
+            {'budget': 0}, {'budget': 100001}, {'budget': True}, {'budget': 1.1},
+            {'exact': 1}, {'exact': True, 'budget': 100}, {'unknown': 1}]]
+        for option in invalid:
+            self.service.request('POST', self.base + '/search', {'facets': option}, 400)
+        self.assertEqual(self.query()['hits'], [])
+
+    def test_high_cardinality_is_bounded_and_recovers(self):
+        for start in range(0, 10001, 500):
+            docs = [{'id': str(i), 'title': 'common', 'price': i} for i in range(start, min(10001, start + 500))]
+            self.service.request('POST', self.base + '/documents', docs, 202)
+        self.wait()
+        self.service.request('POST', self.base + '/search', {'query': 'common', 'limit': 0, 'facets': {'fields': ['price'], 'exact': True}}, 413)
+        default = self.query('common', limit=0, facets={'fields': ['price']})['facets']
+        self.assertEqual((default['checked'], default['exact']), (10000, False))
+        stats = self.query('common', limit=0, facets={'fields': ['price'], 'budget': 10})['facets']
+        self.assertEqual(stats['checked'], 10)
+        self.assertFalse(stats['exact'])
+        self.assertEqual(len(self.query(limit=1)['hits']), 1)
+
+    def test_concurrent_collectors_keep_request_state_separate(self):
+        self.seed_groups()
+        def collect(i):
+            option = {'fields': ['price'], 'exact': True} if i % 2 else {'fields': ['tag'], 'budget': 1}
+            return i, self.query('common', limit=0, facets=option)['facets']
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(collect, range(32)))
+        for i, stats in results:
+            self.assertEqual(stats['checked'], 8 if i % 2 else 1)
+            self.assertEqual(stats['exact'], bool(i % 2))
+            self.assertEqual(set(stats['fields']), {'price'} if i % 2 else {'tag'})
+        self.assertEqual(self.service.request('POST', self.base + '/hot', {})['items'], [])
+
+    def test_value_memory_and_response_limits_are_separate(self):
+        self.service.request('PUT', self.base, {'fields': FIELDS + [{'name': 'group', 'sortable': True}]})
+        for i in range(34):
+            value = 'x' * (256 * 1024 - 10) + f'{i:010d}'
+            self.put(str(i), {'title': 'common', 'price': i, 'group': value})
+        self.wait()
+        body = {'query': 'common', 'limit': 0, 'facets': {'fields': ['group'], 'exact': True, 'limit': 100}}
+        error = self.service.request('POST', self.base + '/search', body, 413)
+        self.assertEqual(error['error']['code'], 'facets_too_large')
+        body['filters'] = [{'field': 'price', 'to': 19}]
+        error = self.service.request('POST', self.base + '/search', body, 413)
+        self.assertEqual(error['error']['code'], 'result_too_large')
+        body['facets']['limit'] = 1
+        result = self.service.request('POST', self.base + '/search', body)['facets']
+        self.assertEqual((result['checked'], result['exact']), (20, True))
+        self.assertEqual(len(result['fields']['group']['items']), 1)
+        self.assertTrue(result['fields']['group']['truncated'])
+
+
 class Candidates(unittest.TestCase):
     setUp = Integration.setUp
     status = Integration.status

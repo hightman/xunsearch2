@@ -251,7 +251,12 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object"
+                  "type": "object",
+                  "properties": {
+                    "facets": {
+                      "$ref": "#/components/schemas/FacetResult"
+                    }
+                  }
                 }
               }
             }
@@ -334,7 +339,7 @@
           "检索"
         ],
         "operationId": "searchProject",
-        "description": " 成功有命中的首页且 limit>0 时自动记录净化搜索字；limit=0、翻页、空查询及仅字段条件不计次。日志异步写入，不增加搜索接口的持久化等待。 可通过 collapse 按 sortable 字段分组保留代表结果。启用时 total 是折叠后数量估算，collapse.uncollapsed_total 是折叠前估算；每条命中的 collapse.others_lower_bound 是同键其他匹配的下界，不是精确组大小。"
+        "description": " 成功有命中的首页且 limit>0 时自动记录净化搜索字；limit=0、翻页、空查询及仅字段条件不计次。日志异步写入，不增加搜索接口的持久化等待。 可通过 collapse 按 sortable 字段分组保留代表结果。启用时 total 是折叠后数量估算，collapse.uncollapsed_total 是折叠前估算；每条命中的 collapse.others_lower_bound 是同键其他匹配的下界，不是精确组大小。 facets 支持字段分类，最多 8 个 sortable 字段；默认预算 10000 文档，显式 exact=true 全量计数。合计最多 10000 个不同字段值、8 MiB 分类值，超限返回 413/facets_too_large。"
       }
     },
     "/api/v1/projects/{project}/status": {
@@ -2261,6 +2266,9 @@
           },
           "collapse": {
             "$ref": "#/components/schemas/Collapse"
+          },
+          "facets": {
+            "$ref": "#/components/schemas/Facets"
           }
         },
         "required": [],
@@ -3136,6 +3144,117 @@
             "minimum": 1,
             "maximum": 100,
             "default": 1
+          }
+        }
+      },
+      "Facets": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "fields"
+        ],
+        "description": "对 query+filters 的匹配文档按 sortable 字段分类，折叠和分页前计数。默认有预算；exact=true 时不接受 budget。",
+        "properties": {
+          "fields": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "uniqueItems": true,
+            "items": {
+              "type": "string"
+            }
+          },
+          "limit": {
+            "type": "integer",
+            "default": 10,
+            "minimum": 1,
+            "maximum": 100,
+            "description": "每个字段返回的分类数。"
+          },
+          "exact": {
+            "type": "boolean",
+            "default": false
+          },
+          "budget": {
+            "type": "integer",
+            "default": 10000,
+            "minimum": 1,
+            "maximum": 100000,
+            "description": "最多参与聚合的匹配文档数，仅预算模式使用。"
+          }
+        }
+      },
+      "FacetFieldResult": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "value",
+                "count"
+              ],
+              "properties": {
+                "value": {
+                  "oneOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "count": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "missing": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "已统计文档中缺失/null 的数量。"
+          },
+          "distinct": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "已统计文档中观察到的非缺失类别数。"
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "观察到的类别超过返回 limit。"
+          }
+        }
+      },
+      "FacetResult": {
+        "type": "object",
+        "required": [
+          "checked",
+          "exact",
+          "fields"
+        ],
+        "description": "exact=false 时 count/missing/distinct 是已统计部分的计数或下界，不外推为估算总数；分类排名也只基于已统计部分。",
+        "properties": {
+          "checked": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "exact": {
+            "type": "boolean",
+            "description": "是否覆盖全部匹配；预算模式在小结果集上也可为 true。"
+          },
+          "budget": {
+            "type": "integer",
+            "description": "预算模式的文档上限；请求全量精确时省略。"
+          },
+          "fields": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FacetFieldResult"
+            }
           }
         }
       }

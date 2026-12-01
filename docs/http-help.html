@@ -247,6 +247,20 @@ curl -X DELETE http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code>
 <pre><code>{"query":"手机","collapse":{"field":"category","max":1},"sort":{"field":"price","order":"asc"}}</code></pre>
 <p>collapse.field 要求 sortable=true，可为字符串或 numeric；max 默认 1，范围 1～100。对满足 query 与 filters 的整体结果分组，按本次排序保留每组最靠前的记录，再分页。未设 sort 时按相关性选择；联合 db/db_a 后统一折叠。缺失或 null 不互相折叠，每篇独立保留；空字符串是一个实际分组。numeric 使用有序比较值分组，1 与 1.0 属于同组。</p>
 <p>开启后 total 表示折叠后保留记录数量的估算及上下界，顶层 collapse.uncollapsed_total 提供折叠前的 estimated/lower_bound/upper_bound。每条 hits[].collapse.others_lower_bound 表示同键至少还有多少其他匹配；0 不代表没有其他匹配，也不能将其加 1 当作精确组大小。每组允许保留多篇时，它也不是额外保留篇数。若需普通检索结果，省略 collapse 即可。</p>
+<h3>字段分类统计（Facets）</h3>
+<p class="api-row"><a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a></p>
+<pre><code>{"query":"手机","facets":{"fields":["category","price"],"limit":10}}
+{"query":"手机","limit":0,"facets":{"fields":["category"],"exact":true}}</code></pre>
+<p>facets.fields 接受 1～8 个不重复的 sortable 字段，string 和 numeric 均可；与是否做全文/字段索引无关。每个字段按有序原值分组：字符串区分大小写，空字符串单独一类；缺失与 null 不进入分类项，合计到 missing。numeric 按内部 double 比较值分组，1 与 1.0 同类；分类值按比较数值返回，业务 hits.fields 仍保留提交原值。日期等字符串也可按原值分类。</p>
+<p>统计范围是 query 与全部 filters 的匹配文档，联合 db/db_a 后计算，在 collapse 和 offset/limit 之前进行。分类不会自动忽略自身字段的过滤条件。只需统计时可设搜索 limit=0，不返回命中文档，也不记搜索日志；正常返回命中的首页仍按原搜索规则计一次，不按分类项或统计文档数计次。</p>
+<h4>预算与精确性</h4>
+<p>默认 exact=false、budget=10000，最多将 1 万篇匹配文档纳入聚合；budget 可设 1～100000。响应 facets.checked 是实际聚合的文档数，facets.exact 表示是否覆盖全部匹配。小结果集在预算模式下也可 exact=true。需要全量时设 exact=true，此时不能同时提供 budget；服务将遍历全部匹配，耗时随结果集增大。</p>
+<p>exact=false 的响应只报告已统计部分：count 和 missing 为该部分的实际数量，也是全量的下界；distinct 为观察到的非缺失类别数，分类排名也只基于该部分。匹配器考察文档的顺序不等于分页结果顺序，且不是随机抽样；服务不将这些计数外推为总量估算。聚合预算限定额外统计量，业务匹配仍正常执行，不是查询计算的硬超时。</p>
+<pre><code>{"facets":{"checked":10000,"exact":false,"budget":10000,"fields":{
+  "category":{"items":[{"value":"数码","count":420}],"missing":12,"distinct":18,"truncated":true}
+}}}</code></pre>
+<p>每字段 limit 默认 10、范围 1～100；items 按 count 降序，同次数按原值升序。truncated 表示观察到的类别数超过返回 limit，与是否覆盖全量分开。即使 exact=true，也可能只返回 limit 项，但每项计数是全量精确值。零匹配返回 checked=0、exact=true、空 items。</p>
+<p>所有字段合计最多聚合 10000 个不同值、8 MiB 分类值，超限返回 413/facets_too_large；可缩小查询、减少字段或预算。结果整体最多 4 MiB，返回过大时减少命中数量或分类 limit。精确请求超过容量也明确报错，不悄悄退为部分统计。</p>
 <p>检索自动联合项目主索引和有效归档，排除内部日志与未发布的重建索引，不接受 databases 选库参数。待处理写入不会阻塞查询。</p></section>
 <section id="synonyms"><h2><small>11</small>全局同义词</h2>
 <p>同义词是项目级的全局词表，维护时不指定字段、不添加内部 prefix。检索默认对普通查询与字段查询启用；例如“手机 → 移动电话”同时适用于 <code>手机</code> 与 <code>title:手机</code>，后者的扩展词仍只查 title。主键查询和 filters 不扩展。</p>

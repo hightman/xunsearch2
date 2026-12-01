@@ -9,6 +9,7 @@
 #include "search_log.hpp"
 #include "candidates.hpp"
 #include "pinyin.hpp"
+#include "facets.hpp"
 #include <xapian.h>
 #include <sys/file.h>
 #include <fcntl.h>
@@ -781,8 +782,8 @@ int publish_index(const fs::path &root, const std::string &project, const std::s
 }
 json search(const fs::path &root, const std::string &project, const json &schema,
             const json &databases, const json &body, std::string *log_text) {
-    keys(body,
-         {"query", "limit", "offset", "filters", "sort", "synonyms", "synonym_weight", "collapse"});
+    keys(body, {"query", "limit", "offset", "filters", "sort", "synonyms", "synonym_weight",
+                "collapse", "facets"});
     SynonymOptions synonyms(body);
     std::string text = body.value("query", std::string());
     require(text.size() <= 4096, "query exceeds 4096 bytes");
@@ -871,7 +872,12 @@ json search(const fs::path &root, const std::string &project, const json &schema
             query = Xapian::Query(Xapian::Query::OP_FILTER, query, condition);
         }
     }
+    std::unique_ptr<FacetCollector> facets;
+    if (body.contains("facets"))
+        facets = std::make_unique<FacetCollector>(body["facets"], *plan);
     Xapian::Enquire enquire(combined);
+    if (facets)
+        enquire.add_matchspy(facets.get());
     enquire.set_query(query);
     if (body.contains("sort")) {
         keys(body["sort"], {"field", "order"});
@@ -897,7 +903,8 @@ json search(const fs::path &root, const std::string &project, const json &schema
         enquire.set_collapse_key(collapse_field->vno, collapse_max);
     }
     enquire.set_query(query);
-    auto matches = enquire.get_mset(offset, limit);
+    auto matches = enquire.get_mset(offset, limit,
+                                    facets ? facets->check_at_least(combined.get_doccount()) : 0);
     json hits = json::array();
     std::size_t bytes = 0;
     for (auto it = matches.begin(); it != matches.end(); ++it) {
@@ -976,6 +983,12 @@ json search(const fs::path &root, const std::string &project, const json &schema
                                {{"estimated", matches.get_uncollapsed_matches_estimated()},
                                 {"lower_bound", matches.get_uncollapsed_matches_lower_bound()},
                                 {"upper_bound", matches.get_uncollapsed_matches_upper_bound()}}}};
+    if (facets) {
+        result["facets"] = facets->result(matches);
+        if (result.dump().size() > 4 * 1024 * 1024)
+            throw Error(413, "result_too_large",
+                        "Result exceeds 4 MiB; reduce hits, facet limit or fields");
+    }
     return result;
 }
 Reply read_synonyms(const fs::path &root, const std::string &project, const json &states,
