@@ -286,7 +286,7 @@ json finish_publication(Store &store, const std::string &project, const std::str
             if (jobs.text(0) == "synonyms")
                 continue;
             ++discarded_operations;
-            if (jobs.text(0) == "upsert")
+            if (jobs.text(0) == "upsert" || jobs.text(0) == "delete_ids")
                 discarded_documents += json::parse(jobs.text(1)).size();
             else if (jobs.text(0) == "delete")
                 ++discarded_documents;

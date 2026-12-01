@@ -677,7 +677,8 @@ Reply execute(const Config &config, const Request &request) {
         }
         const bool single =
             path.size() == 6 && path[4] == "documents" && (method == "PUT" || method == "DELETE");
-        const bool batch = path.size() == 5 && path[4] == "documents" && method == "POST";
+        const bool batch =
+            path.size() == 5 && path[4] == "documents" && (method == "POST" || method == "DELETE");
         if (single || batch) {
             auto body = body_json(request);
             store.begin();
@@ -686,7 +687,35 @@ Reply execute(const Config &config, const Request &request) {
             writable(db);
             json payload = json::array();
             std::string kind = "upsert";
-            if (method == "DELETE") {
+            if (method == "DELETE" && !single) {
+                keys(body, {"ids", "field", "terms"});
+                const bool by_id = body.contains("ids");
+                require(by_id ? !body.contains("field") && !body.contains("terms")
+                              : body.contains("field") && body.contains("terms"),
+                        "Specify either ids or field and terms");
+                const auto &values = body[by_id ? "ids" : "terms"];
+                require(values.is_array() && !values.empty() && values.size() <= 500,
+                        "Deletion requires an array of 1..500 strings");
+                auto plan = field_plan(schema);
+                const Field *field = by_id ? nullptr : &plan->at(str(body, "field"));
+                require(!field || field->self(), "Term deletion requires index_field=true");
+                std::set<std::string> unique;
+                for (const auto &value : values) {
+                    require(value.is_string(), "Deletion selectors must be strings");
+                    auto text = value.get<std::string>();
+                    if (by_id || field->primary())
+                        valid_id(text);
+                    else
+                        valid_literal_term(text);
+                    if (!by_id)
+                        text = field->primary()
+                                   ? key_term(text)
+                                   : prefix(field->vno) + Xapian::Unicode::tolower(text);
+                    if (unique.insert(text).second)
+                        payload.push_back(std::move(text));
+                }
+                kind = by_id ? "delete_ids" : "delete_terms";
+            } else if (method == "DELETE") {
                 keys(body, {});
                 valid_id(path[5]);
                 payload = {{"id", path[5]}};

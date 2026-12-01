@@ -273,6 +273,33 @@ void check_positions(const Xapian::Query &query, const FieldPlan &plan) {
     for (unsigned i = 0; i < query.get_num_subqueries(); ++i)
         check_positions(query.get_subquery(i), plan);
 }
+// Snapshot a small posting-list chunk before mutating the writable database.
+// Reopening the iterator sees the remaining uncommitted postings without
+// retaining every matching document ID or a stale iterator across deletions.
+void erase_matching(Xapian::WritableDatabase &database, const std::string &term,
+                    CandidateChanges &changes, const std::function<bool()> &current) {
+    for (;;) {
+        if (!current())
+            throw std::runtime_error("Index owner or project was removed");
+        std::vector<Xapian::docid> ids;
+        {
+            auto posting = database.postlist_begin(term);
+            while (posting != database.postlist_end(term) && ids.size() < 512) {
+                ids.push_back(*posting);
+                ++posting;
+            }
+        }
+        for (auto id : ids) {
+            if (!current())
+                throw std::runtime_error("Index owner or project was removed");
+            if (changes.enabled && !changes.full)
+                changes.capture(database.get_document(id));
+            database.delete_document(id);
+        }
+        if (ids.size() < 512)
+            break;
+    }
+}
 struct IndexView {
     std::vector<Xapian::Database> indexes;
     Xapian::Database combined;
@@ -654,6 +681,15 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
                             archive->delete_document(term);
                         }
                         db.delete_document(term);
+                    } else if (k == "delete_ids" || k == "delete_terms") {
+                        auto alive = [&] { return getppid() == owner && directory.current(); };
+                        for (const auto &value : job["payload"]) {
+                            const auto literal = value.get<std::string>();
+                            const auto term = k == "delete_ids" ? key_term(literal) : literal;
+                            if (archive)
+                                erase_matching(*archive, term, changes, alive);
+                            erase_matching(db, term, changes, alive);
+                        }
                     } else if (k != "init")
                         throw std::runtime_error("Unknown queue operation");
                 }

@@ -500,11 +500,12 @@ json Store::project_status(const std::string &project, const Config &config) {
     return result;
 }
 PendingImport Store::pending(const std::string &project, const std::string &db) {
-    auto s = sql("SELECT count(*),coalesce(sum(documents),0),"
-                 "coalesce(sum(bytes),0),"
-                 "coalesce(min(created_ms),0),coalesce(max(created_ms),0),"
-                 "coalesce(max(CASE WHEN kind NOT IN ('upsert','delete') THEN 1 ELSE 0 END),0) "
-                 "FROM queue WHERE project=? AND db=?");
+    auto s = sql(
+        "SELECT count(*),coalesce(sum(documents),0),"
+        "coalesce(sum(bytes),0),"
+        "coalesce(min(created_ms),0),coalesce(max(created_ms),0),"
+        "coalesce(max(CASE WHEN kind NOT IN ('upsert','delete','delete_ids') THEN 1 ELSE 0 END),0) "
+        "FROM queue WHERE project=? AND db=?");
     s.bind(1, project).bind(2, db);
     s.step();
     return {s.number(0), s.number(1), s.number(2), s.number(3), s.number(4), s.number(5) != 0};
@@ -543,8 +544,9 @@ std::int64_t Store::enqueue(const std::string &project, const std::string &db, i
         .bind(4, kind)
         .bind(5, data)
         .bind(6, definition)
-        .bind(7, kind == "upsert" ? static_cast<std::int64_t>(payload.size())
-                                  : (kind == "delete" ? 1 : 0))
+        .bind(7, (kind == "upsert" || kind == "delete_ids")
+                     ? static_cast<std::int64_t>(payload.size())
+                     : (kind == "delete" ? 1 : 0))
         .bind(8, wall_time_ms())
         .bind(9, static_cast<std::int64_t>(data.size() + definition.size()))
         .step();

@@ -183,7 +183,7 @@ curl -X PUT http://127.0.0.1:8380/api/v1/projects/catalog \
 # 不改变字段，立即清空业务数据
 curl -X POST http://127.0.0.1:8380/api/v1/projects/catalog/rebuild \
   -H 'Content-Type: application/json' -d '{"action":"reset"}'</code></pre>
-<p>重置先暂停该项目调度并等待 importer 停止，准备保留全局同义词的空库，再以一次元数据事务发布字段和索引视图、作废业务队列。响应 discarded.operations 表示丢弃的队列操作数（含内部控制操作），discarded.documents 表示待导入的文档写入/删除次数，不是去重文档数。此前返回 202 的业务写入在显式重置时也可能作废；它们不会重新出现。日志等独立逻辑库不清空，项目密码和词典等元信息保留。旧文件待读者释放后回收。</p>
+<p>重置先暂停该项目调度并等待 importer 停止，准备保留全局同义词的空库，再以一次元数据事务发布字段和索引视图、作废业务队列。响应 discarded.operations 表示丢弃的队列操作数（含内部控制操作），discarded.documents 表示待导入的写入文档及已知主键删除次数，不是去重文档数。此前返回 202 的业务写入在显式重置时也可能作废；它们不会重新出现。日志等独立逻辑库不清空，项目密码和词典等元信息保留。旧文件待读者释放后回收。</p>
 <p>HTTP worker 每次获取一致配置/索引视图，转发写入携带项目实例与字段版本。跨过重置边界的旧写入不按新字段重新解释，返回 409/project_changed；旧查询完成时复核版本，过期结果丢弃。后续新请求使用新字段。并发修改配置由调用方自行串行安排，不要求 If-Match。</p>
 <p>在线 <a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/rebuildProject">rebuild</a> 用于同结构全量重建，保留旧库供查询，finish 才切换；reset 是立即空库。字段变化或手动 reset 会取消该项目正在进行的业务重建及旧发布资格。项目删除会删除全部元信息，与保留配置的 reset 不同。</p>
 </section>
@@ -214,7 +214,16 @@ curl -X POST http://127.0.0.1:8380/api/v1/projects/catalog/rebuild \
 <p><a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/getDocument">GET /projects/{project}/documents/{id}</a><a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/deleteDocument">DELETE /projects/{project}/documents/{id}</a></p>
 <pre><code>curl http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1
 curl -X DELETE http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code></pre>
-<p>读取只返回已提交的业务值；删除异步且幂等，提交后文档不再命中，归档中的同主键旧版本也不会重新出现。</p></section>
+<p>读取只返回已提交的业务值；删除异步且幂等，提交后文档不再命中，归档中的同主键旧版本也不会重新出现。</p><h3>批量删除与字段词项删除</h3>
+<p class="api-row"><a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/deleteDocuments">DELETE /projects/{project}/documents</a></p>
+<pre><code>{"ids":["a","b"]}
+{"field":"category","terms":["技术","旅游"]}</code></pre>
+<p>两种选择器互斥，数组均为 1～500 个字符串。ids 使用项目实际业务主键，与主键字段名称无关，保留大小写并去重；不存在的主键忽略。字段删除要求 index_field=true，terms 之间按 OR 匹配；普通字段词项统一 Unicode 小写，主键字段保留大小写。它匹配已经入索引的字面词项，包括 _index 补充词，不再运行 tokenizer，不展开同义词，也不执行通配符或布尔语法。numeric 和未建字段索引的字段不接受词项删除。</p>
+<p>例如 split(,) 字段值为 red,green 时，terms=["red"] 能匹配，terms=["red,green"] 按一个完整词处理；full 字段的整体词则直接匹配。选中的整篇文档被删除，并非只删除该字段或其中一个词。需要按范围选择时可查询并取得业务主键，再按 ids 提交；这不是一致性快照删除。</p>
+<p>整批先验证再作为一个有序任务入队，返回 202/sequence，不同步返回删除篇数。字段条件在 importer 执行时求值：之前排队的写入可被选中，之后的写入保留。提交后仍可暂时检索到旧数据，通过项目 status 的 accepted/applied 确认完成；重复请求会重新入队，并按当时队列顺序执行。</p>
+<p>正常状态覆盖 db 和已存在 db_a，在线 rebuild 中作用于临时 db_re，在线旧库继续提供查询。归档期间排队的删除会进入新在线组合，跨组件提交中断可重放。importer 每次读取最多 512 个匹配 ID 再删除，避免一次保存全量匹配；逻辑任务在原生事务中提交，每篇与提交前检查项目资格。</p>
+<p>批量 ids 按去重后的主键数量计入 pending.documents 和导入数量阈值，不能视为实际删除篇数；字段词项删除无法提前得知匹配量，pending.documents 不计数，作为控制操作推动前序任务。项目配置、同义词、词典及历史日志保留。</p>
+</section>
 <section id="queries"><h2><small>10</small>词项查询、有序值条件与排序</h2>
 <a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a>
 <h3>query：默认全文或字段词项</h3>

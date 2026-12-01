@@ -656,8 +656,9 @@ json apply_message(const Config &config, const json &message) {
         save_layout(store, project, name, layout);
         // The frozen input contains only the acknowledged checkpoint. Later operations
         // survive in the queue and are replayed into the fresh realtime library.
-        auto rebase = store.sql("UPDATE queue SET generation=? WHERE project=? AND db=? AND "
-                                "generation=? AND kind IN ('upsert','delete')");
+        auto rebase =
+            store.sql("UPDATE queue SET generation=? WHERE project=? AND db=? AND "
+                      "generation=? AND kind IN ('upsert','delete','delete_ids','delete_terms')");
         rebase.bind(1, plan["generation"].get<int>())
             .bind(2, project)
             .bind(3, name)

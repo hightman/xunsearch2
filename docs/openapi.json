@@ -1002,6 +1002,86 @@
           "文档"
         ],
         "operationId": "postDocuments"
+      },
+      "delete": {
+        "tags": [
+          "文档"
+        ],
+        "summary": "批量删除主键或按字段词项删除",
+        "operationId": "deleteDocuments",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "demo"
+          }
+        ],
+        "description": "一条持久有序任务，返回 202/sequence。字段条件在 importer 执行时求值，OR 匹配任意词；联合删除 db/db_a，重建中作用于 db_re。选择器必须完整合法，ids 与 field/terms 互斥；保留项目配置和日志。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteDocuments"
+              },
+              "examples": {
+                "ids": {
+                  "value": {
+                    "ids": [
+                      "a",
+                      "b"
+                    ]
+                  }
+                },
+                "terms": {
+                  "value": {
+                    "field": "category",
+                    "terms": [
+                      "技术",
+                      "旅游"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Durably queued; does not imply search visibility",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Accepted"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request, conflict, authorization, capacity or index error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "请求开始后项目被重置或替换；读取当前字段后重新提交。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/projects/{project}/synonyms": {
@@ -3459,6 +3539,53 @@
             "minimum": 0
           }
         }
+      },
+      "DeleteDocuments": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "ids"
+            ],
+            "properties": {
+              "ids": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 500,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": "保留大小写的业务主键；重复项按原值去重。"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "field",
+              "terms"
+            ],
+            "properties": {
+              "field": {
+                "type": "string",
+                "description": "要求 index_field=true；可为主键字段。"
+              },
+              "terms": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 500,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "description": "OR 匹配的字面词项；普通字段 Unicode 小写，主键字段保持大小写；不分词或展开同义词。"
+              }
+            }
+          }
+        ]
       }
     }
   },

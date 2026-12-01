@@ -1396,6 +1396,167 @@ class ResultFeatures(unittest.TestCase):
             self.service.request('POST', self.base + '/search', {'collapse': option}, 400)
 
 
+class BatchDelete(unittest.TestCase):
+    setUp = Integration.setUp
+    status = Integration.status
+    wait = Integration.wait
+    put = Integration.put
+    query = Integration.query
+    add_fields = Integration.add_fields
+    canonical_schema = Integration.canonical_schema
+    seed_internal = Integration.seed_internal
+
+    def remove(self, body):
+        return self.service.request('DELETE', self.base + '/documents', body, 202)
+
+    def test_ids_are_case_sensitive_deduplicated_and_ordered_with_later_writes(self):
+        self.service.request('POST', self.base + '/documents', [
+            {'id': 'Key', 'title': 'upper'}, {'id': 'key', 'title': 'lower'}, {'id': 'keep', 'title': 'keep'}], 202)
+        self.wait()
+        self.remove({'ids': ['Key', 'missing', 'Key']})
+        self.wait()
+        self.assertEqual({h['id'] for h in self.query()['hits']}, {'key', 'keep'})
+        self.remove({'ids': ['key']})
+        self.put('key', {'title': 'new version'})
+        self.wait()
+        self.assertEqual(self.service.request('GET', self.base + '/documents/key')['fields']['title'], 'new version')
+        self.remove({'ids': ['missing']}); self.wait()
+        self.assertEqual(len(self.query()['hits']), 2)
+
+    def test_literal_field_terms_include_supplements_and_do_not_retokenize(self):
+        self.add_fields([{'name': 'labels', 'index_field': True, 'tokenizer': 'split(,)'}])
+        self.service.request('POST', self.base + '/documents', [
+            {'id': 'a', 'tag': 'Mobile'}, {'id': 'b', 'tag': 'laptop'},
+            {'id': 'c', 'tag': 'Mobile'}, {'id': 'extra', '_index': {'tag': {'terms': ['catalog']}}},
+            {'id': 'pieces', 'labels': 'red,green'}], 202)
+        self.wait()
+        self.remove({'field': 'tag', 'terms': ['MOBILE', 'mobile']})
+        self.remove({'field': 'tag', 'terms': ['CATALOG']})
+        self.remove({'field': 'labels', 'terms': ['red,green', '*']})
+        self.wait()
+        self.assertEqual({h['id'] for h in self.query()['hits']}, {'b', 'pieces'})
+        self.remove({'field': 'labels', 'terms': ['red']}); self.wait()
+        self.assertEqual([h['id'] for h in self.query()['hits']], ['b'])
+
+    def test_joint_archive_and_delta_and_partial_commit_recovery(self):
+        self.seed_internal('db_a', [{'id': 'old', 'title': 'archived', 'tag': 'gone'}])
+        self.put('live', {'title': 'realtime', 'tag': 'gone'})
+        self.put('keep', {'title': 'keep', 'tag': 'keep'})
+        self.wait()
+        project = Path(self.temp.name) / 'projects/demo'
+        with (project / 'db.import.lock').open('r+b') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            sequence = self.remove({'field': 'tag', 'terms': ['gone']})['sequence']
+            self.service.stop()
+            with closing(sqlite3.connect(project / 'metadata.sqlite3')) as db:
+                layout = json.loads(db.execute("SELECT layout FROM databases WHERE name='db'").fetchone()[0])
+            subprocess.run([str(Path(BINARY).parent / 'index_fixture'), 'delete', str(project / 'db_a'), 'old'], check=True, capture_output=True)
+            (project / 'db.pending').write_text(json.dumps({'delta': layout['delta'], 'sequence': sequence}))
+            self.service = Service(self.temp.name, '--importers', '1')
+            self.addCleanup(lambda: self.service.stop())
+            self.service.request('POST', self.base + '/search', {}, 503)
+        self.wait()
+        self.assertFalse((project / 'db.pending').exists())
+        self.assertEqual([h['id'] for h in self.query()['hits']], ['keep'])
+        for component in ['db', 'db_a']:
+            result = subprocess.check_output([str(Path(BINARY).parent / 'index_fixture'), 'read', str(project / component)])
+            count = json.loads(result)['documents']
+            self.assertEqual(count, 1 if component == 'db' else 0)
+
+    def test_online_rebuild_deletions_target_temporary_index(self):
+        self.put('old', {'title': 'online', 'tag': 'gone'})
+        self.wait()
+        self.service.request('POST', self.base + '/rebuild', {'action': 'begin'}, 202)
+        self.put('new', {'title': 'new', 'tag': 'gone'})
+        self.put('keep', {'title': 'keep', 'tag': 'keep'})
+        self.remove({'field': 'tag', 'terms': ['gone']})
+        self.wait()
+        self.assertEqual([h['id'] for h in self.query()['hits']], ['old'])
+        self.service.request('POST', self.base + '/rebuild', {'action': 'finish'}, 202)
+        self.wait(mode='normal')
+        self.assertEqual([h['id'] for h in self.query()['hits']], ['keep'])
+        self.service.request('POST', self.base + '/rebuild', {'action': 'begin'}, 202)
+        self.remove({'ids': ['keep']})
+        self.service.request('POST', self.base + '/rebuild', {'action': 'cancel'}, 202)
+        self.wait(mode='normal')
+        self.assertEqual([h['id'] for h in self.query()['hits']], ['keep'])
+
+    def test_term_deletion_spans_chunks_and_preserves_later_matching_write(self):
+        for start in range(0, 1100, 500):
+            self.service.request('POST', self.base + '/documents', [
+                {'id': str(i), 'title': 'common', 'tag': 'gone'} for i in range(start, min(start + 500, 1100))], 202)
+        self.wait()
+        self.remove({'field': 'tag', 'terms': ['gone']})
+        self.put('after', {'title': 'common', 'tag': 'gone'})
+        self.wait()
+        self.assertEqual([h['id'] for h in self.query()['hits']], ['after'])
+
+    def test_batched_ids_count_toward_import_document_threshold(self):
+        self.service.stop()
+        self.service = Service(self.temp.name, '--import-documents', '3', '--import-idle-ms', '60000', '--import-max-wait-ms', '60000')
+        self.service.request('POST', self.base + '/documents', [{'id': i} for i in ['a', 'b', 'c']], 202)
+        self.wait()
+        before = self.status()['applied']
+        self.remove({'ids': ['a', 'a', 'b']})
+        time.sleep(1.2)
+        state = self.status()
+        self.assertEqual(state['pending']['documents'], 2)
+        self.assertEqual(state['applied'], before)
+        self.assertFalse(state['import_trigger']['eligible'])
+        self.remove({'ids': ['c']}); self.wait()
+        self.assertEqual(self.query()['hits'], [])
+
+    def test_deletions_before_and_during_archive_publication_are_rebased(self):
+        self.service.request('POST', self.base + '/documents', [
+            {'id': 'a', 'tag': 'ids'}, {'id': 'b', 'tag': 'before'},
+            {'id': 'c', 'tag': 'after'}, {'id': 'keep', 'tag': 'keep'}], 202)
+        self.wait()
+        project = Path(self.temp.name) / 'projects/demo'
+        with (project / 'db.import.lock').open('r+b') as writer:
+            fcntl.flock(writer, fcntl.LOCK_EX)
+            self.service.stop()
+            self.service = Service(self.temp.name, '--archive-documents', '4', '--archive-bytes', '0')
+            self.remove({'ids': ['a']})
+            self.remove({'field': 'tag', 'terms': ['before']})
+            with (project / 'publish.lock').open('r+b') as gate:
+                fcntl.flock(gate, fcntl.LOCK_SH)
+                fcntl.flock(writer, fcntl.LOCK_UN)
+                until = time.monotonic() + 10
+                while self.status()['mode'] != 'publishing' and time.monotonic() < until:
+                    time.sleep(.03)
+                self.assertEqual(self.status()['mode'], 'publishing')
+                self.remove({'field': 'tag', 'terms': ['after']})
+        self.wait(mode='normal')
+        self.assertEqual(self.status()['archive']['count'], 1)
+        self.assertEqual([h['id'] for h in self.query()['hits']], ['keep'])
+
+    def test_reset_discards_whole_pending_id_batch(self):
+        self.service.request('POST', self.base + '/documents', [{'id': 'a'}, {'id': 'b'}], 202)
+        self.wait()
+        self.service.stop()
+        self.service = Service(self.temp.name, '--import-documents', '1000', '--import-idle-ms', '60000', '--import-max-wait-ms', '60000')
+        self.remove({'ids': ['a', 'a', 'b']})
+        self.assertEqual(self.status()['pending']['documents'], 2)
+        result = self.service.request('POST', self.base + '/rebuild', {'action': 'reset'})
+        self.assertEqual(result['discarded'], {'operations': 1, 'documents': 2})
+        self.assertEqual(self.query()['hits'], [])
+
+    def test_custom_id_field_and_invalid_selectors_do_not_poison_queue(self):
+        self.service.request('PUT', self.base, {'fields': [{'name': 'sku', 'type': 'id'}, {'name': 'text', 'type': 'title'}, {'name': 'price', 'type': 'numeric'}]})
+        self.put('AbC', {'text': 'upper'}); self.put('abc', {'text': 'lower'}); self.wait()
+        accepted = self.status()['accepted']
+        invalid = [{}, [], {'ids': []}, {'ids': [1]}, {'ids': ['']}, {'ids': ['a'] * 501},
+                   {'ids': ['a'], 'field': 'sku', 'terms': ['a']}, {'field': 'text', 'terms': []},
+                   {'field': 'price', 'terms': ['1']}, {'field': 'unknown', 'terms': ['a']},
+                   {'field': 'text', 'terms': ['bad\t']}, {'field': 'text'}, {'terms': ['a']}]
+        for body in invalid: self.service.request('DELETE', self.base + '/documents', body, 400)
+        self.assertEqual(self.status()['accepted'], accepted)
+        self.remove({'field': 'sku', 'terms': ['AbC']}); self.wait()
+        self.assertEqual([h['id'] for h in self.query()['hits']], ['abc'])
+        self.remove({'ids': ['abc']}); self.wait()
+        self.assertEqual(self.query()['hits'], [])
+
+
 class QueryFeatures(unittest.TestCase):
     setUp = Integration.setUp
     status = Integration.status
@@ -1711,6 +1872,27 @@ class Candidates(unittest.TestCase):
         self.assertNotIn('private', terms)
         self.assertFalse(any(key.startswith('Q') for key in terms))
         self.assertEqual(self.service.request('POST', self.base + '/hot', {})['items'], [])
+
+    def test_bulk_deletions_refresh_sources_and_preserve_true_history(self):
+        self.service.request('POST', self.base + '/documents', [
+            {'id': 'ids', 'title': 'alpha', 'tag': 'ids'},
+            {'id': 'terms', 'title': 'beta', 'tag': 'gone'},
+            {'id': 'keep', 'title': 'gamma', 'tag': 'keep'}], 202)
+        self.wait(); self.wait_candidates()
+        self.query('alpha')
+        until = time.monotonic() + 15
+        while not self.service.request('POST', self.base + '/hot', {})['items'] and time.monotonic() < until:
+            time.sleep(.05)
+        self.service.request('DELETE', self.base + '/documents', {'ids': ['ids']}, 202)
+        self.service.request('DELETE', self.base + '/documents', {'field': 'tag', 'terms': ['gone']}, 202)
+        self.wait(); self.refresh('incremental')
+        self.wait_candidates(lambda state: state['dirty_terms'] == 0)
+        entries = self.entries()
+        self.assertEqual(entries['alpha']['count'], 1)
+        self.assertEqual(entries['alpha']['business_count'], 0)
+        self.assertNotIn('beta', entries)
+        self.assertEqual(entries['gamma']['business_count'], 1)
+        self.assertEqual(self.service.request('POST', self.base + '/hot', {})['items'], [{'text': 'alpha', 'count': 1}])
 
     def test_incremental_updates_remove_sources_and_preserve_true_search_counts(self):
         self.put('one', {'title': 'alpha beta'})
