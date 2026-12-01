@@ -255,8 +255,69 @@
                   "properties": {
                     "facets": {
                       "$ref": "#/components/schemas/FacetResult"
+                    },
+                    "diagnostics": {
+                      "$ref": "#/components/schemas/QueryDiagnostics"
+                    },
+                    "hits": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "weight": {
+                            "type": "number"
+                          },
+                          "fields": {
+                            "type": "object"
+                          },
+                          "match": {
+                            "$ref": "#/components/schemas/MatchInfo"
+                          },
+                          "collapse": {
+                            "type": "object",
+                            "properties": {
+                              "others_lower_bound": {
+                                "type": "integer",
+                                "minimum": 0
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "total": {
+                      "$ref": "#/components/schemas/CountEstimate"
+                    },
+                    "offset": {
+                      "type": "integer"
+                    },
+                    "limit": {
+                      "type": "integer"
+                    },
+                    "collapse": {
+                      "type": "object",
+                      "properties": {
+                        "field": {
+                          "type": "string"
+                        },
+                        "max": {
+                          "type": "integer"
+                        },
+                        "uncollapsed_total": {
+                          "$ref": "#/components/schemas/CountEstimate"
+                        }
+                      }
                     }
-                  }
+                  },
+                  "required": [
+                    "hits",
+                    "total",
+                    "offset",
+                    "limit"
+                  ]
                 }
               }
             }
@@ -2232,25 +2293,20 @@
             }
           },
           "sort": {
-            "type": "object",
-            "properties": {
-              "field": {
-                "type": "string"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SortField"
               },
-              "order": {
-                "type": "string",
-                "enum": [
-                  "asc",
-                  "desc"
-                ],
-                "default": "asc"
+              {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": {
+                  "$ref": "#/components/schemas/SortField"
+                }
               }
-            },
-            "required": [
-              "field"
             ],
-            "additionalProperties": false,
-            "description": "要求目标字段 sortable=true；按有序值排序，同值再按相关性。"
+            "description": "一个字段或最多 8 个不重复字段，依声明顺序比较。"
           },
           "synonyms": {
             "type": "boolean",
@@ -2269,6 +2325,34 @@
           },
           "facets": {
             "$ref": "#/components/schemas/Facets"
+          },
+          "sort_mode": {
+            "type": "string",
+            "enum": [
+              "fields",
+              "relevance"
+            ],
+            "default": "fields",
+            "description": "有 sort 时使用：字段值优先或相关度优先，另一项用于打破同值/同分。"
+          },
+          "default_op": {
+            "type": "string",
+            "enum": [
+              "and",
+              "or"
+            ],
+            "default": "and",
+            "description": "没有显式布尔连接词时的组合方式；显式 AND/OR/NOT 保持原有语义。"
+          },
+          "match_info": {
+            "type": "boolean",
+            "default": false,
+            "description": "每条命中返回 match.percent、业务字段名还原后的实际匹配词及 truncated，最多 256 项。百分比不是概率。"
+          },
+          "diagnostics": {
+            "type": "boolean",
+            "default": false,
+            "description": "返回查询运算结构、查询词及过滤条件；恢复业务字段名，最多 4096 节点、64 层和 2048 词项。"
           }
         },
         "required": [],
@@ -3255,6 +3339,124 @@
             "additionalProperties": {
               "$ref": "#/components/schemas/FacetFieldResult"
             }
+          }
+        }
+      },
+      "SortField": {
+        "type": "object",
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "order": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "default": "asc"
+          }
+        },
+        "required": [
+          "field"
+        ],
+        "additionalProperties": false,
+        "description": "要求目标字段 sortable=true；按有序值排序，同值再按相关性。"
+      },
+      "QueryTerm": {
+        "type": "object",
+        "required": [
+          "term"
+        ],
+        "properties": {
+          "term": {
+            "type": "string"
+          },
+          "field": {
+            "type": "string",
+            "description": "无字段全文词不返回此项。"
+          },
+          "stemmed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "MatchInfo": {
+        "type": "object",
+        "required": [
+          "percent",
+          "terms",
+          "truncated"
+        ],
+        "properties": {
+          "percent": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "terms": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "$ref": "#/components/schemas/QueryTerm"
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        }
+      },
+      "QueryDiagnostics": {
+        "type": "object",
+        "properties": {
+          "default_op": {
+            "type": "string",
+            "enum": [
+              "and",
+              "or"
+            ]
+          },
+          "expression": {
+            "type": "object",
+            "description": "运算节点 op/args，词项节点包含 term、可选 field，以及查询位置 position 和 wqf；不序列化全部评分倍率/窗口参数。"
+          },
+          "terms": {
+            "type": "array",
+            "maxItems": 2048,
+            "items": {
+              "$ref": "#/components/schemas/QueryTerm"
+            }
+          },
+          "filters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Filter"
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CountEstimate": {
+        "type": "object",
+        "required": [
+          "estimated",
+          "lower_bound",
+          "upper_bound"
+        ],
+        "properties": {
+          "estimated": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "lower_bound": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "upper_bound": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       }

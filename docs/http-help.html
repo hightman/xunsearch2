@@ -241,7 +241,18 @@ curl -X DELETE http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code>
 <p>字符串有序值保留原始大小写，按 UTF-8 字节序比较，不走 tokenizer、不自动去空白；词项匹配则统一小写。numeric 条件使用 double。YYYYMMDD 固定格式能按时间顺序比较；YYMMDD 跨世纪不可靠，服务端不会自动校验字符串是否是合法日期。</p>
 <h3>排序、分页与计数</h3>
 <pre><code>{"query":"","sort":{"field":"price","order":"asc"},"limit":10,"offset":0}</code></pre>
-<p>sort 要求 sortable=true。默认按相关性，指定字段后按有序值排序、同值再按相关性；order 默认 asc，可用 desc。缺失值没有业务专用的“总在最后”规则。limit 默认 10，范围 0～100；offset 默认 0，范围 0～10000。total 提供 estimated/lower_bound/upper_bound，不承诺估计值总是精确计数。</p>
+<p>sort 要求 sortable=true，可给一个对象或包含 1～8 个不重复字段的数组，按声明顺序逐级比较；每项 order 默认 asc，可用 desc。sort_mode 默认 fields，先按字段、同值再按相关性；relevance 先按相关性、同分再按字段。sort_mode 只在提供 sort 时使用。字符串保持大小写及 UTF-8 字节顺序，numeric 按数值；缺失值在升序中排在实际值之前，降序反向，空字符串是实际值。</p>
+<pre><code>{"query":"手机","sort":[{"field":"category"},{"field":"price","order":"desc"}]}
+{"query":"手机","sort":{"field":"price"},"sort_mode":"relevance"}</code></pre>
+<p>排序在联合索引上执行，并影响 collapse 每组保留哪些记录；Facets 仍统计折叠/分页前的匹配。limit 默认 10，范围 0～100；offset 默认 0，范围 0～10000。total 提供 estimated/lower_bound/upper_bound，不承诺估计值总是精确计数。</p>
+<h3>默认组合与查询诊断</h3>
+<p class="api-row"><a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a></p>
+<pre><code>{"query":"手机 平板","default_op":"or","diagnostics":true,"match_info":true}</code></pre>
+<p>default_op 默认 and；设为 or 时，没有显式连接词的搜索词按 OR 组合。显式 AND/OR/NOT、引号及字段范围仍按查询语法解释，不因默认值改变而失效。此设置不改变 filters 的 AND 组合，也不把布尔语法写入搜索日志。</p>
+<p>diagnostics 默认关闭，开启后返回 default_op、expression 运算树、按查询位置首次出现去重的 terms，以及单独的 filters。词项保留其字段作用域；内部 A～P/Q 前缀还原为业务字段名，主键词保留大小写，无字段词不返回 field。诊断针对过滤之前的查询树，过滤条件另列；terms 包含查询中的同义词扩展、排除分支等，不等于本次命中词，也不是搜索日志净化结果。需要原文的分词主词、跨度和来源时使用 <a href="/docs/api/#/%E8%AF%8D%E5%85%B8/tokenizeText">POST /projects/{project}/tokenize</a>。</p>
+<p>expression 用 op/args 表示布尔、短语、同义词等节点；词项节点另有查询位置 position 和查询内频次 wqf。它用于查看结构，不是可重新提交的查询或完整评分参数序列化，倍率及距离窗口等参数不全部展开。最多 4096 个节点、64 层及 2048 个去重词，达到预算时 truncated=true。</p>
+<p>match_info 默认关闭，开启后每条命中增加 match：percent 是 Xapian 的 0～100 匹配百分比，与相关性权重有关，不能解释为概率或保证首条总为 100；terms 仅列查询中确实出现在该文档中的词，可包含同义词目标和过滤词。每条最多 256 项，truncated 表示是否省略余项。该信息不提供词在原文中的位置或高亮片段。可与字段排序、collapse 及 facets 一起使用，关闭时不增加这些逐条开销。</p>
+<p>diagnostics 和 match_info 都受整体 4 MiB 响应限制；超出时减少返回篇数或关闭额外信息。limit=0 可查看查询诊断，纯计数请求仍不记搜索日志。</p>
 <h3>按字段折叠重复类别</h3>
 <p class="api-row"><a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a></p>
 <pre><code>{"query":"手机","collapse":{"field":"category","max":1},"sort":{"field":"price","order":"asc"}}</code></pre>

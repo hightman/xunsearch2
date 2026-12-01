@@ -10,6 +10,7 @@
 #include "candidates.hpp"
 #include "pinyin.hpp"
 #include "facets.hpp"
+#include "search_options.hpp"
 #include <xapian.h>
 #include <sys/file.h>
 #include <fcntl.h>
@@ -783,7 +784,7 @@ int publish_index(const fs::path &root, const std::string &project, const std::s
 json search(const fs::path &root, const std::string &project, const json &schema,
             const json &databases, const json &body, std::string *log_text) {
     keys(body, {"query", "limit", "offset", "filters", "sort", "synonyms", "synonym_weight",
-                "collapse", "facets"});
+                "collapse", "facets", "default_op", "sort_mode", "match_info", "diagnostics"});
     SynonymOptions synonyms(body);
     std::string text = body.value("query", std::string());
     require(text.size() <= 4096, "query exceeds 4096 bytes");
@@ -804,8 +805,9 @@ json search(const fs::path &root, const std::string &project, const json &schema
     configure_scws2(qp, dictionary);
     qp.set_database(combined);
     synonyms.configure(qp);
-    qp.set_default_op(Xapian::Query::OP_AND);
     auto plan = field_plan(schema);
+    const SearchOptions options(body, *plan);
+    qp.set_default_op(options.query_operator());
     bool custom_mixed = false;
     for (const auto &field : plan->fields)
         if (field.mixed() && field.tokenizer.kind != TokenKind::Default)
@@ -824,6 +826,7 @@ json search(const fs::path &root, const std::string &project, const json &schema
     Xapian::Query query = text.empty() ? Xapian::Query(std::string_view())
                                        : qp.parse_query(input.text, synonyms.flags());
     check_positions(query, *plan);
+    const auto text_query = query;
     if (body.contains("filters")) {
         require(body["filters"].is_array() && body["filters"].size() <= 32,
                 "filters must contain at most 32 conditions");
@@ -875,17 +878,16 @@ json search(const fs::path &root, const std::string &project, const json &schema
     std::unique_ptr<FacetCollector> facets;
     if (body.contains("facets"))
         facets = std::make_unique<FacetCollector>(body["facets"], *plan);
+    auto sort_key = options.sort_key();
     Xapian::Enquire enquire(combined);
     if (facets)
         enquire.add_matchspy(facets.get());
     enquire.set_query(query);
-    if (body.contains("sort")) {
-        keys(body["sort"], {"field", "order"});
-        const auto &field = plan->at(str(body["sort"], "field"));
-        require(field.sortable, "Sorting requires sortable=true: " + field.name);
-        auto order = body["sort"].value("order", std::string("asc"));
-        require(order == "asc" || order == "desc", "sort.order must be asc or desc");
-        enquire.set_sort_by_value_then_relevance(field.vno, order == "desc");
+    if (sort_key) {
+        if (options.sort_mode == "relevance")
+            enquire.set_sort_by_relevance_then_key(sort_key.get(), false);
+        else
+            enquire.set_sort_by_key_then_relevance(sort_key.get(), false);
     }
     const Field *collapse_field = nullptr;
     int collapse_max = 1;
@@ -912,6 +914,8 @@ json search(const fs::path &root, const std::string &project, const json &schema
         json hit = {{"id", data["id"]},
                     {"weight", it.get_weight()},
                     {"fields", stored_fields(data, schema)}};
+        if (options.match_info)
+            hit["match"] = matching_info(enquire, it, *plan);
         if (collapse_field)
             hit["collapse"] = {{"others_lower_bound", it.get_collapse_count()}};
         bytes += hit.dump().size();
@@ -983,11 +987,15 @@ json search(const fs::path &root, const std::string &project, const json &schema
                                {{"estimated", matches.get_uncollapsed_matches_estimated()},
                                 {"lower_bound", matches.get_uncollapsed_matches_lower_bound()},
                                 {"upper_bound", matches.get_uncollapsed_matches_upper_bound()}}}};
-    if (facets) {
+    if (options.diagnostics)
+        result["diagnostics"] =
+            query_diagnostics(text_query, *plan, options, body.value("filters", json::array()));
+    if (facets)
         result["facets"] = facets->result(matches);
+    if (facets || options.diagnostics || options.match_info) {
         if (result.dump().size() > 4 * 1024 * 1024)
             throw Error(413, "result_too_large",
-                        "Result exceeds 4 MiB; reduce hits, facet limit or fields");
+                        "Result exceeds 4 MiB; reduce hits, facets or diagnostics");
     }
     return result;
 }
