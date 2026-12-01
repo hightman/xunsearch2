@@ -60,13 +60,16 @@ int main(int argc, char **argv) {
             const std::string identity = argv[6];
             const auto owner = std::stoi(argv[7]);
             const std::string writer_nonce = argv[8];
-            const bool archive = std::string(argv[9]) == "archive";
+            const std::string mode = argv[9];
+            const bool archive = mode == "archive", candidates = mode == "candidates";
             const int log_retention_days = option_number(argv[10], 1, 3660);
             xs::configure_log_timezone(argv[11]);
-            xs::set_process_title(std::string(archive ? "importer archive " : "importer ") +
+            xs::set_process_title(std::string(archive      ? "importer archive "
+                                              : candidates ? "importer candidates "
+                                                           : "importer ") +
                                   project + "/" + database);
             return xs::run_importer(root, project, database, epoch, identity, owner, writer_nonce,
-                                    archive, log_retention_days);
+                                    archive, log_retention_days, candidates);
         }
         xs::Config config;
         std::string executable = argv[0];
@@ -93,7 +96,9 @@ int main(int argc, char **argv) {
                     << "xunsearch2 [--data DIR] [--host IPv4] [--port PORT] [--query-threads N] "
                        "[--workers N] [--control-threads N] [--queue-capacity N] [--importers "
                        "N] [--import-documents N] [--import-bytes N] [--import-idle-ms N] "
-                       "[--import-max-wait-ms N] [--log-flush-seconds N] [--log-retention-days N] "
+                       "[--import-max-wait-ms N] [--candidate-update-seconds N] "
+                       "[--candidate-full-seconds N] [--log-flush-seconds N] [--log-retention-days "
+                       "N] "
                        "[--log-timezone "
                        "local|UTC] [--archive-documents N] "
                        "[--archive-bytes "
@@ -134,6 +139,10 @@ int main(int argc, char **argv) {
                 config.import_policy.bytes = option_number(value, 1, 64 * 1024 * 1024);
             else if (arg == "--import-idle-ms")
                 config.import_policy.idle_ms = option_number(value, 0, 3600000);
+            else if (arg == "--candidate-update-seconds")
+                config.candidate_update_seconds = option_number(value, 1, 2592000);
+            else if (arg == "--candidate-full-seconds")
+                config.candidate_full_seconds = option_number(value, 1, 2592000);
             else if (arg == "--log-flush-seconds")
                 config.log_flush_seconds = option_number(value, 1, 3600);
             else if (arg == "--log-timezone")

@@ -20,7 +20,7 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <header class="top"><div class="top-inner"><a class="brand" href="/docs/">xunsearch2<span>使用手册 · 0.1.0</span></a><nav aria-label="文档导航"><a href="/docs/" aria-current="page">使用手册</a><a href="/docs/api/">接口调试</a><a href="/openapi.json">OpenAPI JSON</a></nav></div></header>
 <div class="layout">
 <aside class="toc"><details open><summary>文档目录</summary><nav aria-label="章节目录">
-<a href="#overview"><b>01</b>服务能做什么</a><a href="#projects"><b>02</b>项目与内部数据库</a><a href="#quickstart"><b>03</b>从零开始操作</a><a href="#field-design"><b>04</b>如何设计字段</a><a href="#field-types"><b>05</b>五种字段类型</a><a href="#field-properties"><b>06</b>字段属性详解</a><a href="#tokenizers"><b>07</b>分词器与旧版差异</a><a href="#schema-changes"><b>08</b>配置变更与重置</a><a href="#writes"><b>09</b>写入、读取与删除</a><a href="#queries"><b>10</b>查询、过滤与排序</a><a href="#synonyms"><b>11</b>全局同义词</a><a href="#dictionary"><b>12</b>项目词典与分词诊断</a><a href="#search-logs"><b>13</b>搜索日志与热搜统计</a><a href="#rebuild"><b>14</b>全量重建</a><a href="#architecture"><b>15</b>服务端架构</a><a href="#operations"><b>16</b>运行与排障</a><a href="#limits"><b>17</b>运行限制</a>
+<a href="#overview"><b>01</b>服务能做什么</a><a href="#projects"><b>02</b>项目与内部数据库</a><a href="#quickstart"><b>03</b>从零开始操作</a><a href="#field-design"><b>04</b>如何设计字段</a><a href="#field-types"><b>05</b>五种字段类型</a><a href="#field-properties"><b>06</b>字段属性详解</a><a href="#tokenizers"><b>07</b>分词器与执行规则</a><a href="#schema-changes"><b>08</b>配置变更与重置</a><a href="#writes"><b>09</b>写入、读取与删除</a><a href="#queries"><b>10</b>查询、过滤与排序</a><a href="#synonyms"><b>11</b>全局同义词</a><a href="#dictionary"><b>12</b>项目词典与分词诊断</a><a href="#search-logs"><b>13</b>搜索日志与辅助检索</a><a href="#rebuild"><b>14</b>全量重建</a><a href="#architecture"><b>15</b>服务端架构</a><a href="#operations"><b>16</b>运行与排障</a><a href="#limits"><b>17</b>运行限制</a>
 </nav></details></aside>
 <main id="main">
 <p class="eyebrow">HTTP 全文检索服务</p><h1>先设计字段，再写入和检索</h1>
@@ -44,7 +44,7 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <tr><td>日志索引（log）</td><td>独立保存净化搜索字及累计、逐日和每周计数。</td><td>否，不混入业务搜索结果。</td></tr>
 <tr><td>重建中的临时索引</td><td>接收调用方重新提交的全量文档。</td><td>发布前不参与在线搜索。</td></tr>
 </tbody></table></div>
-<p><strong>当前已支持内部联合检索与角色区分，并提供 db/db_a 自动归档；日志已提供异步采集与热搜统计，相关/纠错等辅助功能继续开发，不提供对外选库 API。</strong>不要手工修改内部 SQLite 表来创建业务库，也不要直接移动运行中的索引目录。</p>
+<p><strong>当前已支持内部联合检索与角色区分，并提供 db/db_a 自动归档；日志提供异步统计、候选补充、拼音补全、纠错与相关搜索，不提供对外选库 API。</strong>不要手工修改内部 SQLite 表来创建业务库，也不要直接移动运行中的索引目录。</p>
 <h3>SQLite 和 Xapian 分别保存什么</h3>
 <p>每个项目目录内的 <code>metadata.sqlite3</code> 保存该项目 schema、内部索引状态和待处理写入队列；Xapian 数据库保存检索词、用于排序/过滤的值和非 null 业务原值。SQLite 不是对外查询接口，写入队列提交后会回收，不是永久保存的原文仓库。</p>
 </section>
@@ -162,8 +162,8 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <p>规则分词字段若设置 index=true，无字段查询会为这些分词规则与默认链路构造可匹配的候选条件；不会把规则词强制再过一次 scws2。带引号的无字段短语仍按默认文本查询的位置语义处理，不应把规则词列表当成原始句子。</p>
 <h3>补充索引使用相同 tokenizer</h3>
 <p><code>_index.field.texts</code> 使用目标字段的 tokenizer、index、weight、index_pos；只有目标 tokenizer=default 时才走默认 scws2。<code>_index.field.terms</code> 直接添加词，不再切分，不产生位置；详见写入章节。</p>
-<h3>与旧版的区别</h3>
-<p>旧版 full/none/split/xlen/xstep 来自 SDK，xlen/xstep 按字节截取；新版在服务端执行并改为码点长度。旧 split 可通过 PHP 正则切分，新版 split 当前只支持字面分隔串。旧自定义 PHP 类、字段级 scws 复合参数与正则分词尚未迁移，不是本版本支持的配置。</p></section>
+<h3>服务端执行规则</h3>
+<p>分词规则由服务端执行，xlen/xstep 按 Unicode 码点长度处理；split 仅支持字面分隔串。服务端不执行客户端自定义代码，不接受正则分词或字段级 scws 复合参数。特殊规则可由调用方预先切分，再通过 _index 提交补充词。</p></section>
 <section id="schema-changes"><h2><small>08</small>项目配置变更与立即重置</h2>
 <p><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/getProject">GET /projects/{project}</a><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/putProject">PUT /projects/{project}</a><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/rebuildProject">POST /projects/{project}/rebuild</a><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/deleteProject">DELETE /projects/{project}</a></p>
 <p>项目配置统一用 PUT 维护。新项目必须提供 fields；已有项目省略 fields 时保留定义，提供时必须包含完整字段数组。先验证全部配置，再与现有定义比较；无效请求返回 400，不清空数据。GET 返回的顶层 fields 省略默认值，完整响应可以原样 PUT 回同一项目。</p>
@@ -289,7 +289,7 @@ curl -X DELETE http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code>
 <pre><code>{"text":"星际蓝鲸号正在航行","mode":"search"}</code></pre>
 <p>mode 默认 search，保留主词并补充搜索词；standard 只展示主切分。返回 tokens 中的 text、Unicode 小写 term、offset/length（UTF-8 字节）、char_offset/char_length（Unicode 码点）、pos、kind（primary/secondary/fallback）及 origin（dictionary/builtin/unknown）。这些跨度不是 Xapian token position，不代表界面字形簇。输入上限 64 KiB、输出上限 4 MiB。</p>
 <p>诊断使用当前在线词典，不激活待生效副本；它检查 scws2，不执行 full/split 等字段自定义 tokenizer。scws2 本身不提供 TF-IDF 或关键词提取。</p></section>
-<section id="search-logs"><h2><small>13</small>搜索日志与热门搜索</h2>
+<section id="search-logs"><h2><small>13</small>搜索日志与辅助检索</h2>
 <p>业务搜索自动采集净化后的搜索字，调用方无需再提交日志。内部 log 使用独立结构，不使用业务 fields，不混入项目检索结果。字段变化或 reset 保留搜索统计；删除项目会一并删除。</p>
 <h3>哪些请求增加一次搜索频次</h3>
 <ul><li>搜索成功、有实际命中、offset=0、limit&gt;0，并且净化后仍有无字段搜索字，才增加一次。</li><li>零命中、翻页、limit=0 纯计数、空查询、仅字段条件、仅 filters 及无效查询不计。热门搜索和诊断接口也不递归计数。</li><li>按整个请求的实际命中判断，不把估算 total 当作频次；同一搜索再次请求首页会再次计数。</li><li>结果在最终版本检查后、准备交给 HTTP 发送时采集；被改为 409 的旧结果和发送前已断开的请求不计。已经交给网络的响应无法确认客户端是否实际阅读。</li></ul>
@@ -308,13 +308,29 @@ apple NOT green                → apple</code></pre>
 <p>period 默认 total（累计）；today、yesterday 为自然日；week、last_week 为本自然周、上自然周；day 配合 date="YYYY-MM-DD" 查询指定自然日。自然周从周一开始，周编号使用 ISO 周年，跨年不会沿用上一年的周计数。返回 items 中的 text/count，按次数降序，同次数按搜索字 UTF-8 字节序；limit 默认 10、范围 0～100，offset 默认 0、最大 10000。</p>
 <p>累计次数长期保留；逐日统计默认保留最近 30 天（包含今天），用 <code>--log-retention-days N</code> 配置 1～3660 天。保留本周及上周的独立计数；即使逐日保留设为 1 天，仍可查询完整上周。过期逐日和旧周数据在后台清理，无新搜索时也会清理，停机期间到期的数据在启动后补清。缩短保留期会清理超出范围的逐日计数，累计不受影响。</p>
 <p>默认 <code>--log-timezone local</code> 按服务本地时区计算自然日/周，可通过启动环境 TZ 指定时区，例如 TZ=Asia/Shanghai；<code>--log-timezone UTC</code> 固定使用 UTC。部署后保持统计时区稳定，更改时区不会重算已有统计。自然日边界按日历计算，支持本地时区的夏令时变化。</p>
-<p>日志是异步统计，搜索返回后热度可能暂时未增加；pending_batches 表示持久队列中待应用的批次数。历史热度反映过去的真实搜索，不表示该词现在仍有业务结果。业务词表候选、拼音、纠错、相关搜索与输入建议另行实现，不能把热搜接口视为这些能力已经完成。</p>
+<p>日志是异步统计，搜索返回后热度可能暂时未增加；pending_batches 表示持久队列中待应用的批次数。历史热度反映过去的真实搜索，不表示该词现在仍有业务结果。热搜只按真实搜索次数排序；补全、纠错和相关搜索使用下述候选接口。</p>
 <h3>异步通道、恢复与诊断</h3>
 <p>每个 HTTP worker 用独立线程默认按 60 秒或达到 256 个不同键聚合发送，用 <code>--log-flush-seconds N</code> 配置 1～3600 秒。等待从首条待发送事件开始，持续搜索不会顺延；达到批量阈值时提前发送，同一轮的不同项目轮转处理，优雅停机会尝试立即刷出剩余缓冲。搜索不等待日志持久化，热搜可见性还包括日志 importer 的排队及提交时间。内存最多缓冲 4096 个不同键和 1 MiB 搜索字；协调进程按项目事务写入短队列和批次回执。日志 importer 在 Xapian 同一事务里更新计数与完成检查点，原生提交后才确认队列。IPC 回复丢失可重试，重启重放不重复累计已经提交的批次。</p>
 <p>内存缓冲尚未持久化时发生 worker 异常退出可能损失这些统计；过载或连续失败最多重试约 30 秒后放弃，正常搜索继续返回结果。已持久化的队列可重启恢复。记录失效项目的迟到批次会撤销，不进入同名新项目。</p>
 <p class="api-row"><a class="api-link" href="/docs/api/#/%E6%9C%8D%E5%8A%A1/loggingDiagnostics">GET /health/logging</a> <a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">GET /projects/{project}/status</a></p>
 <p>GET /health/logging 返回当前连接所属 worker 的 buffered_events、in_flight_events、persisted_events、dropped_events 和 obsolete_events；persisted_events 表示已持久入队，不保证已经计入热搜。多 worker 的数值分别统计，可用响应头 X-Xunsearch-Worker 或返回的 worker PID 区分。</p>
-<p>项目 status.search_log 返回日志是否已建立、待处理批次数和失败标记。日志 importer 失败不使业务查询或就绪检查失败；排障后通过项目 retry 重试。log 与文档逻辑库各自保持单点写入，可并行，但共同受全服务 importer 数量和持久队列预算限制。当前统计存入 log，日志归档与辅助候选索引继续按 TODO 推进。</p></section>
+<p>项目 status.search_log 返回日志是否已建立、待处理批次数和失败标记。日志 importer 失败不使业务查询或就绪检查失败；排障后通过项目 retry 重试。log 与文档逻辑库各自保持单点写入，可并行，但共同受全服务 importer 数量和持久队列预算限制。统计与辅助候选均存入 log，日志归档另行实现。</p>
+<h3>补全、相关搜索和纠错怎样调用</h3>
+<p class="api-row"><a class="api-link" href="/docs/api/#/%E6%90%9C%E7%B4%A2%E8%BE%85%E5%8A%A9/suggestSearch">POST /projects/{project}/suggest</a><a class="api-link" href="/docs/api/#/%E6%90%9C%E7%B4%A2%E8%BE%85%E5%8A%A9/relatedSearch">POST /projects/{project}/related</a><a class="api-link" href="/docs/api/#/%E6%90%9C%E7%B4%A2%E8%BE%85%E5%8A%A9/correctSearch">POST /projects/{project}/correct</a></p>
+<pre><code>{"query":"nanjing","limit":10}
+// 返回示例：{"items":[{"text":"南京","count":0}],"limit":10}</code></pre>
+<p>三个接口均接收自然搜索文字 query（最多 180 UTF-8 字节）和 limit（默认 10，0～20），返回 items 中的 text/count。count 是真实累计搜索次数，0 表示业务词表补充的冷启动候选，不是热度。辅助接口不记录搜索日志；不会执行 query 中的字段或布尔检索语法，也不会自动改写业务 search 请求。选中建议后由调用方重新提交 search。</p>
+<ul><li>suggest 用于输入补全：优先原词前缀，其次全拼和首字母前缀，例如 chong、cq 可补出重庆。支持中文、英文及有真实词项/成功日志的中英混合文字。</li><li>related 用于相关搜索：对输入分词后按 OR 召回，优先相关性，再比较真实搜索次数、业务文档频次和文本字节序。它可以返回包含输入词的历史组合搜索，不限于字符串前缀。</li><li>correct 用于纠错：先查全拼/首字母映射，再查模糊音，最后结合 Xapian spelling 和有界编辑距离。各层按真实搜索次数、业务文档频次及文本字节序排序。原输入零命中也可调用；不将错误输入写入日志。</li></ul>
+<p>原词、全拼和简拼统一小写，拼音不保留声调；词组优先读音，单字保留有限多音字组合，最多 8 种。模糊音处理 zh/z、ch/c、sh/s、n/l、部分 b/p、ang/an、eng/en、ing/in 和 ü/u。拼音资源随程序离线交付，首次使用转换时在进程内建立只读查找表。它与分词词典是不同资源：分词二进制统一使用 scws2 XDB2；拼音映射直接取原始文本，不读取旧 XDB。词组表无法穷尽所有专名，不能保证多音字在任何上下文都正确。</p>
+<p>所有接口排除与输入相同的候选并去重，返回前确认候选仍可命中当前业务索引；历史日志保留并不保证继续出现在建议中。每层最多召回 100 项，总共最多验证 100 个不同候选，原生词项展开限 256；每个前缀预存最多 32 个 Unicode 码点，长前缀使用有界展开。达到预算时允许少于 limit，不返回精确候选总数。</p>
+<h3>候选从哪里来，何时更新</h3>
+<p>候选来源是成功首页日志，以及已提交的 db + 已存在 db_a 的无字段业务词项。业务词项限 2～180 UTF-8 字节，排除主键、字段 prefix、词干副本、纯数字及内部词项；没有最低文档频次门槛，单个汉字、冷门人名和含文字的型号都可补充。只补充真实存在的词项，不把文档中相邻词任意拼成短语；多词搜索组合主要来自成功搜索日志，full tokenizer 的整体词也可直接成为候选。</p>
+<p>首次存在数据时、reset 后、在线 rebuild 完成后异步完整刷新；日常默认每 1800 秒处理已提交的变化，每 86400 秒完整校准。用 <code>--candidate-update-seconds N</code> 和 <code>--candidate-full-seconds N</code> 配置，范围均为 1～2592000 秒。归档不改变业务语料，不单独触发完整刷新。更新拼音资源重新构建程序后，内容指纹变化会安排完整刷新。项目词典在 reset/rebuild 激活后，辅助派生分词也随本轮刷新更新。</p>
+<p class="api-row"><a class="api-link" href="/docs/api/#/%E6%90%9C%E7%B4%A2%E8%BE%85%E5%8A%A9/getCandidateStatus">GET /projects/{project}/candidates/status</a><a class="api-link" href="/docs/api/#/%E6%90%9C%E7%B4%A2%E8%BE%85%E5%8A%A9/refreshCandidates">POST /projects/{project}/candidates/refresh</a></p>
+<pre><code>{"kind":"full"}
+{"kind":"incremental"}</code></pre>
+<p>refresh 默认 full，202/scheduled 表示安排完成，查看 status 的 job、full_pending、incremental_pending、dirty_terms、last_full_ms 和 last_incremental_ms 确认执行。ready 表示当前业务源和派生资源已完成过完整刷新，仍可能有新的增量待同步。空项目也可手动刷新，首次增量请求会先完成完整初始化。业务 accepted/applied 与候选进度分开；业务搜索不等待候选刷新。</p>
+<p>辅助更新复用 log 的唯一 importer，真实统计批次可以在候选分块之间提交。全量词表任务与归档共用一个重任务名额，仍受全服务 importer 上限限制；扫描及清理每块最多 512 项，原生检查点与候选同事务提交，确认丢失或进程重启可继续。待同步变化超过 100000 个词项或 8 MiB 时降为全量校准。重置使旧任务失效但保留真实历史计数；删除项目停止关联任务，不会复活目录。</p></section>
 <section id="rebuild"><h2><small>14</small>全量重建</h2>
 <p>重建用于从调用方的数据源重新构造项目的完整索引。没有历史提交回滚，也不从持久队列自动恢复整份原文。<strong>调用方必须重新提交全量数据。</strong></p>
 <p class="api-row"><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/rebuildProject">POST /projects/{project}/rebuild</a><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">GET /projects/{project}/status</a></p>

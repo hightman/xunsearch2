@@ -1749,6 +1749,291 @@
           }
         }
       }
+    },
+    "/api/v1/projects/{project}/suggest": {
+      "post": {
+        "tags": [
+          "搜索辅助"
+        ],
+        "summary": "输入补全",
+        "operationId": "suggestSearch",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "demo"
+          }
+        ],
+        "description": "按原词前缀，再按全拼/首字母前缀召回。各层按真实搜索次数、业务文档频次降序及文本字节序排序。 排除原查询、去重并验证当前业务命中；不递归写搜索日志。每层最多取 100 项，总共最多校验 100 个候选，原生展开上限 256；达到预算可能少于 limit。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuxiliaryInput"
+              },
+              "example": {
+                "query": "nanjing",
+                "limit": 10
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "候选结果；尚未建立辅助索引时 items 为空。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuxiliaryResults"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "参数、权限、项目或索引错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project}/related": {
+      "post": {
+        "tags": [
+          "搜索辅助"
+        ],
+        "summary": "相关搜索",
+        "operationId": "relatedSearch",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "demo"
+          }
+        ],
+        "description": "按分词 OR 召回，先按相关性，再按真实搜索次数、业务文档频次及文本字节序排序。 排除原查询、去重并验证当前业务命中；不递归写搜索日志。每层最多取 100 项，总共最多校验 100 个候选，原生展开上限 256；达到预算可能少于 limit。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuxiliaryInput"
+              },
+              "example": {
+                "query": "nanjing",
+                "limit": 10
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "候选结果；尚未建立辅助索引时 items 为空。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuxiliaryResults"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "参数、权限、项目或索引错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project}/correct": {
+      "post": {
+        "tags": [
+          "搜索辅助"
+        ],
+        "summary": "搜索纠错",
+        "operationId": "correctSearch",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "demo"
+          }
+        ],
+        "description": "依次召回全拼/首字母、模糊音、拼写纠错。只返回建议，不替换业务查询；原输入可以零命中。 排除原查询、去重并验证当前业务命中；不递归写搜索日志。每层最多取 100 项，总共最多校验 100 个候选，原生展开上限 256；达到预算可能少于 limit。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuxiliaryInput"
+              },
+              "example": {
+                "query": "nanjing",
+                "limit": 10
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "候选结果；尚未建立辅助索引时 items 为空。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuxiliaryResults"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "参数、权限、项目或索引错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project}/candidates/status": {
+      "get": {
+        "tags": [
+          "搜索辅助"
+        ],
+        "summary": "查看候选同步状态",
+        "operationId": "getCandidateStatus",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "demo"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "候选索引后台进度，不代表业务写入队列进度。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CandidateStatus"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "参数、权限、项目或索引错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project}/candidates/refresh": {
+      "post": {
+        "tags": [
+          "搜索辅助"
+        ],
+        "summary": "请求刷新候选索引",
+        "operationId": "refreshCandidates",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "demo"
+          }
+        ],
+        "description": "返回 202 表示已安排，查看候选 status 确认完成。重复请求可合并；不会触发业务重建。",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "full",
+                      "incremental"
+                    ],
+                    "default": "full"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "已安排刷新",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "scheduled": {
+                      "type": "boolean"
+                    },
+                    "kind": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "参数、权限、项目或索引错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2726,6 +3011,109 @@
             "maximum": 3600,
             "default": 60,
             "description": "当前 worker 的日志聚合间隔，--log-flush-seconds。"
+          }
+        }
+      },
+      "AuxiliaryInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "query"
+        ],
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "自然搜索文字，最多 180 UTF-8 字节；不执行字段或布尔查询语法。"
+          },
+          "limit": {
+            "type": "integer",
+            "default": 10,
+            "minimum": 0,
+            "maximum": 20
+          }
+        }
+      },
+      "AuxiliaryResults": {
+        "type": "object",
+        "required": [
+          "items",
+          "limit"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "text",
+                "count"
+              ],
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "count": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "真实累计搜索次数，业务冷启动候选为 0。"
+                }
+              }
+            }
+          },
+          "limit": {
+            "type": "integer"
+          }
+        }
+      },
+      "CandidateStatus": {
+        "type": "object",
+        "properties": {
+          "ready": {
+            "type": "boolean",
+            "description": "当前业务源及派生资源已至少完成一次完整刷新。"
+          },
+          "failed": {
+            "type": "boolean"
+          },
+          "full_pending": {
+            "type": "boolean"
+          },
+          "dirty_terms": {
+            "type": "integer"
+          },
+          "update_seconds": {
+            "type": "integer",
+            "default": 1800
+          },
+          "full_seconds": {
+            "type": "integer",
+            "default": 86400
+          },
+          "last_full_ms": {
+            "type": "integer"
+          },
+          "last_incremental_ms": {
+            "type": "integer"
+          },
+          "job": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "full",
+                  "incremental"
+                ]
+              },
+              "progress": {
+                "type": "object"
+              }
+            }
+          },
+          "incremental_pending": {
+            "type": "boolean",
+            "description": "已请求增量刷新，等待后台安排。"
           }
         }
       }

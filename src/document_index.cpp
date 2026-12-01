@@ -27,8 +27,8 @@ void index_text(Xapian::Document &doc, Xapian::TermGenerator &tg, const Field &f
     tg.increase_termpos(100);
 }
 } // namespace
-void index_document(Xapian::WritableDatabase &db, Xapian::TermGenerator &tg, const json &schema,
-                    const json &payload, const std::string &database) {
+Xapian::docid index_document(Xapian::WritableDatabase &db, Xapian::TermGenerator &tg,
+                             const json &schema, const json &payload, const std::string &database) {
     const auto plan = field_plan(schema);
     Xapian::Document doc;
     tg.set_document(doc);
@@ -70,6 +70,6 @@ void index_document(Xapian::WritableDatabase &db, Xapian::TermGenerator &tg, con
     }
     const auto id = payload["id"].get<std::string>();
     doc.set_data(json({{"id", id}, {"database", database}, {"values", stored}}).dump());
-    db.replace_document(key_term(id), doc);
+    return db.replace_document(key_term(id), doc);
 }
 } // namespace xs

@@ -2,6 +2,7 @@
 #include "runtime.hpp"
 #include "index_storage.hpp"
 #include "search_log.hpp"
+#include "candidates.hpp"
 #include "ipc.hpp"
 #include "worker_pool.hpp"
 #include <event2/event.h>
@@ -45,7 +46,7 @@ class Imports {
     struct Child {
         std::string project, db, identity, writer_nonce, previous_writer;
         std::int64_t epoch;
-        bool obsolete = false, archiver = false;
+        bool obsolete = false, archiver = false, candidate_full = false;
     };
     std::map<pid_t, Child> children_;
     std::map<std::pair<std::string, std::string>,
@@ -327,12 +328,17 @@ class Imports {
                         try {
                             Store store(project_directory(config_.root, project), false, true);
                             auto identity = store.identity();
+                            const auto candidates = candidate_state(store);
+                            if (candidates_due(store, project, config_))
+                                report_({{"type", "candidate_schedule"},
+                                         {"project", project},
+                                         {"identity", identity}});
                             auto s = store.sql(
                                 "SELECT d.project,d.name,d.retry_epoch,d.writer_nonce FROM "
                                 "databases d "
                                 "LEFT JOIN queue q ON d.project=q.project AND d.name=q.db "
                                 "WHERE d.error='' AND d.role!='retired' GROUP BY d.project,d.name "
-                                "ORDER BY min(q.id)");
+                                "ORDER BY (d.role='log'),min(q.id)");
                             while (children_.size() < static_cast<std::size_t>(config_.importers) &&
                                    s.step()) {
                                 Child child{s.text(0),      s.text(1), identity,
@@ -350,7 +356,7 @@ class Imports {
                                 auto state = store.database(child.project, child.db);
                                 bool archive_busy = false;
                                 for (const auto &entry : children_)
-                                    if (entry.second.archiver)
+                                    if (entry.second.archiver || entry.second.candidate_full)
                                         archive_busy = true;
                                 const bool recovering_archive =
                                     state["mode"] == "archiving" ||
@@ -363,8 +369,18 @@ class Imports {
                                       config_.archive_due(state["layout"]) &&
                                       !fs::exists(project_directory(config_.root, project) /
                                                   (child.db + ".pending"))));
+                                const bool auxiliary = child.db == "log" &&
+                                                       candidates.is_object() &&
+                                                       candidates.contains("job");
+                                const bool allow_candidates =
+                                    auxiliary &&
+                                    !pending_write(project_directory(config_.root, project),
+                                                   store.primary(project)) &&
+                                    (candidates["job"]["kind"] != "full" || !archive_busy);
+                                child.candidate_full =
+                                    allow_candidates && candidates["job"]["kind"] == "full";
                                 if (running || (recovering_archive && archive_busy) ||
-                                    (!child.archiver &&
+                                    (!child.archiver && !allow_candidates &&
                                      !(state["role"] == "log" &&
                                        log_maintenance_due(state["layout"],
                                                            config_.log_retention_days)) &&
@@ -390,7 +406,9 @@ class Imports {
                                     child.identity.data(),
                                     owner.data(),
                                     child.writer_nonce.data(),
-                                    const_cast<char *>(child.archiver ? "archive" : "import"),
+                                    const_cast<char *>(child.archiver     ? "archive"
+                                                       : allow_candidates ? "candidates"
+                                                                          : "import"),
                                     retention.data(),
                                     config_.log_timezone.data(),
                                     nullptr};
@@ -510,6 +528,8 @@ class Imports {
 };
 json apply_message(const Config &config, const json &message) {
     const auto type = str(message, "type");
+    if (type == "candidate_schedule")
+        return schedule_candidates(config, message);
     if (type == "search_logs")
         return accept_search_counts(config, message);
     if (type == "http") {
@@ -550,7 +570,7 @@ json apply_message(const Config &config, const json &message) {
     }
     require(type == "begin_archive" || type == "prepare_archive" || type == "prepare_publication" ||
                 type == "claim" || type == "applied" || type == "publish" || type == "cancel" ||
-                type == "failed",
+                type == "failed" || type == "candidate_progress",
             "Unknown IPC operation");
     auto project = str(message, "project"), name = str(message, "database");
     valid_name(project);
@@ -597,6 +617,12 @@ json apply_message(const Config &config, const json &message) {
         return {{"status", 200}, {"obsolete", true}};
     }
     if (state["role"] == "retired" && type == "failed") {
+        store.commit();
+        return {{"status", 200}};
+    }
+    if (type == "candidate_progress") {
+        require(name == "log", "Candidate progress belongs to the auxiliary writer");
+        candidate_progress(store, message);
         store.commit();
         return {{"status", 200}};
     }
@@ -667,6 +693,9 @@ json apply_message(const Config &config, const json &message) {
             layout["log_retention_days"] = config.log_retention_days;
             save_layout(store, project, name, layout);
         }
+        if (message.contains("candidate_changes") && state["role"] == "primary" &&
+            message["candidate_changes"].at("generation") == state["active_generation"])
+            note_candidate_changes(store, id, message["candidate_changes"]);
         if (message.contains("metrics")) {
             auto layout = state["layout"];
             layout["delta_documents"] = message["metrics"].at("documents").get<std::int64_t>();

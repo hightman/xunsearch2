@@ -283,7 +283,7 @@ class Integration(unittest.TestCase):
         self.put('online', {'title': '在线'})
         self.wait()
         self.seed_internal('db_a', [{'id': 'archived', 'title': '归档'}])
-        self.seed_internal('log', [{'id': 'logged', 'title': '日志'}], role='log')
+        self.seed_internal('trace_test', [{'id': 'logged', 'title': '日志'}], role='log')
         project = Path(self.temp.name) / 'projects/demo'
         fixture = Path(BINARY).parent / 'index_fixture'
         for name, synonyms in [('db', {'shared': ['first'], 'a': ['b']}),
@@ -302,7 +302,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout), {'documents': 0,
                          'synonyms': {'shared': ['first', 'second'], 'a': ['b'], 'c': ['d']}})
         self.assertEqual((project / 'dict.txt').read_text(), '保留词典文件\n')
-        logged = subprocess.run([str(fixture), 'read', str(project / 'log')],
+        logged = subprocess.run([str(fixture), 'read', str(project / 'trace_test')],
                                 check=True, capture_output=True, timeout=10)
         self.assertEqual(json.loads(logged.stdout)['documents'], 1)
         self.assertEqual(self.query()['hits'], [])
@@ -561,7 +561,7 @@ class Integration(unittest.TestCase):
             {"id": "archived", "title": "共同关键词", "tag": "mixed", "price": 10, "rating": 1.0, "enabled": "N"},
             {"id": "same", "title": "过期关键词", "tag": "mixed", "price": -1},
         ])
-        self.seed_internal("log", [{"id": "logged", "title": "共同关键词", "tag": "mixed", "price": 0}], role="log")
+        self.seed_internal("trace_test", [{"id": "logged", "title": "共同关键词", "tag": "mixed", "price": 0}], role="log")
         result = self.query("共同", filters=[{"field": "tag", "term": "mixed"}], sort={"field": "price", "order": "asc"})
         self.assertEqual([h["id"] for h in result["hits"]], ["archived", "same"])
         self.assertTrue(all("database" not in hit for hit in result["hits"]))
@@ -1327,6 +1327,220 @@ class Integration(unittest.TestCase):
         self.assertEqual(len(self.query("失败后重试")["hits"]), 1)
 
 
+class Candidates(unittest.TestCase):
+    setUp = Integration.setUp
+    status = Integration.status
+    wait = Integration.wait
+    put = Integration.put
+    query = Integration.query
+    canonical_schema = Integration.canonical_schema
+    seed_internal = Integration.seed_internal
+
+    def candidate_status(self):
+        return self.service.request('GET', self.base + '/candidates/status')
+
+    def wait_candidates(self, predicate=None):
+        until = time.monotonic() + 30
+        while time.monotonic() < until:
+            state = self.candidate_status()
+            if state['ready'] and state['job'] is None and not state.get('full_pending') and not state.get('incremental_pending') and (predicate is None or predicate(state)):
+                return state
+            time.sleep(.05)
+        self.fail('Candidates did not settle: ' + str(state) + '\n' + (Path(self.temp.name) / 'server.log').read_text()[-7000:])
+
+    def entries(self):
+        project = Path(self.temp.name) / 'projects/demo'
+        with (project / 'publish.lock').open('r+b') as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            output = subprocess.check_output([str(Path(BINARY).parent / 'index_fixture'), 'candidates', str(project / 'log')])
+        return json.loads(output)
+
+    def refresh(self, kind='full'):
+        self.service.request('POST', self.base + '/candidates/refresh', {'kind': kind}, 202)
+
+    def test_cold_start_includes_delta_archive_and_rare_terms_without_hot_counts(self):
+        self.seed_internal('db_a', [{'id': 'archive-only', 'title': 'archived raremodel', 'tag': 'hidden'}])
+        self.put('live', {'title': 'live 茶', 'body': '123456', 'tag': 'private'})
+        self.wait()
+        self.refresh()
+        self.wait_candidates()
+        terms = self.entries()
+        for key in ['archived', 'raremodel', 'live', '茶']:
+            self.assertIn(key, terms)
+            self.assertEqual(terms[key]['count'], 0)
+            self.assertEqual(terms[key]['business_count'], 1)
+        self.assertNotIn('123456', terms)
+        self.assertNotIn('hidden', terms)
+        self.assertNotIn('private', terms)
+        self.assertFalse(any(key.startswith('Q') for key in terms))
+        self.assertEqual(self.service.request('POST', self.base + '/hot', {})['items'], [])
+
+    def test_incremental_updates_remove_sources_and_preserve_true_search_counts(self):
+        self.put('one', {'title': 'alpha beta'})
+        self.put('two', {'title': 'alpha'})
+        self.wait(); self.wait_candidates()
+        self.assertEqual(self.entries()['alpha']['business_count'], 2)
+        self.query('alpha')
+        until = time.monotonic() + 20
+        while time.monotonic() < until:
+            if self.service.request('POST', self.base + '/hot', {})['items']: break
+            time.sleep(.05)
+        self.put('one', {'title': 'gamma'})
+        self.service.request('DELETE', self.base + '/documents/two', expected=202)
+        self.wait()
+        self.assertEqual(self.entries()['alpha']['business_count'], 2)
+        self.assertGreater(self.candidate_status()['dirty_terms'], 0)
+        self.refresh('incremental')
+        self.wait_candidates(lambda state: state['dirty_terms'] == 0)
+        terms = self.entries()
+        self.assertNotIn('beta', terms)
+        self.assertEqual(terms['alpha']['business_count'], 0)
+        self.assertEqual(terms['alpha']['count'], 1)
+        self.assertEqual(terms['gamma']['business_count'], 1)
+        self.assertEqual(terms['gamma']['count'], 0)
+        self.assertEqual(self.service.request('POST', self.base + '/hot', {})['items'], [{'text': 'alpha', 'count': 1}])
+
+    def test_reset_and_online_rebuild_refresh_source_but_preserve_history(self):
+        self.put('old', {'title': 'oldword'})
+        self.wait(); self.wait_candidates()
+        self.query('oldword')
+        until = time.monotonic() + 20
+        while not self.service.request('POST', self.base + '/hot', {})['items'] and time.monotonic() < until: time.sleep(.05)
+        self.service.request('POST', self.base + '/rebuild', {'action': 'reset'})
+        self.wait_candidates()
+        self.assertEqual(self.entries()['oldword']['business_count'], 0)
+        self.assertEqual(self.entries()['oldword']['count'], 1)
+        self.service.request('POST', self.base + '/rebuild', {'action': 'begin'}, 202)
+        self.put('new', {'title': 'newword'})
+        self.service.request('POST', self.base + '/rebuild', {'action': 'finish'}, 202)
+        self.wait(mode='normal'); self.wait_candidates()
+        self.assertEqual(self.entries()['newword']['business_count'], 1)
+        self.assertEqual(self.entries()['oldword']['count'], 1)
+
+    def test_short_configured_incremental_interval_applies_after_restart(self):
+        self.put('one', {'title': 'firstword'})
+        self.wait(); self.wait_candidates()
+        self.service.stop()
+        self.service = Service(self.temp.name, '--candidate-update-seconds', '1')
+        self.addCleanup(lambda: self.service.stop())
+        self.put('one', {'title': 'secondword'})
+        self.wait(); self.wait_candidates(lambda state: state['dirty_terms'] == 0)
+        self.assertNotIn('firstword', self.entries())
+        self.assertIn('secondword', self.entries())
+
+    def test_multichunk_full_refresh_resumes_across_service_restart(self):
+        docs = [{'id': 'id' + str(i), 'title': 'rareword' + str(i)} for i in range(1400)]
+        for start in range(0, len(docs), 500):
+            self.service.request('POST', self.base + '/documents', docs[start:start + 500], 202)
+        self.wait(); self.refresh(); self.wait_candidates()
+        self.assertEqual(len(self.entries()), 1400)
+        self.refresh()
+        self.service.stop()
+        self.service = Service(self.temp.name)
+        self.addCleanup(lambda: self.service.stop())
+        self.wait_candidates()
+        entries = self.entries()
+        self.assertEqual(len(entries), 1400)
+        self.assertTrue(all(v['business_count'] == 1 and v['count'] == 0 for v in entries.values()))
+        self.assertEqual(self.service.request('POST', self.base + '/hot', {})['items'], [])
+
+    def test_native_candidate_commit_replays_after_lost_sql_completion(self):
+        self.put('source', {'title': 'alpha beta'})
+        self.wait(); self.wait_candidates()
+        self.query('alpha')
+        until = time.monotonic() + 20
+        while not self.service.request('POST', self.base + '/hot', {})['items'] and time.monotonic() < until:
+            time.sleep(.05)
+        project = Path(self.temp.name) / 'projects/demo'
+        for kind in ['full', 'incremental']:
+            with self.subTest(kind=kind):
+                if kind == 'incremental':
+                    self.put('source', {'title': 'alpha gamma'})
+                    self.wait()
+                # Hold publication so native candidate transactions cannot commit,
+                # while the coordinator can persist a new job and its watermark.
+                with (project / 'publish.lock').open('r+b') as gate:
+                    fcntl.flock(gate, fcntl.LOCK_SH)
+                    self.refresh(kind)
+                    until = time.monotonic() + 10
+                    while time.monotonic() < until:
+                        with self.service.metadata(project / 'metadata.sqlite3') as db:
+                            state = json.loads(db.execute("SELECT value FROM metadata WHERE key='candidates.state'").fetchone()[0])
+                            dirty = db.execute('SELECT term,sequence FROM candidate_dirty').fetchall()
+                        if 'job' in state: break
+                        time.sleep(.03)
+                    self.assertEqual(state.get('job', {}).get('kind'), kind)
+                self.wait_candidates()
+                expected = self.entries()
+                self.service.stop()
+                # Restore the durable SQL state from before native completion.
+                # The native checkpoint and candidate documents stay committed.
+                with closing(sqlite3.connect(project / 'metadata.sqlite3')) as db:
+                    db.execute("UPDATE metadata SET value=? WHERE key='candidates.state'", (json.dumps(state),))
+                    db.executemany('INSERT OR REPLACE INTO candidate_dirty(term,sequence) VALUES(?,?)', dirty)
+                    db.commit()
+                self.service = Service(self.temp.name)
+                self.addCleanup(lambda: self.service.stop())
+                self.wait_candidates(lambda status: status['dirty_terms'] == 0)
+                self.assertEqual(self.entries(), expected)
+                self.assertEqual(self.service.request('POST', self.base + '/hot', {})['items'], [{'text': 'alpha', 'count': 1}])
+
+    def auxiliary(self, mode, query, **extra):
+        return self.service.request('POST', self.base + '/' + mode, {'query': query, **extra})['items']
+
+    def test_phonetic_english_and_mixed_candidates_without_search_history(self):
+        # A full tokenizer keeps the mixed model name as a real business term;
+        # cold-start candidates must not invent phrases from adjacent words.
+        self.service.request('PUT', self.base, {'fields': FIELDS + [
+            {'name': 'model', 'index': True, 'tokenizer': 'full'}]})
+        self.service.request('POST', self.base + '/documents', [
+            {'id': 'cq', 'title': '重庆'}, {'id': 'nj', 'title': '南京'},
+            {'id': 'en', 'title': 'search engine'}, {'id': 'bank', 'title': '银行'},
+            {'id': 'mixed', 'title': '南京iPhone16', 'model': '南京iPhone16'}], 202)
+        self.wait(); self.wait_candidates()
+        def texts(mode, query): return [i['text'] for i in self.auxiliary(mode, query)]
+        self.assertIn('重庆', texts('suggest', 'chong'))
+        self.assertIn('重庆', texts('suggest', 'cq'))
+        self.assertIn('银行', texts('suggest', 'yinhan'))
+        self.assertIn('南京', texts('correct', 'nanjing'))
+        self.assertIn('南京', texts('correct', 'lanjin'))
+        self.assertIn('search', texts('correct', 'serch'))
+        self.assertIn('iphone16', texts('suggest', 'iph'))
+        for query in ['南京iphone', 'nanjingiphone']:
+            self.assertIn('南京iphone16', texts('suggest', query))
+        for mode in ['correct', 'suggest', 'related']:
+            self.assertNotIn('南京', texts(mode, '南京'))
+        self.assertEqual(self.service.request('POST', self.base + '/hot', {})['items'], [])
+
+    def test_related_uses_terms_and_successful_phrase_history(self):
+        self.put('related', {'title': 'alpha beta'})
+        self.wait(); self.wait_candidates()
+        self.query('alpha beta')
+        until = time.monotonic() + 20
+        while not self.service.request('POST', self.base + '/hot', {})['items'] and time.monotonic() < until:
+            time.sleep(.05)
+        self.assertIn({'text': 'alpha beta', 'count': 1}, self.auxiliary('related', 'beta'))
+        self.assertIn({'text': 'alpha beta', 'count': 1}, self.auxiliary('suggest', 'al'))
+        self.service.request('DELETE', self.base + '/documents/related', expected=202)
+        self.wait()
+        self.assertEqual(self.auxiliary('correct', 'alfa beta'), [])
+        self.assertEqual(self.auxiliary('suggest', 'al'), [])
+        self.assertEqual(self.auxiliary('related', 'beta'), [])
+
+    def test_empty_inputs_limits_and_long_prefixes(self):
+        self.refresh()
+        self.wait_candidates()
+        self.assertEqual(self.entries(), {})
+        self.assertEqual(self.auxiliary('suggest', '   '), [])
+        self.service.request('POST', self.base + '/correct', {'query': 'a', 'limit': 21}, 400)
+        self.service.request('POST', self.base + '/correct', {'query': 'x' * 181}, 400)
+        self.service.request('POST', self.base + '/correct', {'query': 'a', 'limit': True}, 400)
+        self.put('long', {'title': 'longprefix' * 5})
+        self.wait(); self.refresh(); self.wait_candidates()
+        self.assertIn('longprefix' * 5, [i['text'] for i in self.auxiliary('suggest', 'longprefix' * 4)])
+        self.assertEqual(self.auxiliary('suggest', 'long', limit=0), [])
+
+
 class SearchLogs(unittest.TestCase):
     setUp = Integration.setUp
     status = Integration.status
@@ -1551,7 +1765,7 @@ class SearchLogs(unittest.TestCase):
         state = self.service.request('GET', '/health/logging')
         self.assertEqual(state['buffered_events'], 1)
         self.assertEqual(state['persisted_events'], 0)
-        self.assertFalse(self.status()['search_log']['created'])
+        self.assertEqual(self.counts(), {})
         self.service.stop()
         self.service = Service(self.temp.name)
         self.addCleanup(lambda: self.service.stop())
@@ -1567,15 +1781,15 @@ class SearchLogs(unittest.TestCase):
         start = time.monotonic()
         self.query('window')
         time.sleep(1)
-        self.assertFalse(self.status()['search_log']['created'])
+        self.assertEqual(self.service.request('GET', '/health/logging')['persisted_events'], 0)
         self.query('window')
         time.sleep(1)
         self.query('window')
         until = start + 4.5
         while time.monotonic() < until:
-            if self.status()['search_log']['created']: break
+            if self.service.request('GET', '/health/logging')['persisted_events'] == 3: break
             time.sleep(.03)
-        self.assertTrue(self.status()['search_log']['created'])
+        self.assertEqual(self.service.request('GET', '/health/logging')['persisted_events'], 3)
         self.assertLess(time.monotonic() - start, 4.5)
         self.await_counts({'window': 3})
 
@@ -1588,7 +1802,7 @@ class SearchLogs(unittest.TestCase):
         start = time.monotonic()
         for n in range(256):
             self.assertTrue(self.query('threshold OR item' + str(n))['hits'])
-            if n == 127: self.assertFalse(self.status()['search_log']['created'])
+            if n == 127: self.assertEqual(self.service.request('GET', '/health/logging')['persisted_events'], 0)
         until = time.monotonic() + 15
         found = 0
         while time.monotonic() < until:
@@ -2128,9 +2342,13 @@ class AutoArchive(unittest.TestCase):
                     while self.status()['mode'] != 'publishing' and time.monotonic() < until: time.sleep(.03)
                     self.assertEqual(self.status()['mode'], 'publishing')
                     coordinator = json.loads((Path(self.temp.name) / 'processes.json').read_text())['coordinator']
-                    output = subprocess.check_output(['ps', '-axo', 'pid=,ppid='], text=True)
-                    children = [int(line.split()[0]) for line in output.splitlines() if len(line.split()) == 2 and int(line.split()[1]) == coordinator]
-                    self.assertEqual(len(children), 1)
+                    output = subprocess.check_output(['ps', '-ww', '-axo', 'pid=,ppid=,args='], text=True)
+                    children = [int(parts[0]) for line in output.splitlines()
+                                if len(parts := line.split(None, 2)) == 3 and int(parts[1]) == coordinator
+                                and parts[2].strip().startswith('xunsearch2: importer ')
+                                and parts[2].strip().endswith(' demo/db')]
+                    self.assertEqual(len(children), 1, '\n'.join(line for line in output.splitlines()
+                        if len(parts := line.split(None, 2)) == 3 and int(parts[1]) == coordinator))
                     os.kill(children[0], signal.SIGSTOP)
                     def resume_if_alive():
                         try: os.kill(children[0], signal.SIGCONT)

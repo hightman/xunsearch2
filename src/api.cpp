@@ -7,6 +7,7 @@
 #include "synonyms.hpp"
 #include "dictionary.hpp"
 #include "search_log.hpp"
+#include "candidates.hpp"
 #include <event2/keyvalq_struct.h>
 #include <event2/http.h>
 #include <xapian.h>
@@ -227,7 +228,8 @@ bool is_query_request(const Request &request) {
     try {
         auto path = split_path(request.path);
         return path.size() == 5 && path[0] == "api" && path[1] == "v1" && path[2] == "projects" &&
-               (path[4] == "search" || path[4] == "tokenize" || path[4] == "hot");
+               (path[4] == "search" || path[4] == "tokenize" || path[4] == "hot" ||
+                path[4] == "suggest" || path[4] == "related" || path[4] == "correct");
     } catch (const std::exception &) {
         return false;
     }
@@ -242,7 +244,7 @@ Reply execute(const Config &config, const Request &request) {
                 ((path.size() == 4 && request.method == "DELETE") ||
                  (path.size() >= 5 &&
                   (path[4] == "documents" || path[4] == "rebuild" || path[4] == "retry" ||
-                   path[4] == "synonyms" || path[4] == "dictionary")))) {
+                   path[4] == "synonyms" || path[4] == "dictionary" || path[4] == "candidates")))) {
                 ProjectDirectory directory(project_directory(config.root, path[3]));
                 ProjectGate snapshot(directory, false);
                 Store store(project_directory(config.root, path[3]), false, true);
@@ -369,7 +371,8 @@ Reply execute(const Config &config, const Request &request) {
         if ((path.size() >= 5 &&
              (path[4] == "documents" || path[4] == "search" || path[4] == "rebuild" ||
               path[4] == "retry" || path[4] == "synonyms" || path[4] == "dictionary" ||
-              path[4] == "tokenize")) ||
+              path[4] == "candidates" || path[4] == "tokenize" || path[4] == "suggest" ||
+              path[4] == "related" || path[4] == "correct")) ||
             (path.size() == 4 && method == "DELETE"))
             check_admission(config, request, store);
         if (path.size() == 4 && method == "GET") {
@@ -506,6 +509,51 @@ Reply execute(const Config &config, const Request &request) {
                               "synonyms", operation, json::object());
             store.commit();
             return accepted(sequence);
+        }
+        if (path.size() == 6 && path[4] == "candidates") {
+            if (method == "GET" && path[5] == "status")
+                return Reply::data(200, candidate_status(store, config));
+            if (method == "POST" && path[5] == "refresh") {
+                const auto body = body_json(request);
+                keys(body, {"kind"});
+                const auto kind = body.value("kind", std::string("full"));
+                require(kind == "full" || kind == "incremental", "Unknown candidate refresh kind");
+                guard = std::make_unique<ProjectGate>(directory, false);
+                store.begin();
+                request_candidate_refresh(store, kind);
+                store.commit();
+                return Reply::data(202, {{"scheduled", true}, {"kind", kind}});
+            }
+        }
+        if (path.size() == 5 && method == "POST" &&
+            (path[4] == "suggest" || path[4] == "related" || path[4] == "correct")) {
+            const auto body = body_json(request);
+            store.begin(false);
+            const auto schema = store.project(project);
+            const auto business = store.search_indexes(project);
+            json logs = json::array();
+            auto exists = store.sql("SELECT 1 FROM databases WHERE name='log'");
+            if (exists.step())
+                logs.push_back(store.database(project, "log"));
+            store.commit();
+            std::vector<fs::path> paths;
+            for (const auto &states : {business, logs})
+                for (const auto &state : states)
+                    paths.push_back(reader_lock_path(config.root, project, str(state, "name"),
+                                                     state["active_generation"].get<int>()));
+            IndexLease lease(std::move(paths));
+            guard.reset();
+            for (int attempt = 0; attempt < 2; ++attempt) {
+                try {
+                    auto reply = Reply::data(200, search_auxiliary(config.root, project, schema,
+                                                                   business, logs, path[4], body));
+                    reply.scope = ensure_query_current(config, project, project_instance, schema);
+                    return reply;
+                } catch (const Xapian::DatabaseModifiedError &) {
+                    if (attempt)
+                        throw;
+                }
+            }
         }
         if (path.size() == 5 && path[4] == "hot" && method == "POST") {
             auto reply =

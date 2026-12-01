@@ -97,6 +97,7 @@ struct Config {
         importers = 4;
     ImportPolicy import_policy;
     int log_retention_days = 30, log_flush_seconds = 60;
+    int candidate_update_seconds = 1800, candidate_full_seconds = 86400;
     std::string log_timezone = "local";
     std::int64_t archive_documents = 100000, archive_bytes = 256 * 1024 * 1024;
     bool archive_due(const json &layout) const {
@@ -119,7 +120,8 @@ int run_master(const Config &config, int root_lock);
 int run_coordinator(const Config &config, int listener, int ready_fd);
 int run_importer(const fs::path &root, const std::string &project, const std::string &db,
                  std::int64_t epoch, const std::string &identity, int owner,
-                 const std::string &writer_nonce, bool archive, int log_retention_days);
+                 const std::string &writer_nonce, bool archive, int log_retention_days,
+                 bool candidates_allowed);
 int prepare_reset(const fs::path &root, const std::string &project, const std::string &identity,
                   int generation, std::int64_t sequence, int owner, const std::string &delta_id);
 int publish_index(const fs::path &root, const std::string &project, const std::string &name,
@@ -127,6 +129,9 @@ int publish_index(const fs::path &root, const std::string &project, const std::s
                   int owner);
 json search(const fs::path &root, const std::string &project, const json &schema,
             const json &databases, const json &query, std::string *log_text = nullptr);
+json search_auxiliary(const fs::path &root, const std::string &project, const json &schema,
+                      const json &business_states, const json &log_states, const std::string &mode,
+                      const json &body);
 Reply read_synonyms(const fs::path &root, const std::string &project, const json &states,
                     const json &options, bool export_text = false);
 json read_document(const fs::path &root, const std::string &project, const json &schema,

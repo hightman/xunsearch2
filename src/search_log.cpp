@@ -1,4 +1,5 @@
 #include "search_log.hpp"
+#include "candidates.hpp"
 #include "index_storage.hpp"
 #include "ipc.hpp"
 #include <ctime>
@@ -24,18 +25,21 @@ void add_count(Xapian::WritableDatabase &db, Xapian::TermGenerator &indexer,
     auto found = db.postlist_begin(key);
     Xapian::Document doc;
     std::uint64_t total = 0;
+    json data = {{"text", text}, {"count", 0}};
     if (found != db.postlist_end(key)) {
         doc = db.get_document(*found);
-        total = json::parse(doc.get_data()).at("count").get<std::uint64_t>();
+        data = json::parse(doc.get_data());
+        total = data.at("count").get<std::uint64_t>();
     } else {
         doc.add_boolean_term(key);
         doc.add_boolean_term(bucket);
-        if (candidate) {
-            indexer.set_document(doc);
-            indexer.index_text_without_positions(text);
-        }
     }
     total = checked_add(total, count);
+    data["count"] = total;
+    if (candidate) {
+        write_candidate(db, indexer, text, data);
+        return;
+    }
     doc.add_value(0, Xapian::sortable_serialise(static_cast<double>(total)));
     doc.add_value(1, text);
     doc.set_data(json{{"text", text}, {"count", total}}.dump());
@@ -217,14 +221,18 @@ json read_hot_searches(const Config &config, const std::string &project, Store &
         locate_index(project_directory(config.root, project), online_components(state).front())
             .string());
     Xapian::Enquire enquire(db);
-    enquire.set_query(Xapian::Query(bucket));
+    enquire.set_query(
+        Xapian::Query(Xapian::Query::OP_AND, Xapian::Query(bucket),
+                      Xapian::Query(Xapian::Query::OP_VALUE_GE, 0, Xapian::sortable_serialise(1))));
     Xapian::MultiValueKeyMaker key;
     key.add_value(0, true);
     key.add_value(1);
     enquire.set_sort_by_key(&key, false);
     const auto matches = enquire.get_mset(offset, limit);
-    for (auto it = matches.begin(); it != matches.end(); ++it)
-        result["items"].push_back(json::parse(it.get_document().get_data()));
+    for (auto it = matches.begin(); it != matches.end(); ++it) {
+        const auto entry = json::parse(it.get_document().get_data());
+        result["items"].push_back({{"text", entry.at("text")}, {"count", entry.at("count")}});
+    }
     return result;
 }
 struct SearchLogClient::Impl {

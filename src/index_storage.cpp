@@ -1,4 +1,5 @@
 #include "index_storage.hpp"
+#include "candidates.hpp"
 #include <fcntl.h>
 #include <unistd.h>
 #include <set>
@@ -308,6 +309,8 @@ json finish_publication(Store &store, const std::string &project, const std::str
         .bind(5, project)
         .bind(6, name)
         .step();
+    if (name == "db" && (plan["kind"] == "reset" || plan["kind"] == "rebuild"))
+        reset_candidate_source(store);
     return {{"operations", discarded_operations}, {"documents", discarded_documents}};
 }
 } // namespace xs

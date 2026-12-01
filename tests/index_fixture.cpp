@@ -55,6 +55,16 @@ int main(int argc, char **argv) {
             db.commit();
             return 0;
         }
+        if (argc == 3 && std::string(argv[1]) == "candidates") {
+            Xapian::Database db(argv[2]);
+            nlohmann::json result = nlohmann::json::object();
+            for (auto id = db.postlist_begin("T"); id != db.postlist_end("T"); ++id) {
+                const auto entry = nlohmann::json::parse(db.get_document(*id).get_data());
+                result[entry.at("text").get<std::string>()] = entry;
+            }
+            std::cout << result.dump();
+            return 0;
+        }
         if (argc == 3 && std::string(argv[1]) == "read") {
             Xapian::Database db(argv[2]);
             nlohmann::json synonyms = nlohmann::json::object();

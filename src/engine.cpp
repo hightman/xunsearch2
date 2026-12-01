@@ -7,6 +7,8 @@
 #include "synonyms.hpp"
 #include "dictionary.hpp"
 #include "search_log.hpp"
+#include "candidates.hpp"
+#include "pinyin.hpp"
 #include <xapian.h>
 #include <sys/file.h>
 #include <fcntl.h>
@@ -306,7 +308,8 @@ json stored_fields(const json &data, const json &schema) {
 } // namespace
 int run_importer(const fs::path &root, const std::string &project, const std::string &name,
                  std::int64_t epoch, const std::string &identity, int owner,
-                 const std::string &writer_nonce, bool archive_requested, int log_retention_days) {
+                 const std::string &writer_nonce, bool archive_requested, int log_retention_days,
+                 bool candidates_allowed) {
     valid_name(project);
     valid_name(name);
     if (getppid() != owner)
@@ -465,28 +468,42 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
                 require(index_identity(path) == state["layout"]["delta"],
                         "Search log identity changed");
                 Xapian::WritableDatabase db(path.string(), Xapian::DB_OPEN);
+                const auto dictionary =
+                    store.primary(project)["layout"].value("dictionary", std::string());
+                if (dictionary != loaded_dictionary) {
+                    configure_scws2(indexer, dictionary_path(".", dictionary));
+                    loaded_dictionary = dictionary;
+                }
                 auto last = std::stoll(db.get_metadata("xs.applied"));
-                db.begin_transaction();
-                const auto maintenance_day = log_day(wall_time_ms());
-                if (log_maintenance_due(state["layout"], log_retention_days))
-                    prune_search_counts(db, log_retention_days, current);
-                for (const auto &job : jobs) {
-                    require(job["kind"] == "search_log", "Invalid search log queue operation");
-                    const auto sequence = job["id"].get<std::int64_t>();
-                    if (sequence > last)
-                        apply_search_counts(db, indexer, job["payload"], log_retention_days,
-                                            current);
-                    last = std::max<std::int64_t>(last, sequence);
+                if (!jobs.empty() || log_maintenance_due(state["layout"], log_retention_days)) {
+                    db.begin_transaction();
+                    const auto maintenance_day = log_day(wall_time_ms());
+                    if (log_maintenance_due(state["layout"], log_retention_days))
+                        prune_search_counts(db, log_retention_days, current);
+                    for (const auto &job : jobs) {
+                        require(job["kind"] == "search_log", "Invalid search log queue operation");
+                        const auto sequence = job["id"].get<std::int64_t>();
+                        if (sequence > last)
+                            apply_search_counts(db, indexer, job["payload"], log_retention_days,
+                                                current);
+                        last = std::max<std::int64_t>(last, sequence);
+                    }
+                    {
+                        ProjectGate gate(directory, true);
+                        if (!current())
+                            break;
+                        db.set_metadata("xs.applied", std::to_string(last));
+                        db.commit_transaction();
+                    }
+                    rpc("applied", last, {{"log_pruned_day", maintenance_day}});
                 }
-                {
-                    ProjectGate gate(directory, true);
-                    if (!current())
-                        break;
-                    db.set_metadata("xs.applied", std::to_string(last));
-                    db.commit_transaction();
-                }
-                rpc("applied", last, {{"log_pruned_day", maintenance_day}});
-                if (jobs.empty())
+                bool worked = false;
+                if (candidates_allowed)
+                    worked = candidate_chunk(store, project, directory, db, indexer, current,
+                                             [&](const json &progress) {
+                                                 return rpc("candidate_progress", 0, progress);
+                                             });
+                if (jobs.empty() && !worked)
                     break;
                 continue;
             }
@@ -600,6 +617,8 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
                     locate_index(".", online_components(state)[1]).string(), Xapian::DB_OPEN);
             const auto applied = std::stoll(db.get_metadata("xs.applied"));
             auto last = applied;
+            CandidateChanges changes(online && state["role"] == "primary",
+                                     fs::exists(name + ".pending"));
             db.begin_transaction();
             if (archive)
                 archive->begin_transaction();
@@ -614,15 +633,24 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
                         for (const auto &document : job["payload"]) {
                             if (getppid() != owner || !directory.current())
                                 throw std::runtime_error("Index owner or project was removed");
-                            if (archive)
-                                archive->delete_document(
-                                    key_term(document["id"].get<std::string>()));
-                            index_document(db, indexer, job["schema"], document, name);
+                            const auto key = key_term(document["id"].get<std::string>());
+                            changes.capture(db, key);
+                            if (archive) {
+                                changes.capture(*archive, key);
+                                archive->delete_document(key);
+                            }
+                            const auto document_id =
+                                index_document(db, indexer, job["schema"], document, name);
+                            if (changes.enabled && !changes.full)
+                                changes.capture(db.get_document(document_id));
                         }
                     } else if (k == "delete") {
                         const auto term = key_term(job["payload"]["id"].get<std::string>());
-                        if (archive)
+                        changes.capture(db, term);
+                        if (archive) {
+                            changes.capture(*archive, term);
                             archive->delete_document(term);
+                        }
                         db.delete_document(term);
                     } else if (k != "init")
                         throw std::runtime_error("Unknown queue operation");
@@ -642,12 +670,30 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
                 if (archive)
                     archive->commit_transaction();
                 db.set_metadata("xs.applied", std::to_string(last));
+                if (changes.enabled && last > applied)
+                    db.set_metadata("xs.candidate_changes", changes.data(generation, last).dump());
                 db.commit_transaction();
                 clear_journal(name + ".pending");
             }
             json extra = json::object();
-            if (online)
+            if (online) {
                 extra["metrics"] = index_metrics(db, path);
+                if (state["role"] == "primary") {
+                    const auto saved = db.get_metadata("xs.candidate_changes");
+                    auto changes = json::parse(saved, nullptr, false);
+                    if (changes.is_object() && changes.contains("sequence") &&
+                        changes["sequence"] == last && changes.contains("generation") &&
+                        changes["generation"] == generation && changes.contains("terms") &&
+                        changes["terms"].is_array() && changes.contains("full") &&
+                        changes["full"].is_boolean())
+                        extra["candidate_changes"] = std::move(changes);
+                    else
+                        extra["candidate_changes"] = {{"generation", generation},
+                                                      {"sequence", last},
+                                                      {"full", true},
+                                                      {"terms", json::array()}};
+                }
+            }
             rpc("applied", last, extra);
         }
         close(lock);
@@ -924,5 +970,137 @@ json read_document(const fs::path &root, const std::string &project, const json 
         return {{"id", id}, {"fields", stored_fields(data, schema)}};
     }
     throw Error(404, "document_not_found", "Document not found");
+}
+json search_auxiliary(const fs::path &root, const std::string &project, const json &schema,
+                      const json &business_states, const json &log_states, const std::string &mode,
+                      const json &body) {
+    keys(body, {"query", "limit"});
+    const auto input = str(body, "query");
+    require(input.size() <= 180, "Auxiliary query exceeds 180 bytes");
+    int limit = 10;
+    if (body.contains("limit")) {
+        require(body["limit"].is_number_integer() && body["limit"] >= 0 && body["limit"] <= 20,
+                "limit must be between 0 and 20");
+        limit = body["limit"].get<int>();
+    }
+    json result = {{"items", json::array()}, {"limit", limit}};
+    auto canonical = [](const std::string &text) {
+        std::string value;
+        for (auto it = Xapian::Utf8Iterator(text); it != Xapian::Utf8Iterator(); ++it) {
+            if (!Xapian::Unicode::is_whitespace(*it))
+                Xapian::Unicode::append_utf8(value, Xapian::Unicode::tolower(*it));
+        }
+        return value;
+    };
+    for (auto it = Xapian::Utf8Iterator(input); it != Xapian::Utf8Iterator(); ++it)
+        require(*it <= 0x10ffff &&
+                    (Xapian::Unicode::get_category(*it) != Xapian::Unicode::CONTROL ||
+                     Xapian::Unicode::is_whitespace(*it)),
+                "Invalid auxiliary query character");
+    const auto normalized = canonical(input);
+    if (!limit || normalized.empty() || log_states.empty())
+        return result;
+    for (const auto &component : online_components(log_states.front()))
+        if (!fs::exists(locate_index(project_directory(root, project), component) / "iamglass"))
+            return result;
+    IndexView candidates(root, project, log_states), business(root, project, business_states);
+    auto &db = candidates.combined;
+    const auto dictionary =
+        dictionary_path(project_directory(root, project),
+                        business_states.front()["layout"].value("dictionary", std::string()));
+    std::vector<Xapian::Query> phases;
+    auto either = [](const std::vector<Xapian::Query> &queries) {
+        return Xapian::Query(Xapian::Query::OP_OR, queries.begin(), queries.end());
+    };
+    if (mode == "suggest") {
+        auto prefix_query = [](const std::string &ns, const std::string &text) {
+            auto n = std::distance(Xapian::Utf8Iterator(text), Xapian::Utf8Iterator());
+            if (n <= 32)
+                return Xapian::Query(ns + text);
+            // Longer inputs use exact-value terms, with a bounded native expansion.
+            return Xapian::Query(Xapian::Query::OP_WILDCARD, (ns == "C" ? "K" : ns + "=") + text,
+                                 256, Xapian::Query::WILDCARD_LIMIT_FIRST);
+        };
+        phases.push_back(prefix_query("C", Xapian::Unicode::tolower(input)));
+        std::vector<Xapian::Query> aliases;
+        for (const auto &form : phonetics(input)) {
+            aliases.push_back(prefix_query("P", form.full));
+            aliases.push_back(prefix_query("B", form.full));
+        }
+        phases.push_back(either(aliases));
+    } else if (mode == "related") {
+        Xapian::QueryParser parser;
+        configure_scws2(parser, dictionary);
+        parser.set_database(db);
+        parser.set_default_op(Xapian::Query::OP_OR);
+        phases.push_back(parser.parse_query(input, 0, "R"));
+    } else {
+        std::vector<Xapian::Query> exact, fuzzy, spelling;
+        for (const auto &form : phonetics(input)) {
+            exact.emplace_back("P=" + form.full);
+            exact.emplace_back("B=" + form.full);
+            fuzzy.emplace_back("F=" + form.fuzzy);
+            if (form.full.size() >= 3 && form.full.size() <= 64)
+                spelling.emplace_back(Xapian::Query::OP_EDIT_DISTANCE, "P=" + form.full, 256,
+                                      Xapian::Query::WILDCARD_LIMIT_FIRST, Xapian::Query::OP_OR,
+                                      form.full.size() < 5 ? 1 : 2, 2);
+        }
+        phases.push_back(either(exact));
+        phases.push_back(either(fuzzy));
+        // Xapian's spelling table includes the original words and their full pinyin.
+        const auto corrected =
+            db.get_spelling_suggestion(normalized, normalized.size() < 5 ? 1 : 2);
+        if (!corrected.empty()) {
+            spelling.emplace_back("K" + corrected);
+            spelling.emplace_back("P=" + corrected);
+        }
+        if (normalized.size() >= 3 && normalized.size() <= 64)
+            spelling.emplace_back(Xapian::Query::OP_EDIT_DISTANCE, "K" + normalized, 256,
+                                  Xapian::Query::WILDCARD_LIMIT_FIRST, Xapian::Query::OP_OR,
+                                  normalized.size() < 5 ? 1 : 2, 1);
+        phases.push_back(either(spelling));
+    }
+    std::set<std::string> seen;
+    auto plan = field_plan(schema);
+    SynonymOptions options(json{{"synonyms", false}});
+    unsigned examined = 0;
+    for (const auto &phase : phases) {
+        if (phase.empty())
+            continue;
+        Xapian::Enquire enquire(db);
+        enquire.set_query(Xapian::Query(Xapian::Query::OP_AND, Xapian::Query("T"), phase));
+        Xapian::MultiValueKeyMaker sort;
+        sort.add_value(0, true);
+        sort.add_value(2, true);
+        sort.add_value(1);
+        if (mode == "related")
+            enquire.set_sort_by_relevance_then_key(&sort, false);
+        else
+            enquire.set_sort_by_key(&sort, false);
+        const auto page = enquire.get_mset(0, 100);
+        for (auto it = page.begin(); it != page.end(); ++it) {
+            const auto data = json::parse(it.get_document().get_data());
+            const auto key = str(data, "text"), unique = canonical(key);
+            if (unique == normalized || !seen.insert(unique).second)
+                continue;
+            if (++examined > 100)
+                break;
+            // Historical candidates can outlive deleted business data. Validate a
+            // literal default-field query before exposing a dead suggestion.
+            auto raw = std::make_shared<std::map<std::string, std::string>>();
+            raw->emplace("candidate", key);
+            MixedProcessor processor(plan, raw, business.combined, options, dictionary);
+            Xapian::Enquire verify(business.combined);
+            verify.set_query(processor("candidate"));
+            if (verify.get_mset(0, 1).empty())
+                continue;
+            result["items"].push_back({{"text", key}, {"count", data.at("count")}});
+            if (result["items"].size() >= static_cast<std::size_t>(limit))
+                return result;
+        }
+        if (examined >= 100)
+            break;
+    }
+    return result;
 }
 } // namespace xs

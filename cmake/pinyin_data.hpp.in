@@ -1,0 +1,6 @@
+#pragma once
+namespace xs {
+inline constexpr char pinyin_data[] = R"XSPY(@PINYIN_DATA@)XSPY";
+inline constexpr char syllable_data[] = R"XSYJ(@SYLLABLE_DATA@)XSYJ";
+inline constexpr char phonetic_recipe[] = "pinyin-@PINYIN_HASH@-@SYLLABLE_HASH@";
+}
