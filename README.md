@@ -31,7 +31,7 @@
 
 ## 构建与运行
 
-需要 C++17、CMake 3.20+、pkg-config、libevent 2.1+、SQLite3，以及启用 scws2 的 Xapian。scws2 核心需提供 `scws2_clone`（本机已验证 0.1.3），不能仅根据版本号推断接口存在。nlohmann/json 已固定版本随源码提供，正常构建无需联网。不引入 Autotools/Libtool；后续可按发行需要接入 Autoconf。
+需要 C++17、CMake 3.20+、pkg-config、libevent 2.1+、SQLite3、OpenSSL Crypto 3.0+，以及启用 scws2 的 Xapian。scws2 核心需提供 `scws2_clone`（本机已验证 0.1.3），不能仅根据版本号推断接口存在。nlohmann/json 已固定版本随源码提供，正常构建无需联网。不引入 Autotools/Libtool；后续可按发行需要接入 Autoconf。
 
 ```sh
 cmake -S . -B build -DXAPIAN_ROOT=/usr/local/xapian2 -DCMAKE_BUILD_TYPE=Release
@@ -42,7 +42,7 @@ ctest --test-dir build --output-on-failure
 
 `XAPIAN_ROOT` 指向安装前缀，不是补丁源码目录；不指定时从 PATH 查找 `xapian-config`。可用 `-DSCWS2_ROOT=/path/to/scws2` 显式指定核心库安装前缀；Xapian 与本服务必须加载同一份 scws2 动态库，不能混用不一致的核心实例。配置阶段检查补丁 API 及 `scws2_clone` 的声明/链接，运行时检查默认词典加载与克隆。服务启动后访问 [本机帮助](http://127.0.0.1:8380/docs/) 、[Swagger UI 调试台](http://127.0.0.1:8380/docs/api/) 和 [OpenAPI](http://127.0.0.1:8380/openapi.json)，资源内嵌在二进制中。当前本地 demo 使用 `data`。
 
-默认监听 `127.0.0.1:8380`。默认启动 2 个 HTTP worker，每个 worker 为 4 查询线程、2 IPC 转发线程；协调进程有 1 个串行写线程，最多同时运行 4 个 importer。可用 `--workers` 等参数调整。默认不启用鉴权。设置 `XS_ADMIN_USER` 与 `XS_ADMIN_PASSWORD` 可启用全局 Basic；项目级权限尚未实现。`--help` 列出线程、队列容量和 importer 数量选项；SIGTERM/SIGINT 先排空 HTTP worker，再停止协调进程/importer，未完成队列在重启后继续处理。master 自动补充退出的 worker/协调进程，替换启动失败时退避重试并保留健康进程；worker 与协调进程监测父进程退出，防止 master 异常退出后继续驻留。
+默认监听 `127.0.0.1:8380`。默认启动 2 个 HTTP worker，每个 worker 为 4 查询线程、2 IPC 转发线程；协调进程有 1 个串行写线程，最多同时运行 4 个 importer。可用 `--workers` 等参数调整。默认不启用鉴权。设置 `XS_ADMIN_USER` 与 `XS_ADMIN_PASSWORD` 可启用全局 Basic；通过项目 PUT 的 `password` 设置项目 Basic，用户名固定为项目名，允许完整管理本项目；详见[鉴权说明](docs/http-help.html#authorization)。`--help` 列出线程、队列容量和 importer 数量选项；SIGTERM/SIGINT 先排空 HTTP worker，再停止协调进程/importer，未完成队列在重启后继续处理。master 自动补充退出的 worker/协调进程，替换启动失败时退避重试并保留健康进程；worker 与协调进程监测父进程退出，防止 master 异常退出后继续驻留。
 
 进程标题按职责显示为 `xunsearch2: master 127.0.0.1:8380`、`xunsearch2: write coordinator`、`xunsearch2: http worker 1` 和 `xunsearch2: importer 项目名/内部库名`。worker 编号在重启替换后保持不变；协调进程约每 1 秒检查待写队列，importer 按文档数/容量/空闲/最长等待任一条件启动、批量处理后退出。默认 1000 篇文档操作、1 MiB、空闲 1 秒或最长等待 5 秒；可通过 --import-documents/--import-bytes/--import-idle-ms/--import-max-wait-ms 调整，控制操作推动前序队列。可用 `ps -axww -o pid,ppid,command` 查看完整标题。
 
@@ -73,7 +73,7 @@ ctest --test-dir build --output-on-failure
 
 完整待办统一维护在 [TODOs 总清单](TODO.md)，包括搜索辅助能力、检索增强、管理与稳定性工作，以及已实现的 `db + db_a` 自动归档及其后续容量验证。按 TODO 的依赖顺序分批落实。
 
-字段变化通过同步重置生效，调用方重新提交全量数据。正则/任意自定义 tokenizer、高亮、facets/collapse、地理排序、拼音/相关搜索/建议和项目级权限仍待迁移，不代表取消。
+字段变化通过同步重置生效，调用方重新提交全量数据。正则/任意自定义 tokenizer、高亮、地理排序、查询加权与结构化查询组合等工作仍在 TODO 中；已支持 facets、collapse、多字段排序和搜索辅助能力。
 
 SQLite 负责配置和短队列事务，HTTP 事件线程不执行磁盘操作。当前由协调进程单线程执行 SQLite 变更，尚未给独立 HTTP 请求做组提交，也未完成大规模项目公平调度。Unix socket 采用长度分帧、请求 ID 和每个转发线程的持久连接；网络事件线程不等待，转发线程在非阻塞 socket 上通过 poll 等待结果。传输中断/超时后的写入结果可能未知，不自动重放，尚无持久请求幂等键。库与查询句柄暂按请求打开，无共享可变 QueryParser。查询按 HTTP worker 进程隔离，一个 worker 崩溃会使其连接失败，其余 worker 继续服务；尚无每查询独立进程或计算硬超时，HTTP I/O 超时不能代替计算取消。尚未验证 Linux、真实断电、长时间持续负载、大库容量或文件系统故障。
 

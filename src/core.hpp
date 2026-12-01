@@ -65,6 +65,7 @@ struct Request {
     std::int64_t revision = 0;
     std::uint64_t ingress_epoch = 0;
     std::string ingress_session;
+    std::string authorization;
 };
 // A query pins only the generations it actually reads, not every database in the service.
 class IndexLease {

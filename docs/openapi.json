@@ -3,7 +3,7 @@
   "info": {
     "title": "xunsearch2 HTTP API",
     "version": "0.1.0",
-    "description": "字段模型：id/string/numeric，title/body 为可覆盖默认值别名。index、tokenizer、index_pos、weight、sortable 分离；所有非 null 业务原值保存返回，补充索引使用 _index。写入返回 202 表示持久入队，检索不等待。完整说明见 /docs/。"
+    "description": "字段模型：id/string/numeric，title/body 为可覆盖默认值别名。index、tokenizer、index_pos、weight、sortable 分离；所有非 null 业务原值保存返回，补充索引使用 _index。写入返回 202 表示持久入队，检索不等待。完整说明见 /docs/。 支持全局与项目 Basic：全局管理员创建项目、列出项目及服务诊断；项目账号用户名为项目名，完整管理自己的项目。详见 /docs/#authorization。"
   },
   "security": [
     {
@@ -41,7 +41,8 @@
         "tags": [
           "项目"
         ],
-        "operationId": "listProjects"
+        "operationId": "listProjects",
+        "description": "启用全局 Basic 时仅允许全局账号；项目账号不能跨项目列举。未配置全局账号时公开。"
       }
     },
     "/api/v1/projects/{project}": {
@@ -80,7 +81,7 @@
             }
           },
           "200": {
-            "description": "配置等价或已同步重置，result=unchanged/reset",
+            "description": "result=unchanged/reset/updated；updated 表示仅更新密码，不重置索引。",
             "content": {
               "application/json": {
                 "schema": {
@@ -97,40 +98,57 @@
               "schema": {
                 "$ref": "#/components/schemas/ProjectConfiguration"
               },
-              "example": {
-                "fields": [
-                  {
-                    "name": "article_id",
-                    "type": "id"
-                  },
-                  {
-                    "name": "title",
-                    "type": "title"
-                  },
-                  {
-                    "name": "body",
-                    "type": "body"
-                  },
-                  {
-                    "name": "category",
-                    "index": false,
-                    "tokenizer": "full",
-                    "weight": 0,
-                    "index_field": true
-                  },
-                  {
-                    "name": "price",
-                    "type": "numeric"
-                  },
-                  {
-                    "name": "published",
-                    "index": false,
-                    "tokenizer": "xstep(2,4)",
-                    "sortable": true,
-                    "weight": 0,
-                    "index_field": true
+              "examples": {
+                "fields": {
+                  "summary": "创建或维护字段",
+                  "value": {
+                    "fields": [
+                      {
+                        "name": "article_id",
+                        "type": "id"
+                      },
+                      {
+                        "name": "title",
+                        "type": "title"
+                      },
+                      {
+                        "name": "body",
+                        "type": "body"
+                      },
+                      {
+                        "name": "category",
+                        "index": false,
+                        "tokenizer": "full",
+                        "weight": 0,
+                        "index_field": true
+                      },
+                      {
+                        "name": "price",
+                        "type": "numeric"
+                      },
+                      {
+                        "name": "published",
+                        "index": false,
+                        "tokenizer": "xstep(2,4)",
+                        "sortable": true,
+                        "weight": 0,
+                        "index_field": true
+                      }
+                    ]
                   }
-                ]
+                },
+                "password": {
+                  "summary": "为已有项目设置或轮换密码，不清空数据",
+                  "value": {
+                    "password": "替换为项目口令"
+                  }
+                },
+                "clearPassword": {
+                  "summary": "清除项目密码",
+                  "value": {
+                    "password": null
+                  }
+                }
               }
             }
           }
@@ -139,7 +157,7 @@
           "项目"
         ],
         "operationId": "putProject",
-        "description": "创建返回 201/result=created；重复等价配置返回 200/result=unchanged；字段定义变化同步发布新字段与空索引后返回 200/result=reset。停止旧 importer，作废业务队列并报告 discarded，不影响日志；保留同义词等项目元信息。调用方随后重新提交全量文档。"
+        "description": "创建返回 201/result=created；重复等价配置返回 200/result=unchanged；字段定义变化同步发布新字段与空索引后返回 200/result=reset。停止旧 importer，作废业务队列并报告 discarded，不影响日志；保留同义词等项目元信息。调用方随后重新提交全量文档。 创建需要全局账号（未启用全局 Basic 时开放）；维护已有项目允许该项目账号完整管理。password 省略保持、字符串设置/轮换、null 清除；无 fields 变化时 updated 且保留数据和 revision。authorization 只读回传忽略。"
       },
       "get": {
         "summary": "查看项目配置与状态",
@@ -2187,7 +2205,7 @@
       "basicAuth": {
         "type": "http",
         "scheme": "basic",
-        "description": "Optional global Basic via XS_ADMIN_USER and XS_ADMIN_PASSWORD. When enabled, applies to every route. Project roles are not implemented."
+        "description": "全局账号由 XS_ADMIN_USER/XS_ADMIN_PASSWORD 配置，可访问所有资源；项目账号用户名固定为项目名，密码通过 PUT 项目的 password 设置，可完整管理本项目（含删除）。未设置全局账号时创建/列表/服务诊断/文档开放，设密码的项目仍受保护。启用全局账号后文档也允许任意有效项目账号。Basic 不加密链路。"
       }
     },
     "schemas": {
@@ -2563,6 +2581,7 @@
             "enum": [
               "created",
               "unchanged",
+              "updated",
               "reset"
             ]
           },
@@ -2577,6 +2596,14 @@
                 "type": "integer"
               }
             }
+          },
+          "authorization": {
+            "readOnly": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ProjectAuthorization"
+              }
+            ]
           }
         },
         "required": [
@@ -2585,7 +2612,7 @@
           "revision"
         ],
         "additionalProperties": false,
-        "description": "fields 省略默认值；vno/prefix 只读。revision 用于内部视图失效，不要求客户端 If-Match。"
+        "description": "fields 省略默认值；vno/prefix 只读。revision 用于内部视图失效，不要求客户端 If-Match。 authorization 仅显示项目密码是否启用及用户名，不包含口令或校验值。"
       },
       "ProjectConfiguration": {
         "type": "object",
@@ -2620,6 +2647,7 @@
             "enum": [
               "created",
               "unchanged",
+              "updated",
               "reset"
             ]
           },
@@ -2634,10 +2662,26 @@
                 "type": "integer"
               }
             }
+          },
+          "authorization": {
+            "readOnly": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ProjectAuthorization"
+              }
+            ]
+          },
+          "password": {
+            "type": "string",
+            "nullable": true,
+            "writeOnly": true,
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "省略保持原密码，字符串设置/轮换（实际限制为 1～256 UTF-8 字节，禁止 ASCII 控制字符/DEL），null 清除。单独修改不重置索引和 revision，返回 updated；清除本来不存在的密码返回 unchanged。项目用户名固定为项目名。"
           }
         },
         "additionalProperties": false,
-        "description": "新项目必须提供 fields。已有项目省略 fields 保持配置；提供时是完整定义，规范化后一致不重置，任何实际变化立即重置并作废未导入业务队列。字段顺序、名称、类型标签和属性均参与比较；只读 name/revision/status/result/discarded 和字段 vno/prefix 回传忽略。"
+        "description": "新项目必须提供 fields。已有项目省略 fields 保持配置；提供时是完整定义，规范化后一致不重置，任何实际变化立即重置并作废未导入业务队列。字段顺序、名称、类型标签和属性均参与比较；只读 name/revision/status/result/discarded 和字段 vno/prefix 回传忽略。 password 可单独更新，省略保持；authorization 只读回传忽略。字段与密码同时变化在同一发布事务中生效；准备失败保留旧密码。GET 不返回密码或校验值。"
       },
       "ProjectStatus": {
         "type": "object",
@@ -3586,6 +3630,25 @@
             }
           }
         ]
+      },
+      "ProjectAuthorization": {
+        "type": "object",
+        "readOnly": true,
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "项目是否设置了密码，不表示全局 Basic 是否启用。"
+          },
+          "username": {
+            "type": "string",
+            "description": "固定等于项目名。"
+          }
+        },
+        "required": [
+          "enabled",
+          "username"
+        ],
+        "additionalProperties": false
       }
     }
   },

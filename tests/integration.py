@@ -1107,6 +1107,10 @@ class Integration(unittest.TestCase):
         self.assertEqual(self.query("另一个")["hits"], [])
 
     def test_slow_large_responses_apply_backpressure_and_recover(self):
+        # Response bytes are budgeted per worker. With two workers the 56 MiB
+        # load may split evenly and never exceed either 32 MiB budget.
+        self.service.stop()
+        self.service = Service(self.temp.name, '--workers', '1')
         for batch in range(3):
             self.service.request("POST", self.base + "/documents", [{"id": f"large-{batch}-{i}", "body": "x" * 100000} for i in range(8)], 202)
         self.wait()
@@ -3120,6 +3124,218 @@ class Authorization(unittest.TestCase):
                 self.assertEqual(service.request("GET", "/health/live", headers={"Authorization": "Basic " + value})["status"], "live")
             finally:
                 service.stop()
+
+
+class ProjectAuthorization(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='xs2-project-auth-')
+        self.addCleanup(self.temp.cleanup)
+        self.secrets = {'admin': 'root-secret', 'alpha': 'shared:密码', 'beta': 'shared:密码'}
+        self.service = Service(self.temp.name, auth=('admin', self.secrets['admin']))
+        self.addCleanup(lambda: self.service.stop())
+        for project in ['alpha', 'beta']:
+            self.call('admin', 'PUT', '/api/v1/projects/' + project,
+                      {'fields': FIELDS, 'password': self.secrets[project]}, 201)
+
+    def headers(self, role, password=None):
+        secret = self.secrets[role] if password is None else password
+        return {'Authorization': 'Basic ' + base64.b64encode((role + ':' + secret).encode()).decode()}
+
+    def call(self, role, method, path, body=None, expected=200, password=None):
+        return self.service.request(method, path, body, expected,
+                                    headers=None if role is None else self.headers(role, password))
+
+    def wait(self, project='alpha'):
+        until = time.monotonic() + 20
+        while time.monotonic() < until:
+            state = self.call(project, 'GET', '/api/v1/projects/' + project + '/status')
+            self.assertFalse(state['error'], state)
+            if state['applied'] >= state['accepted'] and state['mode'] == 'normal':return
+            time.sleep(.03)
+        self.fail('Project importer did not settle')
+
+    def test_global_and_project_scope_and_documentation(self):
+        root = '/api/v1/projects'
+        self.call(None, 'GET', root + '/alpha', expected=401)
+        self.assertEqual(self.call('admin', 'GET', root)['projects'], ['alpha', 'beta'])
+        for path in [root, '/health/live', '/health/ready', '/health/logging']:
+            self.call('alpha', 'GET', path, expected=401)
+        self.call('alpha', 'PUT', root + '/new', {'fields': FIELDS}, 401)
+        self.call('alpha', 'GET', root + '/beta', expected=401)
+        self.call('alpha', 'DELETE', root + '/beta', expected=401)
+        self.call('alpha', 'PUT', root + '/beta/documents/wrong', {}, 401)
+        self.assertEqual(self.call('admin', 'POST', root + '/beta/search', {})['hits'], [])
+        for path in ['/docs/', '/docs/api/', '/openapi.json', '/docs/api/swagger-ui.css']:
+            self.call('alpha', 'GET', path)
+        self.call('admin', 'GET', '/health/logging')
+
+    def test_project_administrator_manages_full_project_lifecycle(self):
+        base = '/api/v1/projects/alpha'
+        self.call('alpha', 'PUT', base + '/documents/one', {'title': 'alpha'}, 202); self.wait()
+        fields = self.call('alpha', 'GET', base)['fields'] + [{'name': 'extra', 'index': True}]
+        self.assertEqual(self.call('alpha', 'PUT', base, {'fields': fields})['result'], 'reset')
+        self.call('alpha', 'POST', base + '/synonyms', {'synonyms': {'phone': ['handset']}}, 202); self.wait()
+        self.assertEqual(self.call('alpha', 'GET', base + '/synonyms')['synonyms'], {'phone': ['handset']})
+        self.call('alpha', 'PUT', base + '/dictionary', {'text': '火星项目 100 n\n'})
+        self.call('alpha', 'POST', base + '/rebuild', {'action': 'begin'}, 202)
+        self.call('alpha', 'PUT', base + '/documents/new', {'title': 'handset'}, 202)
+        self.call('alpha', 'POST', base + '/rebuild', {'action': 'finish'}, 202); self.wait()
+        self.assertEqual([h['id'] for h in self.call('alpha', 'POST', base + '/search', {'query': 'phone'})['hits']], ['new'])
+        self.call('alpha', 'POST', base + '/tokenize', {'text': '火星项目'})
+        self.call('alpha', 'DELETE', base + '/documents', {'ids': ['new']}, 202); self.wait()
+        self.call('alpha', 'POST', base + '/rebuild', {'action': 'reset'})
+        self.call('alpha', 'DELETE', base)
+        self.call('admin', 'GET', base, expected=404)
+        self.call('admin', 'PUT', base, {'fields': FIELDS, 'password': 'replacement'}, 201)
+        self.call('alpha', 'GET', base, expected=401)
+        self.call('alpha', 'GET', base, password='replacement')
+
+    def test_rotation_preserves_documents_and_invalidates_worker_cache(self):
+        base = '/api/v1/projects/alpha'
+        self.call('alpha', 'PUT', base + '/documents/kept', {'title': 'kept'}, 202); self.wait()
+        for _ in range(12):self.call('alpha', 'GET', base)
+        before = self.call('alpha', 'GET', base)
+        self.assertEqual(before['authorization'], {'enabled': True, 'username': 'alpha'})
+        self.assertEqual(self.call('alpha', 'PUT', base, before)['result'], 'unchanged')
+        self.assertNotIn(self.secrets['alpha'], json.dumps(before, ensure_ascii=False))
+        self.assertNotIn('hash', before['authorization'])
+        updated = self.call('alpha', 'PUT', base, {'password': 'rotated'})
+        self.assertEqual(updated['result'], 'updated')
+        self.assertEqual(updated['revision'], before['revision'])
+        for _ in range(8): self.call('alpha', 'GET', base, expected=401)
+        # A request already forwarded by a worker still needs fresh authorization.
+        replay = self.service.control({'type': 'http', 'method': 'PUT',
+                                      'path': base + '/documents/stale', 'body': '{}',
+                                      'authorization': self.headers('alpha')['Authorization']})
+        self.assertEqual(replay['status'], 401)
+        self.secrets['alpha'] = 'rotated'
+        self.assertEqual(self.call('alpha', 'GET', base + '/documents/kept')['id'], 'kept')
+        self.call('admin', 'GET', base)
+        self.service.stop()
+        self.service = Service(self.temp.name, auth=('admin', self.secrets['admin']))
+        self.call('alpha', 'GET', base)
+        self.call('alpha', 'GET', base, expected=401, password='shared:密码')
+
+    def test_atomic_fields_password_update_and_preparation_failure(self):
+        base = '/api/v1/projects/alpha'
+        self.call('alpha', 'PUT', base + '/documents/kept', {'title': 'kept'}, 202); self.wait()
+        fields = self.call('alpha', 'GET', base)['fields']
+        self.call('alpha', 'PUT', base, {'fields': fields + [{'name': 'bad', 'type': 'invalid'}], 'password': 'new'}, 400)
+        self.call('alpha', 'PUT', base, {'fields': fields + [{'name': 'new'}], 'password': 10}, 400)
+        self.assertEqual(self.call('alpha', 'GET', base + '/documents/kept')['id'], 'kept')
+        project = Path(self.temp.name) / 'projects/alpha'
+        with (project / 'db.import.lock').open('r+b') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.call('alpha', 'PUT', base, {'fields': fields + [{'name': 'extra'}], 'password': 'new'}, 503)
+        self.assertEqual(self.call('alpha', 'GET', base)['fields'], fields)
+        self.call('alpha', 'GET', base + '/documents/kept')
+        result = self.call('alpha', 'PUT', base, {'fields': fields + [{'name': 'extra'}], 'password': 'new'})
+        self.assertEqual(result['result'], 'reset')
+        self.call('alpha', 'GET', base, expected=401)
+        self.secrets['alpha'] = 'new'
+        self.assertEqual(self.call('alpha', 'POST', base + '/search', {})['hits'], [])
+
+    def test_reset_publication_recovery_updates_fields_and_password_together(self):
+        import hashlib
+        import uuid
+        base = '/api/v1/projects/alpha'
+        self.call('alpha', 'PUT', base + '/documents/old', {'title': 'old'}, 202); self.wait()
+        self.service.stop()
+        project = Path(self.temp.name) / 'projects/alpha'
+        delta = uuid.uuid4().hex
+        salt = os.urandom(16)
+        record = {'algorithm': 'pbkdf2-sha256', 'iterations': 600000, 'salt': salt.hex(),
+                  'hash': hashlib.pbkdf2_hmac('sha256', b'recovered', salt, 600000).hex()}
+        with closing(sqlite3.connect(project / 'metadata.sqlite3')) as db, db:
+            layout, generation, sequence = db.execute("SELECT layout,next_generation,accepted FROM databases WHERE name='db'").fetchone()
+            layout = json.loads(layout)
+            schema = json.loads(db.execute("SELECT schema FROM projects WHERE name='alpha'").fetchone()[0])
+            schema['revision'] += 1
+            old = layout['delta']
+            plan = {'id': uuid.uuid4().hex, 'kind': 'reset', 'generation': generation,
+                    'delta': delta, 'sequence': sequence, 'schema': schema, 'authorization': record,
+                    'retired': [{'id': old, 'generation': 1}],
+                    'moves': [{'id': old, 'from': 'db', 'to': '.retired-' + old},
+                              {'id': delta, 'from': '.prepared-' + delta, 'to': 'db'}]}
+            layout['publication'] = plan
+            db.execute("UPDATE databases SET layout=?,mode='publishing',next_generation=next_generation+1,retry_epoch=retry_epoch+1,writer_nonce='' WHERE name='db'", (json.dumps(layout),))
+        fixture = Path(BINARY).parent / 'index_fixture'
+        subprocess.run([str(fixture), 'create', str(project / ('.prepared-' + delta)), delta,
+                        str(generation), str(sequence)], check=True, capture_output=True)
+        (project / f'reader.db.g{generation}.lock').touch()
+        (project / 'db').rename(project / ('.retired-' + old))
+        with (project / 'db.import.lock').open('r+b') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.service = Service(self.temp.name, auth=('admin', self.secrets['admin']))
+            self.call('alpha', 'GET', base)
+            self.call('alpha', 'GET', base, expected=401, password='recovered')
+        until = time.monotonic() + 15
+        while time.monotonic() < until:
+            state = self.call('admin', 'GET', base)
+            if state['status']['mode'] == 'normal': break
+            time.sleep(.03)
+        self.assertEqual(state['status']['mode'], 'normal')
+        self.assertEqual(state['revision'], schema['revision'])
+        self.call('alpha', 'GET', base, expected=401)
+        self.secrets['alpha'] = 'recovered'
+        self.assertEqual(self.call('alpha', 'POST', base + '/search', {})['hits'], [])
+
+    def test_clear_password_and_default_open_service_policy(self):
+        base = '/api/v1/projects/alpha'
+        self.assertFalse(self.call('alpha', 'PUT', base, {'password': None})['authorization']['enabled'])
+        self.call(None, 'GET', base, expected=401)
+        self.call('alpha', 'GET', base, expected=401)
+        self.call('admin', 'PUT', base, {'password': self.secrets['alpha']})
+        self.service.stop(); self.service = Service(self.temp.name)
+        self.call(None, 'GET', '/api/v1/projects')
+        self.call(None, 'GET', '/health/ready')
+        self.call(None, 'GET', '/docs/')
+        self.call(None, 'GET', base, expected=401)
+        self.call('alpha', 'GET', base)
+        self.call('admin', 'GET', base, expected=401)
+        self.call(None, 'PUT', '/api/v1/projects/public', {'fields': FIELDS}, 201)
+        self.call(None, 'POST', '/api/v1/projects/public/search', {})
+        self.call('alpha', 'PUT', base, {'password': None})
+        self.call(None, 'GET', base)
+
+    def test_storage_is_salted_and_secrets_are_not_returned(self):
+        records = []
+        for project in ['alpha', 'beta']:
+            path = Path(self.temp.name) / 'projects' / project / 'metadata.sqlite3'
+            with closing(sqlite3.connect(f'file:{path}?mode=ro', uri=True)) as db:
+                value = db.execute("SELECT value FROM metadata WHERE key='authorization'").fetchone()[0]
+            self.assertNotIn(self.secrets[project], value)
+            record = json.loads(value); records.append(record)
+            self.assertEqual((record['algorithm'], record['iterations']), ('pbkdf2-sha256', 600000))
+            self.assertEqual((len(record['salt']), len(record['hash'])), (32, 64))
+            visible = self.call(project, 'GET', '/api/v1/projects/' + project)
+            self.assertNotIn('salt', visible['authorization'])
+            self.assertNotIn('hash', visible['authorization'])
+        self.assertNotEqual(records[0]['salt'], records[1]['salt'])
+        self.assertNotEqual(records[0]['hash'], records[1]['hash'])
+
+    def test_malformed_credentials_password_validation_and_concurrency(self):
+        base = '/api/v1/projects/alpha'
+        with self.assertRaises(urllib.error.HTTPError) as denied:
+            urllib.request.urlopen(f'http://127.0.0.1:{self.service.port}' + base, timeout=5)
+        with denied.exception as response:
+            self.assertEqual(response.code, 401)
+            self.assertIn('charset="UTF-8"', response.headers['WWW-Authenticate'])
+        lower = self.headers('alpha')['Authorization'].replace('Basic ', 'basic ')
+        self.service.request('GET', base, headers={'Authorization': lower})
+        for header in ['Bearer token', 'Basic ', 'Basic =AAA', 'Basic aaaa?', 'Basic '+('a'*4100)]:
+            self.service.request('GET', base, expected=401, headers={'Authorization': header})
+        for password in ['', 'x' * 257, True, {}, 'bad\n']:
+            self.call('alpha', 'PUT', base, {'password': password}, 400)
+        for project in ['alpha', 'beta']:
+            self.call(project, 'PUT', '/api/v1/projects/' + project + '/documents/' + project, {'title': project}, 202)
+            self.wait(project)
+        def query(i):
+            role = 'alpha' if i % 2 else 'beta'
+            return role, self.call(role, 'POST', '/api/v1/projects/' + role + '/search', {})
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(query, range(32)))
+        for role, result in results:self.assertEqual([h['id'] for h in result['hits']], [role])
 
 
 class Capacity(unittest.TestCase):

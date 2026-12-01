@@ -8,6 +8,7 @@
 #include "dictionary.hpp"
 #include "search_log.hpp"
 #include "candidates.hpp"
+#include "authorization.hpp"
 #include <event2/keyvalq_struct.h>
 #include <event2/http.h>
 #include <xapian.h>
@@ -150,7 +151,7 @@ void sync_directory(const fs::path &path) {
         throw std::runtime_error("Cannot sync directory");
 }
 json reset_project(const Config &config, const std::string &project, Store &store,
-                   ProjectDirectory &directory, json schema) {
+                   ProjectDirectory &directory, json schema, const json *password = nullptr) {
     PausedImports pause(config, project);
     ProjectGate gate(directory, true);
     if (!directory.current())
@@ -188,6 +189,8 @@ json reset_project(const Config &config, const std::string &project, Store &stor
     auto plan =
         reset_publication(store, main, delta_id, schema, project_directory(config.root, project));
     plan["dictionary"] = dictionary;
+    if (password)
+        plan["authorization"] = *password;
     auto layout = main["layout"];
     layout["publication"] = plan;
     store.begin();
@@ -207,7 +210,10 @@ json reset_project(const Config &config, const std::string &project, Store &stor
     config.runtime->publish(ticket);
     directory.remove_file(name + ".pending");
     directory.remove_file(name + ".pending.tmp");
-    return project_response(project, schema, {{"result", "reset"}, {"discarded", discarded}});
+    return project_response(project, schema,
+                            {{"result", "reset"},
+                             {"discarded", discarded},
+                             {"authorization", authorization_info(store, project)}});
 }
 std::shared_ptr<ReplyScope> ensure_query_current(const Config &config, const std::string &project,
                                                  const std::string &identity, const json &schema) {
@@ -240,19 +246,21 @@ Reply execute(const Config &config, const Request &request) {
         try {
             auto forwarded = request;
             auto path = split_path(request.path);
-            if (path.size() >= 4 && path[0] == "api" && path[1] == "v1" && path[2] == "projects" &&
-                ((path.size() == 4 && request.method == "DELETE") ||
-                 (path.size() >= 5 &&
-                  (path[4] == "documents" || path[4] == "rebuild" || path[4] == "retry" ||
-                   path[4] == "synonyms" || path[4] == "dictionary" || path[4] == "candidates")))) {
+            const bool project_path =
+                path.size() >= 4 && path[0] == "api" && path[1] == "v1" && path[2] == "projects";
+            if (project_path && !(path.size() == 4 && request.method == "PUT" &&
+                                  !fs::exists(project_directory(config.root, path[3])))) {
+                valid_name(path[3]);
                 ProjectDirectory directory(project_directory(config.root, path[3]));
                 ProjectGate snapshot(directory, false);
                 Store store(project_directory(config.root, path[3]), false, true);
+                authorize_project(config, request, path[3], store);
                 forwarded.instance = store.identity();
                 forwarded.revision = store.project(path[3])["revision"].get<std::int64_t>();
                 if (!directory.current())
                     throw Error(404, "project_not_found", "Project was removed or replaced");
-            }
+            } else
+                authorize_service(config, request);
             return forward_request(config, forwarded);
         } catch (const std::exception &e) {
             return failure(e);
@@ -261,6 +269,13 @@ Reply execute(const Config &config, const Request &request) {
     try {
         auto path = split_path(request.path);
         const auto &method = request.method;
+        const bool project_path =
+            path.size() >= 4 && path[0] == "api" && path[1] == "v1" && path[2] == "projects";
+        if (!project_path) {
+            const bool documentation =
+                method == "GET" && (path.empty() || path[0] == "docs" || path[0] == "openapi.json");
+            authorize_service(config, request, documentation);
+        }
         if (method == "GET" && path.empty())
             return {200, http_help, "text/html; charset=utf-8"};
         if (method == "GET" && path == std::vector<std::string>{"docs"})
@@ -308,9 +323,14 @@ Reply execute(const Config &config, const Request &request) {
         valid_name(project);
         if (path.size() == 4 && method == "PUT" &&
             !fs::exists(project_directory(config.root, project))) {
+            authorize_service(config, request);
             auto body = body_json(request);
-            keys(body, {"fields", "name", "revision", "status", "result", "discarded"});
+            keys(body, {"fields", "password", "authorization", "name", "revision", "status",
+                        "result", "discarded"});
             require(body.contains("fields"), "fields is required");
+            std::optional<json> password;
+            if (body.contains("password"))
+                password = make_password_record(body["password"]);
             json schema = {{"format", 2}, {"revision", 1}, {"fields", make_fields(body["fields"])}};
             field_plan(schema);
             const auto destination = project_directory(config.root, project);
@@ -330,6 +350,8 @@ Reply execute(const Config &config, const Request &request) {
                                         "VALUES(?,'db','primary',?)");
                     db.bind(1, project).bind(2, layout.dump()).step();
                     create_index(fs::path(temporary) / "db", str(layout, "delta"), 1, 0);
+                    if (password)
+                        set_project_password(store, *password);
                     creation_ticket = change_barrier(config, store);
                     store.commit();
                 }
@@ -354,7 +376,12 @@ Reply execute(const Config &config, const Request &request) {
                 throw;
             }
             config.runtime->publish(creation_ticket);
-            return Reply::data(201, project_response(project, schema, {{"result", "created"}}));
+            return Reply::data(201,
+                               project_response(project, schema,
+                                                {{"result", "created"},
+                                                 {"authorization",
+                                                  {{"enabled", password && !password->is_null()},
+                                                   {"username", project}}}}));
         }
         ProjectDirectory directory(project_directory(config.root, project));
         std::unique_ptr<ProjectGate> guard;
@@ -363,6 +390,7 @@ Reply execute(const Config &config, const Request &request) {
         Store store(project_directory(config.root, project), false, !config.coordinator);
         if (!directory.current())
             throw Error(404, "project_not_found", "Project was removed or replaced");
+        authorize_project(config, request, project, store);
         const auto project_instance = store.identity();
         if (!request.instance.empty() && (request.instance != project_instance ||
                                           request.revision != store.project(project)["revision"]))
@@ -380,22 +408,43 @@ Reply execute(const Config &config, const Request &request) {
             auto schema = store.project(project);
             auto status = store.project_status(project, config);
             store.commit();
-            return Reply::data(200, project_response(project, schema, {{"status", status}}));
+            return Reply::data(
+                200, project_response(project, schema,
+                                      {{"status", status},
+                                       {"authorization", authorization_info(store, project)}}));
         }
         if (path.size() == 4 && method == "PUT") {
             auto body = body_json(request);
-            keys(body, {"fields", "name", "revision", "status", "result", "discarded"});
+            keys(body, {"fields", "password", "authorization", "name", "revision", "status",
+                        "result", "discarded"});
             auto schema = store.project(project);
+            bool fields_changed = false;
             if (body.contains("fields")) {
                 auto candidate = make_fields(body["fields"]);
-                if (candidate != schema["fields"]) {
-                    schema["fields"] = std::move(candidate);
-                    field_plan(schema);
-                    return Reply::data(200,
-                                       reset_project(config, project, store, directory, schema));
-                }
+                fields_changed = candidate != schema["fields"];
+                schema["fields"] = std::move(candidate);
+                field_plan(schema);
             }
-            return Reply::data(200, project_response(project, schema, {{"result", "unchanged"}}));
+            std::optional<json> password;
+            if (body.contains("password"))
+                password = make_password_record(body["password"]);
+            if (fields_changed)
+                return Reply::data(200, reset_project(config, project, store, directory, schema,
+                                                      password ? &*password : nullptr));
+            bool updated = false;
+            if (password) {
+                ProjectGate gate(directory, false);
+                store.begin();
+                updated = set_project_password(store, *password);
+                if (!directory.current())
+                    throw Error(409, "project_changed",
+                                "Project changed during configuration update");
+                store.commit();
+            }
+            return Reply::data(
+                200, project_response(project, schema,
+                                      {{"result", updated ? "updated" : "unchanged"},
+                                       {"authorization", authorization_info(store, project)}}));
         }
         if (path.size() == 4 && method == "DELETE") {
             keys(body_json(request), {});

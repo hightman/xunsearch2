@@ -539,7 +539,8 @@ json apply_message(const Config &config, const json &message) {
                         message.value("instance", std::string()),
                         message.value("revision", std::int64_t(0)),
                         message.value("ingress_epoch", std::uint64_t(0)),
-                        message.value("ingress_session", std::string())};
+                        message.value("ingress_session", std::string()),
+                        message.value("authorization", std::string())};
         require(!is_query_request(request), "Queries belong to HTTP workers");
         auto reply = execute(config, request);
         return {

@@ -20,7 +20,7 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <header class="top"><div class="top-inner"><a class="brand" href="/docs/">xunsearch2<span>使用手册 · 0.1.0</span></a><nav aria-label="文档导航"><a href="/docs/" aria-current="page">使用手册</a><a href="/docs/api/">接口调试</a><a href="/openapi.json">OpenAPI JSON</a></nav></div></header>
 <div class="layout">
 <aside class="toc"><details open><summary>文档目录</summary><nav aria-label="章节目录">
-<a href="#overview"><b>01</b>服务能做什么</a><a href="#projects"><b>02</b>项目与内部数据库</a><a href="#quickstart"><b>03</b>从零开始操作</a><a href="#field-design"><b>04</b>如何设计字段</a><a href="#field-types"><b>05</b>五种字段类型</a><a href="#field-properties"><b>06</b>字段属性详解</a><a href="#tokenizers"><b>07</b>分词器与执行规则</a><a href="#schema-changes"><b>08</b>配置变更与重置</a><a href="#writes"><b>09</b>写入、读取与删除</a><a href="#queries"><b>10</b>查询、过滤与排序</a><a href="#synonyms"><b>11</b>全局同义词</a><a href="#dictionary"><b>12</b>项目词典与分词诊断</a><a href="#search-logs"><b>13</b>搜索日志与辅助检索</a><a href="#rebuild"><b>14</b>全量重建</a><a href="#architecture"><b>15</b>服务端架构</a><a href="#operations"><b>16</b>运行与排障</a><a href="#limits"><b>17</b>运行限制</a>
+<a href="#overview"><b>01</b>服务能做什么</a><a href="#projects"><b>02</b>项目与内部数据库</a><a href="#quickstart"><b>03</b>从零开始操作</a><a href="#field-design"><b>04</b>如何设计字段</a><a href="#field-types"><b>05</b>五种字段类型</a><a href="#field-properties"><b>06</b>字段属性详解</a><a href="#tokenizers"><b>07</b>分词器与执行规则</a><a href="#schema-changes"><b>08</b>配置变更与重置</a><a href="#writes"><b>09</b>写入、读取与删除</a><a href="#queries"><b>10</b>查询、过滤与排序</a><a href="#synonyms"><b>11</b>全局同义词</a><a href="#dictionary"><b>12</b>项目词典与分词诊断</a><a href="#search-logs"><b>13</b>搜索日志与辅助检索</a><a href="#rebuild"><b>14</b>全量重建</a><a href="#architecture"><b>15</b>服务端架构</a><a href="#operations"><b>16</b>运行与排障</a><a href="#limits"><b>17</b>运行限制</a><a href="#authorization"><b>18</b>全局与项目鉴权</a>
 </nav></details></aside>
 <main id="main">
 <p class="eyebrow">HTTP 全文检索服务</p><h1>先设计字段，再写入和检索</h1>
@@ -169,12 +169,13 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <p>项目配置统一用 PUT 维护。新项目必须提供 fields；已有项目省略 fields 时保留定义，提供时必须包含完整字段数组。先验证全部配置，再与现有定义比较；无效请求返回 400，不清空数据。GET 返回的顶层 fields 省略默认值，完整响应可以原样 PUT 回同一项目。</p>
 <div class="table-wrap"><table><thead><tr><th>请求内容</th><th>处理与响应</th></tr></thead><tbody>
 <tr><td>项目不存在，合法完整 fields</td><td>201/result=created；建立项目与持久导入队列。</td></tr>
-<tr><td>已有项目不提供 fields，或定义规范化后一致</td><td>200/result=unchanged；不停止 importer，不清数据，不推进 revision。</td></tr>
+<tr><td>已有项目不提供 fields，或定义规范化后一致，且未修改密码</td><td>200/result=unchanged；不停止 importer，不清数据，不推进 revision。</td></tr>
+<tr><td>仅设置或清除 password</td><td>200/result=updated；不清数据，不停止 importer，不推进字段 revision；清除已经不存在的密码返回 unchanged。</td></tr>
 <tr><td>字段名称、数量、顺序、类型标签或属性实际变化</td><td>200/result=reset；同步生效新字段与空业务索引，重新顺序分配 vno，调用方重新提交全量数据。</td></tr>
 <tr><td>POST rebuild，action=reset</td><td>200/result=reset；保留字段定义，但立即清空业务数据并更新内部版本。</td></tr>
 <tr><td>DELETE 项目</td><td>200/deleted=true；撤销整个项目及配置，后台等待旧查询释放后回收文件。项目不存在返回 404。</td></tr>
 </tbody></table></div>
-<p>比较会规范化默认值、tokenizer 参数及 JSON 对象键顺序；允许属性的显式默认值不构成变化，title/body 声明标签的变化则构成变化。已知只读项目项 name/revision/status/result/discarded 与字段项 vno/prefix 回传时忽略；其他未知项报错，id/numeric 不适用属性仍严格拒绝。weight 也写入索引，所以修改它同样需要重置。</p>
+<p>比较会规范化默认值、tokenizer 参数及 JSON 对象键顺序；允许属性的显式默认值不构成变化，title/body 声明标签的变化则构成变化。已知只读项目项 authorization/name/revision/status/result/discarded 与字段项 vno/prefix 回传时忽略；其他未知项报错，id/numeric 不适用属性仍严格拒绝。weight 也写入索引，所以修改它同样需要重置。</p>
 <pre><code># 读取完整配置，再修改 fields；原样回传不会清数据
 curl -s http://127.0.0.1:8380/api/v1/projects/catalog &gt; /tmp/catalog.json
 curl -X PUT http://127.0.0.1:8380/api/v1/projects/catalog \
@@ -485,17 +486,13 @@ xunsearch2: importer catalog/db    # 指定项目、内部库的索引写入</co
 <p>实时库与存量库由同一个 importer 串行修改。两个 Xapian 库没有共同事务，跨库提交前持久记录 db.pending：先提交存量库删除，再提交实时库与检查点，最后删除日志并确认队列。恢复未完成时查询返回 503/index_recovering，避免读取删除已完成但新记录尚未写入的中间状态；队列保留用于幂等重放。</p>
 <p>发布计划先持久化，再按物理索引身份移动目录，最后以一个元数据事务发布完整新视图。中断后按计划继续，旧视图通过身份定位保持可读。切换期间可能出现 .prepared-* 和 .retired-* 临时目录；后者只为在途读者保留，读者释放后自动回收，不是历史版本。自动归档按下述阈值调度。</p>
 <p>文件布局属于内部实现，不是 API；不要只复制 SQLite 或只复制索引就认为已经获得一致备份。完整在线备份协议尚未实现。备份时应先优雅停止服务，再保存完整数据目录；恢复后核对配置、索引和队列进度。</p>
-<h3>鉴权</h3>
-<pre><code>export XS_ADMIN_USER=admin
-export XS_ADMIN_PASSWORD='替换为你的口令'
-./build/xunsearch2 --data ./data</code></pre>
-<p>不设置时默认不启用鉴权；启用需要同时提供用户与口令。当前只实现全局 Basic，项目级权限尚未实现。在 Swagger UI 点击 Authorize 可填写凭据，页面不持久保存授权。Basic 不加密网络链路，跨不可信网络时需另行提供加密入口。</p>
+<p>全局与项目账号的启用、权限和密码轮换见<a href="#authorization">鉴权章节</a>。</p>
 <h3>常见问题怎么查</h3>
 <div class="table-wrap"><table><thead><tr><th>现象</th><th>检查与处理</th></tr></thead><tbody>
 <tr><td>写入 202，但搜不到</td><td>先<a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">查项目状态</a>，确认 error 为空、导入进度追上；再检查目标字段是否开启 index=true，以及查询是否应改用词项过滤或有序值条件。</td></tr>
 <tr><td>返回结果少了某字段</td><td><a href="/docs/api/#/%E9%A1%B9%E7%9B%AE/getProject">读取 schema</a>确认写入时没有省略该字段、传 null 或用整篇覆盖把它删掉；_index 内容本来就不作为原值返回。字段定义变化会立即重置，须重新提交完整数据。</td></tr>
 <tr><td>400 / invalid_request</td><td>检查字段名、类型、未知属性和请求形状。检查 tokenizer 参数、字段数组、数值字符串、只读 vno 和已移除属性。</td></tr>
-<tr><td>401</td><td>核对全局 Basic 凭据；在 Swagger UI 中重新 Authorize。</td></tr>
+<tr><td>401</td><td>核对全局凭据，或当前项目名与项目密码；在 Swagger UI 中重新 Authorize。</td></tr>
 <tr><td>404</td><td>检查项目/文档是否存在、文档是否尚未提交。新 API 不使用 databases/default 或 documents:batch 路径。</td></tr>
 <tr><td>409</td><td>检查是否请求跨过重置边界（project_changed），或项目处于不允许该动作的重建阶段；以错误 code/message 与项目 mode 为准。</td></tr>
 <tr><td>503 或 importer_failed</td><td>检查<a href="/docs/api/#/%E6%9C%8D%E5%8A%A1/healthReady">就绪状态</a>和服务端日志。磁盘满、索引损坏、权限问题等需先修复，再<a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/retryProject">重试保留的队列</a>。不要反复重试掩盖根因。</td></tr>
@@ -512,9 +509,41 @@ export XS_ADMIN_PASSWORD='替换为你的口令'
 </tbody></table></div>
 <p>上述字节预算是逻辑内容预算，不是进程 RSS 上限。JSON 解析、Xapian、词典、线程栈和网络缓冲还会使用额外内存。</p>
 <h3>尚未实现的主要能力</h3>
-<p>多值数组；高亮/摘要、facets/collapse、地理与多字段排序；相关搜索/建议/拼音；项目级权限；持久请求幂等键与每查询硬超时。</p>
+<p>多值数组；高亮/摘要、地理排序、查询加权与结构化组合；持久请求幂等键与每查询硬超时。</p>
 <p>字段支持 id/string/numeric/title/body；index 与 index_field 独立，tokenizer、index_pos、weight、sortable 分别控制相应能力。摘要截取、任意自定义 tokenizer 和正则切词尚未实现。</p>
 <p>已完成本机功能、并发与恢复测试，但尚未验证生产规模、Linux 长期负载、真实断电和各类文件系统故障。实际部署容量需要用自己的文档、查询和硬件测量。</p>
+</section>
+<section id="authorization"><h2><small>18</small>全局管理员与项目管理员</h2>
+<p>服务只提供两级 Basic 账号，不设用户中心或只读角色。默认没有全局账号，未设置项目密码的项目也开放。启用全局管理员需在启动前同时设置：</p>
+<pre><code>export XS_ADMIN_USER=admin
+export XS_ADMIN_PASSWORD='替换为你的全局口令'
+./build/xunsearch2 --data ./data</code></pre>
+<div class="table-wrap"><table><thead><tr><th>资源</th><th>启用全局 Basic 后允许的账号</th></tr></thead><tbody>
+<tr><td>创建新项目、GET /projects、/health/*</td><td>仅全局管理员；项目账号不能列出其他项目或访问服务级诊断。</td></tr>
+<tr><td>已有 /projects/{project} 及所有子接口</td><td>全局管理员，或该项目的账号。项目账号可修改字段/密码、写入/删除文档、reset/rebuild、维护同义词/词典、查看进度与搜索统计、删除本项目。</td></tr>
+<tr><td>/、/docs/、Swagger 静态资源、/openapi.json</td><td>全局管理员，或任意有效项目账号；文档不会因此开放其他项目数据。</td></tr>
+</tbody></table></div>
+<p><strong>未配置全局账号时</strong>，项目列表、创建入口、服务诊断与文档保持开放；单独设置了密码的项目仍要求自己的 Basic 凭据。需要限制创建、跨项目列表和服务诊断时，应同时配置全局账号。</p>
+<h3>创建和更新项目密码</h3>
+<p><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/putProject">PUT /projects/{project}</a><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/getProject">GET /projects/{project}</a></p>
+<p>项目 Basic 用户名固定为项目名，不另存用户名。新建时可将 password 与 fields 一起提交；已有项目可只提交 password。省略 password 保持原密码，字符串设置或轮换，null 清除。口令为 1～256 个 UTF-8 字节，禁止 ASCII 控制字符与 DEL；允许中文、空格和冒号。</p>
+<pre><code># 用全局账号给已有 catalog 设置密码；curl 交互式询问全局口令
+curl -u admin -X PUT http://127.0.0.1:8380/api/v1/projects/catalog \
+  -H 'Content-Type: application/json' \
+  -d '{"password":"替换为项目口令"}'
+
+# 项目账号可读取和完整管理自己的项目；curl 询问项目口令
+curl -u catalog http://127.0.0.1:8380/api/v1/projects/catalog
+
+# 项目账号自行清除密码
+curl -u catalog -X PUT http://127.0.0.1:8380/api/v1/projects/catalog \
+  -H 'Content-Type: application/json' -d '{"password":null}'</code></pre>
+<p>清除后：启用了全局 Basic 的服务仅允许全局管理员访问该项目；没有全局账号的服务会让该项目公开。项目账号被删除后不能重新创建项目，除非服务创建入口本来就是开放的。</p>
+<p>GET 和 PUT 响应返回 <code>"authorization":{"enabled":true,"username":"catalog"}</code>，不返回 password、盐或校验值。authorization 是只读项，完整 GET→PUT 回传时忽略；不会因缺少 password 清除已有密码。单独改密码返回 updated，不重置业务数据或字段 revision；字段和密码同时修改时按字段重置处理，并在发布事务一起生效。重置准备失败保留原配置和原密码；持久发布中断后会连同字段一起恢复新密码。</p>
+<h3>生效、存储与 Swagger 调试</h3>
+<p>每个新请求都读取项目当前凭据记录，密码轮换或清除后旧密码立即失效；重启不恢复旧密码。写入在协调进程执行时再次验证，排队期间轮换的旧凭据也不能继续修改项目。已经授权并执行中的查询可以完成，已接受的异步文档队列照常处理；改密码不等于 reset 或取消任务。</p>
+<p>项目元数据保存随机盐与 PBKDF2-HMAC-SHA256 校验值（600000 轮），不保存明文。成功校验仅缓存有限数量的凭据指纹，凭据记录变化后自然失效；耗时校验在线程池中执行，不占用 HTTP 事件循环。全局密码从环境变量读取，修改后需重启；reset、rebuild、归档保留项目密码，删除项目一并删除。</p>
+<p>在 Swagger UI 点击 <strong>Authorize</strong>，填写全局账号或项目名与对应密码；切换项目时使用对应账号重新授权。页面不持久保存授权。若浏览器先弹出 Basic 登录框，访问文档也可使用有效项目账号。Basic 不加密网络链路，跨不可信网络时由反向代理等提供 TLS。</p>
 </section>
 <footer>接口参数以当前服务的 <a href="/openapi.json">OpenAPI 规范</a>与实现为准。遇到操作问题，可从对应章节的 API 链接打开 Swagger UI，查看请求与响应。</footer>
 </main></div>

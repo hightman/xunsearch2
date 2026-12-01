@@ -5,6 +5,7 @@
 #include "worker_pool.hpp"
 #include "ipc.hpp"
 #include "search_log.hpp"
+#include "authorization.hpp"
 #include <event2/event.h>
 #include <event2/http.h>
 #include <event2/buffer.h>
@@ -29,33 +30,6 @@
 extern char **environ;
 namespace xs {
 namespace {
-std::string base64(const std::string &value) {
-    const char *alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string result;
-    unsigned accumulator = 0;
-    int bits = 0;
-    for (unsigned char c : value) {
-        accumulator = (accumulator << 8) | c;
-        bits += 8;
-        while (bits >= 6) {
-            bits -= 6;
-            result += alphabet[(accumulator >> bits) & 63];
-        }
-    }
-    if (bits)
-        result += alphabet[(accumulator << (6 - bits)) & 63];
-    while (result.size() % 4)
-        result += '=';
-    return result;
-}
-bool same_secret(const std::string &a, const char *raw) {
-    std::string b = raw ? raw : "";
-    std::size_t difference = a.size() ^ b.size();
-    for (std::size_t i = 0; i < a.size(); ++i)
-        difference |= static_cast<unsigned char>(a[i]) ^
-                      (i < b.size() ? static_cast<unsigned char>(b[i]) : 0);
-    return difference == 0;
-}
 struct Server;
 struct Ingress {
     Server *server;
@@ -94,13 +68,9 @@ struct Server {
     std::uint64_t next = 0;
     bool stopping = false;
     std::map<bufferevent *, Ingress *> ingress;
-    std::string authorization;
     explicit Server(const Config &c)
         : config(c), search_logs(c), query_pool(c.query_threads, c.capacity),
-          control_pool(c.control_threads, c.capacity) {
-        if (!config.auth_user.empty())
-            authorization = "Basic " + base64(config.auth_user + ":" + config.auth_password);
-    }
+          control_pool(c.control_threads, c.capacity) {}
     ~Server() {
         query_pool.join();
         control_pool.join();
@@ -235,7 +205,8 @@ struct Server {
         if (reply.status == 503)
             evhttp_add_header(headers, "Retry-After", "1");
         if (reply.status == 401)
-            evhttp_add_header(headers, "WWW-Authenticate", "Basic realm=\"xunsearch2\"");
+            evhttp_add_header(headers, "WWW-Authenticate",
+                              "Basic realm=\"xunsearch2\", charset=\"UTF-8\"");
         if (stopping)
             evhttp_add_header(headers, "Connection", "close");
         auto *buffer = evbuffer_new();
@@ -383,13 +354,14 @@ struct Server {
                                                "Request capacity exceeded; retry later")));
                 return;
             }
-            if (!server.authorization.empty() &&
-                !same_secret(
-                    server.authorization,
-                    evhttp_find_header(evhttp_request_get_input_headers(req), "Authorization"))) {
-                server.send(req,
-                            failure(Error(401, "unauthorized", "Basic authorization required")));
-                return;
+            if (auto *header =
+                    evhttp_find_header(evhttp_request_get_input_headers(req), "Authorization")) {
+                request.authorization = header;
+                if (request.authorization.size() > 4096) {
+                    server.send(req, failure(Error(401, "unauthorized",
+                                                   "Authorization header exceeds its limit")));
+                    return;
+                }
             }
             request.path = evhttp_request_get_uri(req);
             switch (evhttp_request_get_command(req)) {
@@ -414,6 +386,12 @@ struct Server {
                 return;
             }
             if (request.method == "GET" && request.path == "/health/logging") {
+                try {
+                    authorize_service(server.config, request);
+                } catch (const std::exception &e) {
+                    server.send(req, failure(e));
+                    return;
+                }
                 server.send(req, Reply::data(200, server.search_logs.statistics()));
                 return;
             }
@@ -438,7 +416,8 @@ struct Server {
             auto *raw = task.get();
             server.pending[id] = std::move(task);
             bool query = is_query_request(request);
-            std::size_t bytes = request.body.size() + request.path.size();
+            std::size_t bytes =
+                request.body.size() + request.path.size() + request.authorization.size();
             auto work = [&server, id, request = std::move(request)] {
                 Reply reply;
                 try {

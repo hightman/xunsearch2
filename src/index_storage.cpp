@@ -1,5 +1,6 @@
 #include "index_storage.hpp"
 #include "candidates.hpp"
+#include "authorization.hpp"
 #include <fcntl.h>
 #include <unistd.h>
 #include <set>
@@ -295,6 +296,8 @@ json finish_publication(Store &store, const std::string &project, const std::str
         clear.bind(1, project).bind(2, name).step();
         auto schema = store.sql("UPDATE projects SET schema=? WHERE name=?");
         schema.bind(1, plan["schema"].dump()).bind(2, project).step();
+        if (plan.contains("authorization"))
+            set_project_password(store, plan["authorization"]);
     } else {
         auto clear = store.sql("DELETE FROM queue WHERE project=? AND db=? AND id<=?");
         clear.bind(1, project).bind(2, name).bind(3, plan["sequence"].get<std::int64_t>()).step();
