@@ -1561,6 +1561,153 @@ class BatchDelete(unittest.TestCase):
         self.assertEqual(self.query()['hits'], [])
 
 
+class GeographicSorting(unittest.TestCase):
+    setUp = Integration.setUp
+    status = Integration.status
+    wait = Integration.wait
+    put = Integration.put
+    query = Integration.query
+
+    def configure(self):
+        fields = [
+            {'name': 'id', 'type': 'id'}, {'name': 'title', 'type': 'title'},
+            {'name': 'lat', 'type': 'numeric'}, {'name': 'lon', 'type': 'numeric'},
+            {'name': 'rank', 'type': 'numeric'},
+            {'name': 'group', 'sortable': True}]
+        self.service.request('PUT', self.base, {'fields': fields})
+
+    def geo(self, latitude=0, longitude=0, order='asc'):
+        return {'geo': {'latitude': 'lat', 'longitude': 'lon',
+                        'origin': {'latitude': latitude, 'longitude': longitude}}, 'order': order}
+
+    def test_spherical_distances_mixed_order_and_missing_points_last(self):
+        self.configure()
+        documents = [
+            {'id': 'center', 'lat': 0, 'lon': 0, 'rank': 0},
+            {'id': 'east', 'lat': 0, 'lon': 1, 'rank': 1},
+            {'id': 'east-tie', 'lat': 0, 'lon': 1, 'rank': 2},
+            {'id': 'north', 'lat': 1, 'lon': 0, 'rank': 3},
+            {'id': 'invalid-lat', 'lat': 91, 'lon': 0, 'rank': 4},
+            {'id': 'invalid-lon', 'lat': 0, 'lon': 181, 'rank': 5},
+            {'id': 'missing', 'rank': 6}, {'id': 'null', 'lat': None, 'lon': 0, 'rank': 7}]
+        self.service.request('POST', self.base + '/documents', documents, 202); self.wait()
+        result = self.query(sort=[self.geo(), {'field': 'rank'}])
+        self.assertEqual([h['id'] for h in result['hits']], [d['id'] for d in documents])
+        self.assertEqual(result['geo'], {**self.geo()['geo'], 'unit': 'm'})
+        self.assertAlmostEqual(result['hits'][0]['distance'], 0)
+        for hit in result['hits'][1:4]:self.assertTrue(110000 < hit['distance'] < 112000)
+        for hit in result['hits'][4:]:self.assertNotIn('distance', hit)
+        descending = self.query(sort=[self.geo(order='desc'), {'field': 'rank'}])
+        self.assertEqual([h['id'] for h in descending['hits']], ['east', 'east-tie', 'north', 'center', 'invalid-lat', 'invalid-lon', 'missing', 'null'])
+        page = self.query(sort=[self.geo(), {'field': 'rank'}], offset=1, limit=2)
+        self.assertEqual([h['id'] for h in page['hits']], ['east', 'east-tie'])
+        plain = self.query(sort={'field': 'rank'})
+        self.assertNotIn('geo', plain)
+        self.assertTrue(all('distance' not in h for h in plain['hits']))
+        count = self.query(sort=self.geo(), limit=0)
+        self.assertEqual(count['hits'], [])
+        self.assertEqual(count['geo']['unit'], 'm')
+
+    def test_dateline_poles_and_antipodes_are_finite(self):
+        self.configure()
+        self.service.request('POST', self.base + '/documents', [
+            {'id': 'date-east', 'lat': 0, 'lon': 180},
+            {'id': 'date-west', 'lat': 0, 'lon': -180},
+            {'id': 'near-date', 'lat': 0, 'lon': -179.9},
+            {'id': 'zero', 'lat': 0, 'lon': 0},
+            {'id': 'pole', 'lat': 90, 'lon': -140},
+            {'id': 'near-pole', 'lat': 89.9, 'lon': 140}], 202); self.wait()
+        hits = {h['id']: h for h in self.query(sort=self.geo(0, 180))['hits']}
+        for key in ['date-east', 'date-west']:self.assertLess(hits[key]['distance'], .00001)
+        self.assertTrue(10000 < hits['near-date']['distance'] < 12000)
+        self.assertTrue(20000000 < hits['zero']['distance'] < 20100000)
+        polar = self.query(sort=self.geo(90, 0))['hits']
+        self.assertEqual(polar[0]['id'], 'pole')
+        self.assertLess(polar[0]['distance'], .00001)
+        self.assertEqual(polar[1]['id'], 'near-pole')
+        self.assertTrue(10000 < polar[1]['distance'] < 12000)
+
+    def test_relevance_first_and_field_first_compose_with_distance(self):
+        self.configure()
+        self.put('near', {'title': 'alpha', 'lat': 0, 'lon': 0, 'rank': 1})
+        self.put('far', {'title': 'alpha alpha alpha alpha alpha', 'lat': 0, 'lon': 10, 'rank': 0})
+        self.wait()
+        relevant = self.query('alpha')['hits'][0]['id']
+        self.assertEqual(relevant, 'far')
+        self.assertEqual(self.query('alpha', sort=self.geo())['hits'][0]['id'], 'near')
+        self.assertEqual(self.query('alpha', sort=self.geo(), sort_mode='relevance')['hits'][0]['id'], relevant)
+        ordered = self.query('alpha', sort=[{'field': 'rank'}, self.geo()])
+        self.assertEqual([h['id'] for h in ordered['hits']], ['far', 'near'])
+
+    def test_rebuild_archive_updates_filters_collapse_and_facets(self):
+        self.configure()
+        self.service.request('POST', self.base + '/rebuild', {'action': 'begin'}, 202)
+        self.put('archived', {'title': 'point', 'lat': 0, 'lon': 2, 'group': 'same'})
+        self.service.request('POST', self.base + '/rebuild', {'action': 'finish'}, 202)
+        self.wait(mode='normal')
+        self.assertTrue((Path(self.temp.name) / 'projects/demo/db_a/iamglass').exists())
+        self.put('archived', {'title': 'point', 'lat': 0, 'lon': 1, 'group': 'same'})
+        self.put('live', {'title': 'point', 'lat': 0, 'lon': 0, 'group': 'same'}); self.wait()
+        result = self.query('point', sort=self.geo(), collapse={'field': 'group'}, facets={'fields': ['group'], 'exact': True})
+        self.assertEqual([h['id'] for h in result['hits']], ['live'])
+        self.assertEqual(result['facets']['fields']['group']['items'], [{'value': 'same', 'count': 2}])
+        self.assertEqual(result['facets']['checked'], 2)
+        self.service.request('DELETE', self.base + '/documents/live', {}, 202); self.wait()
+        remaining = self.query(sort=self.geo(), filters=[{'field': 'lon', 'from': -1, 'to': 1}])['hits']
+        self.assertEqual([h['id'] for h in remaining], ['archived'])
+        self.assertTrue(110000 < remaining[0]['distance'] < 112000)
+
+    def test_validation_rejects_invalid_fields_origins_and_ambiguous_sort(self):
+        self.configure()
+        bad = [
+            {}, {'geo': {}}, {'geo': self.geo()['geo'], 'field': 'rank'},
+            {'geo': {**self.geo()['geo'], 'latitude': 'title'}},
+            {'geo': {**self.geo()['geo'], 'longitude': 'lat'}},
+            {'geo': {**self.geo()['geo'], 'latitude': 'missing'}},
+            {'geo': {**self.geo()['geo'], 'origin': {'latitude': 91, 'longitude': 0}}},
+            {'geo': {**self.geo()['geo'], 'origin': {'latitude': 0, 'longitude': 181}}},
+            {'geo': {**self.geo()['geo'], 'origin': {'latitude': True, 'longitude': 0}}},
+            {'geo': {**self.geo()['geo'], 'origin': {'latitude': '0', 'longitude': 0}}},
+            {'geo': {**self.geo()['geo'], 'origin': {'latitude': None, 'longitude': 0}}},
+            {'geo': {**self.geo()['geo'], 'origin': {'latitude': 0}}},
+            {'geo': {**self.geo()['geo'], 'extra': True}},
+            {**self.geo(), 'order': 'invalid'}, [self.geo(), self.geo(1, 1)]]
+        for option in bad:
+            with self.subTest(option=option):self.service.request('POST', self.base + '/search', {'sort': option}, 400)
+        fields = self.service.request('GET', self.base)['fields']
+        next(f for f in fields if f['name'] == 'lat')['sortable'] = False
+        self.service.request('PUT', self.base, {'fields': fields})
+        self.service.request('POST', self.base + '/search', {'sort': self.geo()}, 400)
+        self.assertEqual(self.status()['error'], '')
+
+    def test_last_numeric_slots_do_not_allocate_extra_business_fields(self):
+        fields = [{'name': 'id', 'type': 'id'}] + [{'name': f'f{i}'} for i in range(253)] + [
+            {'name': 'lat', 'type': 'numeric'}, {'name': 'lon', 'type': 'numeric'}]
+        self.service.request('PUT', self.base, {'fields': fields})
+        before = self.service.request('GET', self.base)['fields']
+        self.assertEqual([f['vno'] for f in before[-2:]], [254, 255])
+        self.put('last', {'lat': 0, 'lon': 1}); self.wait()
+        hit = self.query(sort=self.geo())['hits'][0]
+        self.assertEqual(hit['id'], 'last')
+        self.assertEqual(hit['fields']['lon'], 1)
+        self.assertTrue(110000 < hit['distance'] < 112000)
+        self.assertEqual(self.service.request('GET', self.base)['fields'], before)
+
+    def test_concurrent_origins_and_directions_are_isolated(self):
+        self.configure()
+        self.service.request('POST', self.base + '/documents', [
+            {'id': str(i), 'lat': 0, 'lon': i} for i in range(3)], 202); self.wait()
+        def query(i):
+            longitude = 0 if i % 2 else 3
+            direction = 'desc' if i % 3 else 'asc'
+            hits = self.query(sort=self.geo(0, longitude, direction))['hits']
+            expected = ['0', '1', '2'] if longitude == 0 else ['2', '1', '0']
+            if direction == 'desc':expected.reverse()
+            self.assertEqual([h['id'] for h in hits], expected)
+            self.assertTrue(all(0 <= h['distance'] < 400000 for h in hits))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:list(pool.map(query, range(32)))
+
+
 class QueryFeatures(unittest.TestCase):
     setUp = Integration.setUp
     status = Integration.status

@@ -1,18 +1,28 @@
 #pragma once
 #include "fields.hpp"
 #include <xapian.h>
+#include <optional>
 namespace xs {
 struct SearchOptions {
+    struct GeographicSort {
+        Field latitude, longitude;
+        Xapian::LatLongCoord origin;
+        Xapian::GreatCircleMetric metric;
+        json configuration;
+        GeographicSort(const json &body, const FieldPlan &plan);
+        std::optional<double> distance(const Xapian::Document &document) const;
+    };
     struct SortField {
-        Field field;
+        std::optional<Field> field;
         bool descending;
     };
     std::string default_op = "and", sort_mode = "fields";
     bool diagnostics = false, match_info = false;
     std::vector<SortField> sorting;
+    std::optional<GeographicSort> geography;
     SearchOptions(const json &body, const FieldPlan &plan);
     Xapian::Query::op query_operator() const;
-    std::unique_ptr<Xapian::MultiValueKeyMaker> sort_key() const;
+    std::unique_ptr<Xapian::KeyMaker> sort_key() const;
 };
 json matching_info(const Xapian::Enquire &enquire, const Xapian::MSetIterator &hit,
                    const FieldPlan &plan);

@@ -302,6 +302,11 @@
                                 "minimum": 0
                               }
                             }
+                          },
+                          "distance": {
+                            "type": "number",
+                            "minimum": 0,
+                            "description": "启用 geo 排序且坐标有效时返回球面距离，单位米；缺失或越界坐标省略，不返回 null。"
                           }
                         }
                       }
@@ -328,6 +333,36 @@
                           "$ref": "#/components/schemas/CountEstimate"
                         }
                       }
+                    },
+                    "geo": {
+                      "type": "object",
+                      "properties": {
+                        "latitude": {
+                          "type": "string",
+                          "description": "保存纬度的 numeric 字段名，须 sortable=true。"
+                        },
+                        "longitude": {
+                          "type": "string",
+                          "description": "保存经度的 numeric 字段名，须 sortable=true，且与纬度字段不同。"
+                        },
+                        "origin": {
+                          "$ref": "#/components/schemas/GeographicOrigin"
+                        },
+                        "unit": {
+                          "type": "string",
+                          "enum": [
+                            "m"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "latitude",
+                        "longitude",
+                        "origin",
+                        "unit"
+                      ],
+                      "additionalProperties": false,
+                      "description": "仅使用 geo 排序时返回，包括 limit=0；回显字段、原点及距离单位。"
                     }
                   },
                   "required": [
@@ -2393,18 +2428,18 @@
           "sort": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/SortField"
+                "$ref": "#/components/schemas/SortCriterion"
               },
               {
                 "type": "array",
                 "minItems": 1,
                 "maxItems": 8,
                 "items": {
-                  "$ref": "#/components/schemas/SortField"
+                  "$ref": "#/components/schemas/SortCriterion"
                 }
               }
             ],
-            "description": "一个字段或最多 8 个不重复字段，依声明顺序比较。"
+            "description": "单个排序对象或 1～8 个排序项；普通字段不可重复，最多一项 geo。按声明顺序比较，可组合字段与距离。"
           },
           "synonyms": {
             "type": "boolean",
@@ -2431,7 +2466,7 @@
               "relevance"
             ],
             "default": "fields",
-            "description": "有 sort 时使用：字段值优先或相关度优先，另一项用于打破同值/同分。"
+            "description": "fields 优先比较全部排序项（普通字段或 geo），同值再按相关性；relevance 先按相关性，同分再比较排序项。只在提供 sort 时使用。"
           },
           "default_op": {
             "type": "string",
@@ -3650,6 +3685,81 @@
           "username"
         ],
         "additionalProperties": false
+      },
+      "GeographicOrigin": {
+        "type": "object",
+        "required": [
+          "latitude",
+          "longitude"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "latitude": {
+            "type": "number",
+            "minimum": -90,
+            "maximum": 90,
+            "description": "原点纬度，十进制度。"
+          },
+          "longitude": {
+            "type": "number",
+            "minimum": -180,
+            "maximum": 180,
+            "description": "原点经度，十进制度。"
+          }
+        }
+      },
+      "GeographicDefinition": {
+        "type": "object",
+        "required": [
+          "latitude",
+          "longitude",
+          "origin"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "latitude": {
+            "type": "string",
+            "description": "保存纬度的 numeric 字段名，须 sortable=true。"
+          },
+          "longitude": {
+            "type": "string",
+            "description": "保存经度的 numeric 字段名，须 sortable=true，且与纬度字段不同。"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/GeographicOrigin"
+          }
+        }
+      },
+      "GeographicSort": {
+        "type": "object",
+        "required": [
+          "geo"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "geo": {
+            "$ref": "#/components/schemas/GeographicDefinition"
+          },
+          "order": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "default": "asc"
+          }
+        },
+        "description": "按 Xapian 大圆球面距离排序，米。一个请求最多一项 geo，可与其他字段排序组合。缺失/null/越界坐标在此排序项中始终最后，其他排序项和相关度优先规则照常生效。"
+      },
+      "SortCriterion": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SortField"
+          },
+          {
+            "$ref": "#/components/schemas/GeographicSort"
+          }
+        ]
       }
     }
   },

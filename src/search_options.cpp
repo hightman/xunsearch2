@@ -1,7 +1,40 @@
 #include "search_options.hpp"
 #include <set>
+#include <cmath>
 namespace xs {
 namespace {
+// Adapt the two numeric slots to native composite-key encoding. The temporary
+// document is only a key buffer; no extra business field/value slot is allocated.
+class GeographicKeyMaker : public Xapian::KeyMaker {
+    std::vector<SearchOptions::SortField> sorting_;
+    SearchOptions::GeographicSort geography_;
+    Xapian::MultiValueKeyMaker encoder_;
+
+  public:
+    explicit GeographicKeyMaker(const SearchOptions &options)
+        : sorting_(options.sorting), geography_(*options.geography) {
+        Xapian::valueno slot = 0;
+        for (const auto &item : sorting_) {
+            if (!item.field)
+                encoder_.add_value(slot++, false); // Invalid/missing points sort last.
+            encoder_.add_value(slot++, item.descending);
+        }
+    }
+    std::string operator()(const Xapian::Document &document) const override {
+        Xapian::Document values;
+        Xapian::valueno slot = 0;
+        for (const auto &item : sorting_) {
+            if (item.field)
+                values.add_value(slot++, document.get_value(item.field->vno));
+            else {
+                auto distance = geography_.distance(document);
+                values.add_value(slot++, distance ? "1" : "2");
+                values.add_value(slot++, distance ? Xapian::sortable_serialise(*distance) : "");
+            }
+        }
+        return encoder_(values);
+    }
+};
 json term_info(std::string term, const FieldPlan &plan) {
     if (term.empty() || static_cast<unsigned char>(term[0]) < 32)
         return nullptr;
@@ -86,6 +119,48 @@ json expression(const Xapian::Query &query, const FieldPlan &plan, unsigned dept
     return result;
 }
 } // namespace
+SearchOptions::GeographicSort::GeographicSort(const json &body, const FieldPlan &plan)
+    : configuration(body) {
+    keys(body, {"latitude", "longitude", "origin"});
+    latitude = plan.at(str(body, "latitude"));
+    longitude = plan.at(str(body, "longitude"));
+    require(latitude.name != longitude.name, "Geographic sorting requires two distinct fields");
+    require(latitude.numeric() && latitude.sortable && longitude.numeric() && longitude.sortable,
+            "Geographic fields must be numeric with sortable=true");
+    require(body.contains("origin"), "geo.origin is required");
+    const auto &point = body["origin"];
+    keys(point, {"latitude", "longitude"});
+    auto coordinate = [&](const char *name, double minimum, double maximum) {
+        require(point.contains(name) && point[name].is_number(),
+                std::string("geo.origin.") + name + " must be numeric");
+        const double value = point[name].get<double>();
+        require(std::isfinite(value) && value >= minimum && value <= maximum,
+                std::string("geo.origin.") + name + " is out of range");
+        return value;
+    };
+    const double lat = coordinate("latitude", -90, 90), lon = coordinate("longitude", -180, 180);
+    origin = Xapian::LatLongCoord(lat, lon);
+}
+std::optional<double>
+SearchOptions::GeographicSort::distance(const Xapian::Document &document) const {
+    auto coordinate = [&](const Field &field, double minimum,
+                          double maximum) -> std::optional<double> {
+        const auto encoded = document.get_value(field.vno);
+        if (encoded.size() < 2 || encoded.front() != '\x01')
+            return std::nullopt;
+        const auto value = Xapian::sortable_unserialise(encoded.substr(1));
+        if (!std::isfinite(value) || value < minimum || value > maximum)
+            return std::nullopt;
+        return value;
+    };
+    const auto lat = coordinate(latitude, -90, 90), lon = coordinate(longitude, -180, 180);
+    if (!lat || !lon)
+        return std::nullopt;
+    const double metres = metric.pointwise_distance(origin, Xapian::LatLongCoord(*lat, *lon));
+    if (!std::isfinite(metres) || metres < 0)
+        return std::nullopt;
+    return metres;
+}
 SearchOptions::SearchOptions(const json &body, const FieldPlan &plan) {
     if (body.contains("default_op"))
         default_op = str(body, "default_op");
@@ -107,27 +182,37 @@ SearchOptions::SearchOptions(const json &body, const FieldPlan &plan) {
         return;
     json order = body["sort"].is_object() ? json::array({body["sort"]}) : body["sort"];
     require(order.is_array() && !order.empty() && order.size() <= 8,
-            "sort must be an object or an array of 1..8 unique sortable fields");
+            "sort must be an object or an array of 1..8 sort criteria");
     std::set<std::string> names;
     for (const auto &item : order) {
-        keys(item, {"field", "order"});
-        const auto &field = plan.at(str(item, "field"));
-        require(field.sortable, "Sorting requires sortable=true: " + field.name);
-        require(names.insert(field.name).second, "Duplicate sort field: " + field.name);
+        keys(item, {"field", "geo", "order"});
+        require(item.contains("field") != item.contains("geo"),
+                "Sort criterion requires either field or geo");
         const auto direction = item.contains("order") ? str(item, "order") : "asc";
         require(direction == "asc" || direction == "desc", "sort.order must be asc or desc");
-        sorting.push_back({field, direction == "desc"});
+        if (item.contains("geo")) {
+            require(!geography, "Only one geographic sort criterion is allowed");
+            geography.emplace(item["geo"], plan);
+            sorting.push_back({std::nullopt, direction == "desc"});
+        } else {
+            const auto &field = plan.at(str(item, "field"));
+            require(field.sortable, "Sorting requires sortable=true: " + field.name);
+            require(names.insert(field.name).second, "Duplicate sort field: " + field.name);
+            sorting.push_back({field, direction == "desc"});
+        }
     }
 }
 Xapian::Query::op SearchOptions::query_operator() const {
     return default_op == "or" ? Xapian::Query::OP_OR : Xapian::Query::OP_AND;
 }
-std::unique_ptr<Xapian::MultiValueKeyMaker> SearchOptions::sort_key() const {
+std::unique_ptr<Xapian::KeyMaker> SearchOptions::sort_key() const {
     if (sorting.empty())
         return nullptr;
+    if (geography)
+        return std::make_unique<GeographicKeyMaker>(*this);
     auto key = std::make_unique<Xapian::MultiValueKeyMaker>();
     for (const auto &item : sorting)
-        key->add_value(item.field.vno, item.descending);
+        key->add_value(item.field->vno, item.descending);
     return key;
 }
 json matching_info(const Xapian::Enquire &enquire, const Xapian::MSetIterator &hit,

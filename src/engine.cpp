@@ -952,10 +952,14 @@ json search(const fs::path &root, const std::string &project, const json &schema
     json hits = json::array();
     std::size_t bytes = 0;
     for (auto it = matches.begin(); it != matches.end(); ++it) {
-        auto data = json::parse(it.get_document().get_data());
+        const auto document = it.get_document();
+        auto data = json::parse(document.get_data());
         json hit = {{"id", data["id"]},
                     {"weight", it.get_weight()},
                     {"fields", stored_fields(data, schema)}};
+        if (options.geography)
+            if (const auto distance = options.geography->distance(document))
+                hit["distance"] = *distance;
         if (options.match_info)
             hit["match"] = matching_info(enquire, it, *plan);
         if (collapse_field)
@@ -1034,7 +1038,11 @@ json search(const fs::path &root, const std::string &project, const json &schema
             query_diagnostics(text_query, *plan, options, body.value("filters", json::array()));
     if (facets)
         result["facets"] = facets->result(matches);
-    if (facets || options.diagnostics || options.match_info) {
+    if (options.geography) {
+        result["geo"] = options.geography->configuration;
+        result["geo"]["unit"] = "m";
+    }
+    if (facets || options.diagnostics || options.match_info || options.geography) {
         if (result.dump().size() > 4 * 1024 * 1024)
             throw Error(413, "result_too_large",
                         "Result exceeds 4 MiB; reduce hits, facets or diagnostics");

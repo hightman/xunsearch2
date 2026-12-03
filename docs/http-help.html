@@ -251,10 +251,28 @@ curl -X DELETE http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code>
 <p>字符串有序值保留原始大小写，按 UTF-8 字节序比较，不走 tokenizer、不自动去空白；词项匹配则统一小写。numeric 条件使用 double。YYYYMMDD 固定格式能按时间顺序比较；YYMMDD 跨世纪不可靠，服务端不会自动校验字符串是否是合法日期。</p>
 <h3>排序、分页与计数</h3>
 <pre><code>{"query":"","sort":{"field":"price","order":"asc"},"limit":10,"offset":0}</code></pre>
-<p>sort 要求 sortable=true，可给一个对象或包含 1～8 个不重复字段的数组，按声明顺序逐级比较；每项 order 默认 asc，可用 desc。sort_mode 默认 fields，先按字段、同值再按相关性；relevance 先按相关性、同分再按字段。sort_mode 只在提供 sort 时使用。字符串保持大小写及 UTF-8 字节顺序，numeric 按数值；缺失值在升序中排在实际值之前，降序反向，空字符串是实际值。</p>
+<p>sort 可给一个对象或包含 1～8 个排序项的数组；普通字段要求 sortable=true 且不重复，地理排序项另见下节，按声明顺序逐级比较；每项 order 默认 asc，可用 desc。sort_mode 默认 fields，先按字段、同值再按相关性；relevance 先按相关性、同分再按字段。sort_mode 只在提供 sort 时使用。字符串保持大小写及 UTF-8 字节顺序，numeric 按数值；普通字段的缺失值在升序中排在实际值之前，降序反向，空字符串是实际值。</p>
 <pre><code>{"query":"手机","sort":[{"field":"category"},{"field":"price","order":"desc"}]}
 {"query":"手机","sort":{"field":"price"},"sort_mode":"relevance"}</code></pre>
 <p>排序在联合索引上执行，并影响 collapse 每组保留哪些记录；Facets 仍统计折叠/分页前的匹配。limit 默认 10，范围 0～100；offset 默认 0，范围 0～10000。total 提供 estimated/lower_bound/upper_bound，不承诺估计值总是精确计数。</p>
+<h3 id="geo-sort">地理位置与距离排序</h3>
+<p class="api-row"><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/putProject">PUT /projects/{project}</a><a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a></p>
+<p>用两个不同的 numeric 字段保存经纬度，两字段均须 sortable=true（numeric 的默认值），不新增 geo 基础类型，不消耗额外业务字段或 vno。已有这类字段可直接使用距离排序；增加或修改字段仍遵守字段变更立即重置规则。</p>
+<pre><code>{"name":"lat","type":"numeric"}
+{"name":"lon","type":"numeric"}</code></pre>
+<p>写入例如 <code>{"id":"store-1","title":"门店","lat":31.2304,"lon":121.4737}</code>。业务字段名称任意，通过排序项中的 latitude/longitude 指定；原点 origin 内的同名属性为坐标数值。</p>
+<pre><code>{"query":"门店","sort":{"geo":{
+  "latitude":"lat","longitude":"lon",
+  "origin":{"latitude":31.2304,"longitude":121.4737}
+},"order":"asc"}}</code></pre>
+<p>坐标为十进制度，纬度范围 −90～90，经度 −180～180；查询原点必须为有效有限数值，非法原点、相同坐标字段或不适用的字段配置返回 400。采用 Xapian 的大圆球面距离，单位米，跨越 ±180° 经线与极区仍按球面计算。坐标须使用一致的坐标系。</p>
+<p>order=asc 由近到远（默认），desc 由远到近。一个请求最多一个 geo 项，可与其他字段组成最多 8 项的排序数组；sort_mode=fields 按排序项优先，relevance 按相关度优先。缺失、null 或数值越界的文档坐标在<strong>地理这一排序项中始终最后</strong>；相关度或排在 geo 前面的字段仍具有更高优先级。普通 numeric 字段本身允许更大数值，地理排序不改变原始字段验证或返回值。</p>
+<pre><code>{"query":"门店","sort":[
+  {"geo":{"latitude":"lat","longitude":"lon","origin":{"latitude":31.2,"longitude":121.4}}},
+  {"field":"price","order":"asc"}
+],"sort_mode":"fields"}</code></pre>
+<p>启用时，响应顶层 geo 回显配置并包含 unit="m"；每条有效坐标命中增加 distance，原始 fields 保持原值。无有效坐标的命中省略 distance，不返回 null。浮点计算的近似相等不保证精确相等；后续字段只在前序排序值真正相等时参与比较。未启用 geo 不增加距离计算和响应项，limit=0 仅回显配置。</p>
+<p>距离排序作用于联合 db/db_a、分页及 collapse 代表记录选择。Facets 与 total 仍统计 query/filters 的匹配，距离排序不自动过滤文档。可用现有经纬度数值范围条件限定矩形范围。</p>
 <h3>默认组合与查询诊断</h3>
 <p class="api-row"><a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a></p>
 <pre><code>{"query":"手机 平板","default_op":"or","diagnostics":true,"match_info":true}</code></pre>
@@ -513,7 +531,7 @@ xunsearch2: importer catalog/db    # 指定项目、内部库的索引写入</co
 <p>为避免文件删除后 inode 复用误认身份，最多为 128 个最近项目保留只读元数据身份描述符，不保留 SQLite 连接；这不是项目数量限制。未保留或无法可靠验证身份的快照不能用于故障回退。快照仅属于当前协调进程。重启后若坏项目无法读取，或同名目录/元数据被替换而占用未知，新增队列操作返回 <code>503/write_budget_unknown</code>；健康项目的已有数据查询与存活接口不因此停止。应修复该项目的元数据及权限，或将其整个项目目录移出 projects 后再提交；不要修改内部计数来绕过限制。项目从目录发现中消失后不再计入预算，旧身份快照会回收。已有异步任务的处理仍以各项目自身健康状态为准。</p>
 <p>上述字节预算是逻辑内容预算，不是进程 RSS 上限。JSON 解析、Xapian、词典、线程栈和网络缓冲还会使用额外内存。</p>
 <h3>尚未实现的主要能力</h3>
-<p>多值数组；高亮/摘要、地理排序、查询加权与结构化组合；持久请求幂等键与每查询硬超时。</p>
+<p>多值数组；高亮/摘要、查询加权与结构化组合；持久请求幂等键与每查询硬超时。</p>
 <p>字段支持 id/string/numeric/title/body；index 与 index_field 独立，tokenizer、index_pos、weight、sortable 分别控制相应能力。摘要截取、任意自定义 tokenizer 和正则切词尚未实现。</p>
 <p>已完成本机功能、并发与恢复测试，但尚未验证生产规模、Linux 长期负载、真实断电和各类文件系统故障。实际部署容量需要用自己的文档、查询和硬件测量。</p>
 </section>
