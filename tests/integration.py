@@ -1860,6 +1860,52 @@ class Candidates(unittest.TestCase):
     def refresh(self, kind='full'):
         self.service.request('POST', self.base + '/candidates/refresh', {'kind': kind}, 202)
 
+    def recover_business_commit(self, damaged_record=None):
+        self.service.request('POST', self.base + '/rebuild', {'action': 'reset'})
+        project = Path(self.temp.name) / 'projects/demo'
+        self.put('changed', {'title': 'oldtoken'})
+        self.wait(); self.refresh(); self.wait_candidates()
+        self.assertEqual(self.entries()['oldtoken']['business_count'], 1)
+        saved = Path(self.temp.name) / 'before-native.sqlite3'
+        with (project / 'log.import.lock').open('r+b') as log_lock:
+            fcntl.flock(log_lock, fcntl.LOCK_EX)
+            with (project / 'db.import.lock').open('r+b') as writer:
+                fcntl.flock(writer, fcntl.LOCK_EX)
+                self.put('changed', {'title': 'newtoken'})
+                with closing(sqlite3.connect(f'file:{project / "metadata.sqlite3"}?mode=ro', uri=True)) as source, \
+                     closing(sqlite3.connect(saved)) as target:
+                    source.backup(target)
+            self.wait()
+            self.service.stop()
+        if damaged_record is not None:
+            subprocess.run([str(Path(BINARY).parent / 'index_fixture'), 'metadata', str(project / 'db'),
+                            json.dumps({'xs.candidate_changes': damaged_record})], check=True, capture_output=True)
+        # Keep the native commit but restore the durable SQL state from before
+        # its acknowledgement. The log source still contains only oldtoken.
+        shutil.copyfile(saved, project / 'metadata.sqlite3')
+        for suffix in ['-wal', '-shm']:(project / ('metadata.sqlite3' + suffix)).unlink(missing_ok=True)
+        with (project / 'db.import.lock').open('r+b') as writer:
+            fcntl.flock(writer, fcntl.LOCK_EX)
+            self.service = Service(self.temp.name)
+            self.addCleanup(lambda: self.service.stop())
+            self.put('later', {'title': 'latertoken'})
+        self.wait()
+        self.refresh('incremental'); self.wait_candidates(lambda state: state['dirty_terms'] == 0)
+        entries = self.entries()
+        self.assertNotIn('oldtoken', entries)
+        self.assertEqual(entries['newtoken']['business_count'], 1)
+        self.assertEqual(entries['latertoken']['business_count'], 1)
+        self.assertEqual({h['id'] for h in self.query()['hits']}, {'changed', 'later'})
+        self.assertEqual(self.service.request('POST', self.base + '/hot', {})['items'], [])
+
+    def test_business_commit_recovery_merges_unacknowledged_candidate_changes(self):
+        self.recover_business_commit()
+
+    def test_business_commit_recovery_rescans_unusable_change_records(self):
+        for record in ['', '{broken', '{"generation":-1,"sequence":-1,"full":false,"terms":[]}']:
+            with self.subTest(record=record):
+                self.recover_business_commit(record)
+
     def test_cold_start_includes_delta_archive_and_rare_terms_without_hot_counts(self):
         self.seed_internal('db_a', [{'id': 'archive-only', 'title': 'archived raremodel', 'tag': 'hidden'}])
         self.put('live', {'title': 'live 茶', 'body': '123456', 'tag': 'private'})
@@ -2945,6 +2991,158 @@ class AutoArchive(unittest.TestCase):
         self.assertEqual({hit['id'] for hit in self.query()['hits']}, set('abc'))
         self.assertEqual(self.native('db_a')['documents'], 3)
         self.assertEqual(self.native('db')['documents'], 0)
+
+
+class PublicationRecovery(unittest.TestCase):
+    base = '/api/v1/projects/demo'
+    status = Integration.status
+    put = Integration.put
+    query = Integration.query
+    start = AutoArchive.start
+    restart = AutoArchive.restart
+    wait = AutoArchive.wait
+    native = AutoArchive.native
+
+    def frozen_publication(self, kind):
+        self.start('--archive-documents', '0', '--archive-bytes', '0')
+        self.service.request('PUT', self.base + '/dictionary', {'text': '星际蓝鲸号 1000000 nz\n'})
+        self.service.request('POST', self.base + '/rebuild', {'action': 'reset'})
+        self.service.request('POST', self.base + '/synonyms', {'synonyms': {'phone': ['mobile']}}, 202)
+        self.service.request('POST', self.base + '/documents',
+                             [{'id': key, 'title': 'original ' + key} for key in ['a', 'b', 'keep']], 202)
+        self.wait()
+        self.restart('--archive-documents', '3', '--archive-bytes', '0'); self.wait(1)
+        self.restart('--archive-documents', '0', '--archive-bytes', '0')
+        self.put('a', {'title': 'updated a'})
+        self.service.request('DELETE', self.base + '/documents/b', {}, 202)
+        self.put('c', {'title': 'current c'}); self.wait(1)
+        self.assertEqual(self.native('db_a')['documents'], 1)
+        self.assertEqual(self.native('db')['documents'], 2)
+        if kind == 'rebuild':
+            self.service.request('POST', self.base + '/rebuild', {'action': 'begin'}, 202)
+            self.service.request('POST', self.base + '/documents', [
+                {'id': 'a', 'title': 'rebuilt a'}, {'id': 'd', 'title': 'rebuilt d'},
+                {'id': 'pre', 'title': 'before finish'}], 202)
+            Integration.wait(self, mode='rebuilding')
+            gate = (self.project / 'publish.lock').open('r+b')
+            fcntl.flock(gate, fcntl.LOCK_SH)
+            self.service.request('POST', self.base + '/rebuild', {'action': 'finish'}, 202)
+        else:
+            with (self.project / 'db.import.lock').open('r+b') as writer:
+                fcntl.flock(writer, fcntl.LOCK_EX)
+                self.restart('--archive-documents', '2', '--archive-bytes', '0')
+                self.put('pre', {'title': 'before archive'})
+                gate = (self.project / 'publish.lock').open('r+b')
+                fcntl.flock(gate, fcntl.LOCK_SH)
+        try:
+            until = time.monotonic() + 15
+            while self.status()['mode'] != 'publishing' and time.monotonic() < until:time.sleep(.03)
+            self.assertEqual(self.status()['mode'], 'publishing')
+            self.put('post', {'title': 'after publication'})
+            self.put('a', {'title': 'last accepted a'})
+            self.service.request('DELETE', self.base + '/documents', {'ids': ['keep']}, 202)
+            self.service.request('POST', self.base + '/synonyms', {'synonyms': {'phone': ['handset']}}, 202)
+            self.assertEqual({h['id'] for h in self.query()['hits']}, {'a', 'c', 'keep'})
+            self.service.stop()
+        finally:gate.close()
+        with closing(sqlite3.connect(self.project / 'metadata.sqlite3')) as db:
+            layout, accepted = db.execute("SELECT layout,accepted FROM databases WHERE name='db'").fetchone()
+        plan = json.loads(layout)['publication']
+        self.assertEqual(plan['kind'], kind)
+        self.assertEqual(len(plan['moves']), 4)
+        return self.project, plan, accepted
+
+    def clone(self, source, plan, moved=0):
+        temp = tempfile.TemporaryDirectory(prefix='xs2-pub-')
+        self.addCleanup(temp.cleanup)
+        self.addCleanup(lambda: self.service.stop())
+        self.project = Path(temp.name) / 'projects/demo'
+        self.project.parent.mkdir()
+        shutil.copytree(source, self.project)
+        for move in plan['moves'][:moved]:
+            (self.project / move['from']).rename(self.project / move['to'])
+        return temp.name
+
+    def check_recovered(self, kind, accepted):
+        state = self.wait(2 if kind == 'archive' else 1)
+        self.assertEqual(state['accepted'], accepted)
+        self.assertEqual(state['applied'], accepted)
+        expected = {'a', 'c', 'pre', 'post'} if kind == 'archive' else {'a', 'd', 'pre', 'post'}
+        result = self.query()
+        self.assertEqual({h['id'] for h in result['hits']}, expected)
+        self.assertEqual(len(result['hits']), 4)
+        self.assertEqual(self.service.request('GET', self.base + '/documents/a')['fields']['title'], 'last accepted a')
+        self.assertEqual(self.native('db_a')['documents'] + self.native('db')['documents'], 4)
+        self.assertEqual(self.service.request('GET', self.base + '/synonyms')['synonyms'], {'phone': ['handset', 'mobile']})
+        self.assertNotEqual(self.service.request('GET', self.base + '/dictionary')['active_version'], 'builtin')
+        tokens = self.service.request('POST', self.base + '/tokenize', {'text': '星际蓝鲸号'})['tokens']
+        self.assertTrue(any(t['text'] == '星际蓝鲸号' for t in tokens))
+
+    def move_prefix_matrix(self, kind):
+        source, plan, accepted = self.frozen_publication(kind)
+        for moved in range(len(plan['moves']) + 1):
+            with self.subTest(kind=kind, completed_moves=moved):
+                root = self.clone(source, plan, moved)
+                with (self.project / 'db.import.lock').open('r+b') as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    self.service = Service(root, '--archive-documents', '0', '--archive-bytes', '0')
+                    self.assertEqual(self.status()['mode'], 'publishing')
+                    self.assertEqual({h['id'] for h in self.query()['hits']}, {'a', 'c', 'keep'})
+                self.check_recovered(kind, accepted)
+                self.service.stop()
+
+    def test_archive_recovers_after_every_move_and_before_sql_acknowledgement(self):
+        self.move_prefix_matrix('archive')
+
+    def test_rebuild_recovers_after_every_move_and_before_sql_acknowledgement(self):
+        self.move_prefix_matrix('rebuild')
+
+    def test_occupied_publication_destination_keeps_old_view_and_retry_preserves_queue(self):
+        source, plan, accepted = self.frozen_publication('archive')
+        root = self.clone(source, plan)
+        obstacle = self.project / plan['moves'][1]['to']
+        obstacle.write_text('reserved destination')
+        self.service = Service(root, '--archive-documents', '0', '--archive-bytes', '0')
+        until = time.monotonic() + 15
+        while not self.status()['error'] and time.monotonic() < until:time.sleep(.03)
+        state = self.status()
+        self.assertTrue(state['error'])
+        self.assertEqual(state['accepted'], accepted)
+        self.assertLess(state['applied'], accepted)
+        self.assertEqual({h['id'] for h in self.query()['hits']}, {'a', 'c', 'keep'})
+        self.assertTrue((self.project / plan['moves'][0]['to']).exists())
+        obstacle.unlink()
+        self.service.request('POST', self.base + '/retry', {}, 202)
+        self.check_recovered('archive', accepted)
+
+    def test_ready_compact_output_is_reused_after_restart(self):
+        source, plan, accepted = self.frozen_publication('archive')
+        root = self.clone(source, plan)
+        output = self.project / ('.prepared-' + plan['archive'])
+        (output / 'reuse-proof').write_text('already committed')
+        with closing(sqlite3.connect(self.project / 'metadata.sqlite3')) as db, db:
+            layout = json.loads(db.execute("SELECT layout FROM databases WHERE name='db'").fetchone()[0])
+            del layout['publication']
+            db.execute("UPDATE databases SET layout=?,mode='archiving' WHERE name='db'", (json.dumps(layout),))
+        self.service = Service(root, '--archive-documents', '0', '--archive-bytes', '0')
+        self.check_recovered('archive', accepted)
+        self.assertEqual((self.project / 'db_a/reuse-proof').read_text(), 'already committed')
+
+    def test_incomplete_compact_output_is_discarded_before_retry(self):
+        source, plan, accepted = self.frozen_publication('archive')
+        root = self.clone(source, plan)
+        output = self.project / ('.prepared-' + plan['archive'])
+        shutil.rmtree(output)
+        fixture = str(Path(BINARY).parent / 'index_fixture')
+        subprocess.run([fixture, 'create', str(output), plan['archive'], str(plan['generation']), str(plan['sequence'])], check=True, capture_output=True)
+        (output / 'incomplete-proof').write_text('must not publish')
+        with closing(sqlite3.connect(self.project / 'metadata.sqlite3')) as db, db:
+            layout = json.loads(db.execute("SELECT layout FROM databases WHERE name='db'").fetchone()[0])
+            del layout['publication']
+            db.execute("UPDATE databases SET layout=?,mode='archiving' WHERE name='db'", (json.dumps(layout),))
+        self.service = Service(root, '--archive-documents', '0', '--archive-bytes', '0')
+        self.check_recovered('archive', accepted)
+        self.assertFalse((self.project / 'db_a/incomplete-proof').exists())
 
 
 class ImportScheduling(unittest.TestCase):

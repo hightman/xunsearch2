@@ -11,6 +11,7 @@ struct CandidateChanges {
         : enabled(enabled), full(recovery) {}
     void capture(const Xapian::Document &document);
     void capture(const Xapian::Database &database, const std::string &key);
+    void restore(const json &record, int generation, std::int64_t sequence);
     json data(int generation, std::int64_t sequence) const;
 };
 json candidate_state(Store &store);

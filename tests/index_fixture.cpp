@@ -4,6 +4,14 @@
 
 int main(int argc, char **argv) {
     try {
+        if (argc == 4 && std::string(argv[1]) == "metadata") {
+            const auto values = nlohmann::json::parse(argv[3]);
+            Xapian::WritableDatabase db(argv[2], Xapian::DB_OPEN);
+            for (auto value = values.begin(); value != values.end(); ++value)
+                db.set_metadata(value.key(), value.value().get<std::string>());
+            db.commit();
+            return 0;
+        }
         if (argc == 6 && std::string(argv[1]) == "create") {
             Xapian::WritableDatabase db(argv[2], Xapian::DB_CREATE);
             db.set_metadata("xs.index_id", argv[3]);

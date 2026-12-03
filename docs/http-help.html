@@ -370,7 +370,7 @@ apple NOT green                → apple</code></pre>
 <pre><code>{"kind":"full"}
 {"kind":"incremental"}</code></pre>
 <p>refresh 默认 full，202/scheduled 表示安排完成，查看 status 的 job、full_pending、incremental_pending、dirty_terms、last_full_ms 和 last_incremental_ms 确认执行。ready 表示当前业务源和派生资源已完成过完整刷新，仍可能有新的增量待同步。空项目也可手动刷新，首次增量请求会先完成完整初始化。业务 accepted/applied 与候选进度分开；业务搜索不等待候选刷新。</p>
-<p>辅助更新复用 log 的唯一 importer，真实统计批次可以在候选分块之间提交。全量词表任务与归档共用一个重任务名额，仍受全服务 importer 上限限制；扫描及清理每块最多 512 项，原生检查点与候选同事务提交，确认丢失或进程重启可继续。待同步变化超过 100000 个词项或 8 MiB 时降为全量校准。重置使旧任务失效但保留真实历史计数；删除项目停止关联任务，不会复活目录。</p></section>
+<p>辅助更新复用 log 的唯一 importer，真实统计批次可以在候选分块之间提交。全量词表任务与归档共用一个重任务名额，仍受全服务 importer 上限限制；扫描及清理每块最多 512 项，原生检查点与候选同事务提交，确认丢失或进程重启可继续。业务索引已提交而 SQL 尚未确认时，恢复批次先合并未确认的脏词，再处理新写入；恢复记录缺失或无效则安排完整校准，避免漏掉新候选或保留已删除来源。待同步变化超过 100000 个词项或 8 MiB 时降为全量校准。重置使旧任务失效但保留真实历史计数；删除项目停止关联任务，不会复活目录。</p></section>
 <section id="rebuild"><h2><small>14</small>全量重建</h2>
 <p>重建用于从调用方的数据源重新构造项目的完整索引。没有历史提交回滚，也不从持久队列自动恢复整份原文。<strong>调用方必须重新提交全量数据。</strong></p>
 <p class="api-row"><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/rebuildProject">POST /projects/{project}/rebuild</a><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">GET /projects/{project}/status</a></p>

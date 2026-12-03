@@ -648,6 +648,12 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
             auto last = applied;
             CandidateChanges changes(online && state["role"] == "primary",
                                      fs::exists(name + ".pending"));
+            // A native commit may outlive its SQL acknowledgement. Preserve its
+            // dirty terms before a later batch replaces the native checkpoint.
+            if (changes.enabled && applied > state["applied"].get<std::int64_t>())
+                changes.restore(
+                    json::parse(db.get_metadata("xs.candidate_changes"), nullptr, false),
+                    generation, applied);
             db.begin_transaction();
             if (archive)
                 archive->begin_transaction();

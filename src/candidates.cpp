@@ -107,6 +107,33 @@ void CandidateChanges::capture(const Xapian::Database &db, const std::string &ke
     if (auto document = find_document(db, key))
         capture(*document);
 }
+void CandidateChanges::restore(const json &record, int generation, std::int64_t sequence) {
+    if (!enabled || full)
+        return;
+    auto rescan = [&] {
+        full = true;
+        terms.clear();
+    };
+    if (!record.is_object() || record.value("generation", json()) != generation ||
+        record.value("sequence", json()) != sequence || !record.contains("full") ||
+        !record["full"].is_boolean() || !record.contains("terms") || !record["terms"].is_array() ||
+        record["terms"].size() > 4096 || record["full"] == true) {
+        rescan();
+        return;
+    }
+    for (const auto &term : record["terms"]) {
+        if (!term.is_string() || term.get_ref<const std::string &>().empty() ||
+            candidate_key(term.get_ref<const std::string &>()) != term) {
+            rescan();
+            return;
+        }
+        terms.insert(term.get<std::string>());
+        if (terms.size() > 4096) {
+            rescan();
+            return;
+        }
+    }
+}
 json CandidateChanges::data(int generation, std::int64_t sequence) const {
     return {{"generation", generation}, {"sequence", sequence}, {"full", full}, {"terms", terms}};
 }
