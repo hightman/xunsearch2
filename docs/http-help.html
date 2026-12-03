@@ -236,6 +236,31 @@ curl -X DELETE http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code>
 {"query":""}</code></pre>
 <p>每行是独立请求体。默认 AND；空/省略 query 匹配全部可见文档。字段查询要求 index_field=true，未开启字段索引或 numeric 的字段前缀返回 400，而非悄悄当成默认全文。主键字段使用精确原值，其他词项统一 Unicode 小写。</p>
 <p>规则字段的完整参数可用引号包裹，例如 <code>tags:"red,blue"</code>；按目标 tokenizer 拆分后 AND 匹配。default 字段的引号是位置短语语义，需 index_pos=true；NEAR/ADJ 也依赖位置。短语不是任意原文子串搜索。</p>
+<h3 id="query-composition">结构化组合与可选加分</h3>
+<p class="api-row"><a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a></p>
+<p>query 除字符串外，也可使用结构化表达式。字符串叶子与普通 query 共用 default_op、字段名、tokenizer、词典和同义词设置；不是直接拼接 Xapian 内部词项。title、body 等字段固定 weight 属于索引配置，下面的 weight 则是本次查询中子表达式的评分倍率，无需重置索引。</p>
+<pre><code>{"query":{"op":"and","args":[
+  "手机",
+  {"op":"or","args":["title:苹果","title:华为"]}
+]},"boost":[{"query":"title:旗舰","weight":2}]}</code></pre>
+<div class="table-wrap"><table><thead><tr><th>形式</th><th>含义</th></tr></thead><tbody>
+<tr><td>"文字" 或 {"query":"文字","weight":2}</td><td>解析普通字符串，可乘以评分倍率。每个字符串最多 4096 UTF-8 字节。</td></tr>
+<tr><td>{"op":"and|or|xor","args":[...]}</td><td>AND / OR / 异或组合，1～32 个子表达式；xor 为奇数个子条件满足时匹配。</td></tr>
+<tr><td>{"op":"and_not","args":[A,B]}</td><td>满足 A 且不满足 B，恰好两个子表达式。</td></tr>
+<tr><td>{"op":"and_maybe","args":[A,B]}</td><td>A 决定匹配；同时满足 B 时可额外加分，B 不扩大结果集合。</td></tr>
+<tr><td>{"op":"filter","args":[A,B]}</td><td>A 与 B 必须同时匹配，只由 A 贡献评分。B 为普通子查询；有序值/范围仍使用顶层 filters。</td></tr>
+<tr><td>{"op":"all"} / {"op":"none"}</td><td>匹配全部 / 不匹配任何记录，不接受 args。空字符串也表示全部。</td></tr>
+</tbody></table></div>
+<p>组合对象也可带 weight。倍率默认为 1，范围 0～1000，必须为有限数字；0 保留匹配但去除该分支评分。嵌套路径相乘最多 1000000。倍率只缩放原有贡献，不能令 id 或其他原本无评分的精确条件凭空产生分数。</p>
+<p>boost 是最多 16 个表达式的数组，按 and_maybe 附加到主 query；未匹配 boost 的文档仍可返回，只满足 boost 的文档不会进入结果。主 query 为空/all 时仍匹配全部，可用 boost 进行相关性排序。字段优先排序仍优先比较字段值，若希望优先体现加分，应省略 sort 或设置 sort_mode=relevance。</p>
+<p>query 与 boost 合计最多 128 个表达式节点（字符串叶子和对象均计数）、结构深度 16、原始查询字符串合计 16384 字节。超预算返回 413/query_budget_exceeded；非法对象、未知 op 或倍率返回 400。引号短语/NEAR 继续在字符串叶子中表达，并受 index_pos 控制，不能以结构化组合绕过字段限制。</p>
+<p>搜索日志按主表达式中正向叶子的声明顺序，分别经 QueryParser 净化后重组；排除 and_not 右侧、filter 右侧、and_maybe 右侧及 boost，不把排序偏好当成用户搜索词。摘要包含可定位的正向词和加分词，但不标记结构化 filter 的右侧。diagnostics 展示最终组合结构，match_info 仍只展示该文档实际命中的词。</p>
+<h3 id="scoring">评分方案与截断</h3>
+<pre><code>{"query":"手机 OR 平板","weighting":"bm25","cutoff":{"percent":60,"weight":0.1}}</code></pre>
+<p>weighting 可选 bm25（默认）、bool、tfidf、trad，分别使用 Xapian 原生 BM25、零评分布尔匹配、TF-IDF 和传统概率模型；trad 由 BM25 参数 (1,0,0,1,0) 实现。它们只影响本次检索，字段索引和数据不变。不同方案的绝对分数不可横向比较；bool 下所有权重为 0，百分比按 Xapian 为 100。</p>
+<p>cutoff.percent 是 0～100 的整数，使用 Xapian 匹配百分比；cutoff.weight 是 0～1000000000000 的有限数字，使用最低绝对评分。两者默认为 0，0 表示不启用该阈值；同时启用则都要满足。百分比不是概率，也不是命中词个数的占比。返回 hits、total 及折叠信息受截断影响，计数仍遵守 Xapian 估算语义；limit=0 继续不记录搜索次数。</p>
+<p>Xapian 不支持字段优先排序时使用百分比截断，传此组合返回 400。提供 sort 且 cutoff.percent&gt;0 时必须同时设置 sort_mode=relevance；字段优先可改用 cutoff.weight。没有 sort 时按默认相关度排序，可直接用百分比阈值。地理排序也是此规则中的排序项。</p>
+<p>Facets 始终统计 query 与 filters 匹配的集合，在评分截断、折叠及分页前进行。启用非零 cutoff 并同时请求 Facets 时单独执行一次不截断的统计过程，返回 facets.before_cutoff=true；因此 hits 为空也可能有分类计数。exact/budget 及内存上限仍照常生效，这种组合会增加一次匹配开销。</p>
 <h3>filters：每项选择 term、value 或范围</h3>
 <pre><code>{"query":"南京","filters":[
   {"field":"category","term":"travel"},

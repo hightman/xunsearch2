@@ -17,12 +17,16 @@ struct SearchOptions {
         bool descending;
     };
     std::string default_op = "and", sort_mode = "fields";
+    std::string weighting = "bm25";
+    int cutoff_percent = 0;
+    double cutoff_weight = 0;
     bool diagnostics = false, match_info = false;
     std::vector<SortField> sorting;
     std::optional<GeographicSort> geography;
     SearchOptions(const json &body, const FieldPlan &plan);
     Xapian::Query::op query_operator() const;
     std::unique_ptr<Xapian::KeyMaker> sort_key() const;
+    void configure_scoring(Xapian::Enquire &enquire, bool cutoff = true) const;
 };
 json matching_info(const Xapian::Enquire &enquire, const Xapian::MSetIterator &hit,
                    const FieldPlan &plan);

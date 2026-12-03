@@ -1955,6 +1955,178 @@ class GeographicSorting(unittest.TestCase):
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:list(pool.map(query, range(32)))
 
 
+class QueryScoring(unittest.TestCase):
+    base = '/api/v1/projects/demo'
+    status = Integration.status
+    wait = Integration.wait
+    put = Integration.put
+    query = Integration.query
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='xs2-scoring-')
+        self.addCleanup(self.temp.cleanup)
+        self.service = Service(self.temp.name, '--import-idle-ms', '0', '--archive-documents', '0', '--archive-bytes', '0')
+        self.addCleanup(lambda: self.service.stop())
+        fields = json.loads(json.dumps(FIELDS)); fields[2]['index_field'] = True
+        self.service.request('PUT', self.base, {'fields': fields}, 201)
+        for id, title, body, tag, price in [('a', 'alpha', 'beta', 'A B', 1), ('b', 'alpha', 'gamma', 'C D', 2), ('c', 'beta', 'gamma', 'A B', 3)]:
+            self.put(id, {'title': title, 'body': body, 'tag': tag, 'price': price})
+        self.wait()
+
+    def ids(self, query='', **options):return {h['id'] for h in self.query(query, **options)['hits']}
+
+    def test_boolean_trees_share_string_field_semantics(self):
+        tree = {'op': 'and', 'args': ['alpha', {'op': 'or', 'args': ['beta', 'gamma']}]}
+        self.assertEqual(self.ids(tree), self.ids('alpha AND (beta OR gamma)'))
+        self.assertEqual(self.ids({'op': 'and_not', 'args': ['alpha', 'beta']}), {'b'})
+        self.assertEqual(self.ids({'op': 'xor', 'args': ['alpha', 'beta']}), {'b', 'c'})
+        self.assertEqual(self.ids({'op': 'filter', 'args': ['alpha', 'body:beta']}), {'a'})
+        self.assertEqual(self.ids({'op': 'all'}), {'a', 'b', 'c'})
+        self.assertEqual(self.ids({'op': 'none'}), set())
+        for op in ['and', 'or', 'xor']:
+            self.assertEqual(self.ids({'op': op, 'args': ['alpha']}), {'a', 'b'})
+        baseline = {h['id']: h['weight'] for h in self.query('alpha')['hits']}
+        filtered = self.query({'op': 'filter', 'args': ['alpha', 'beta']})['hits'][0]
+        self.assertAlmostEqual(filtered['weight'], baseline['a'])
+
+    def test_subquery_weights_and_optional_boost_do_not_expand_matches(self):
+        original = {h['id']: h['weight'] for h in self.query('alpha')['hits']}
+        scaled = self.query({'query': 'alpha', 'weight': 3})
+        for hit in scaled['hits']:self.assertAlmostEqual(hit['weight'], original[hit['id']] * 3)
+        self.assertTrue(all(h['weight'] == 0 for h in self.query({'query': 'alpha', 'weight': 0})['hits']))
+        boosted = self.query('alpha', boost=[{'query': 'body:beta', 'weight': 10}])
+        self.assertEqual({h['id'] for h in boosted['hits']}, {'a', 'b'})
+        self.assertEqual(boosted['hits'][0]['id'], 'a')
+        self.assertGreater(boosted['hits'][0]['weight'], original['a'])
+        optional = {'op': 'and_maybe', 'args': ['alpha', {'query': 'body:beta', 'weight': 10}]}
+        self.assertEqual(self.query(optional)['hits'], boosted['hits'])
+        self.assertEqual(self.ids({'op': 'none'}, boost=['alpha']), set())
+        self.assertEqual(self.ids('', boost=['alpha']), {'a', 'b', 'c'})
+
+    def test_scoring_schemes_absolute_and_percent_cutoffs(self):
+        for scheme in ['bm25', 'bool', 'tfidf', 'trad']:
+            result = self.query('alpha OR beta', weighting=scheme, match_info=True)
+            self.assertEqual({h['id'] for h in result['hits']}, {'a', 'b', 'c'})
+            self.assertTrue(all(h['weight'] >= 0 for h in result['hits']))
+        self.assertTrue(all(h['weight'] == 0 for h in self.query('alpha', weighting='bool')['hits']))
+        self.assertEqual(self.ids('alpha', weighting='bool', cutoff={'weight': .001}), set())
+        self.assertEqual(self.ids('alpha', weighting='bool', cutoff={'percent': 100}), {'a', 'b'})
+        base = self.query('alpha OR beta', match_info=True)['hits']
+        weights = sorted({h['weight'] for h in base}); self.assertGreater(len(weights), 1)
+        threshold = (weights[0] + weights[-1]) / 2
+        expected = {h['id'] for h in base if h['weight'] >= threshold}
+        self.assertEqual(self.ids('alpha OR beta', cutoff={'weight': threshold}), expected)
+        self.assertEqual(self.ids('alpha OR beta', cutoff={'weight': weights[-1] + 1}), set())
+        result = self.query('alpha OR beta', cutoff={'percent': 80}, match_info=True)
+        self.assertTrue(result['hits'])
+        self.assertTrue(all(h['match']['percent'] >= 80 for h in result['hits']))
+
+    def test_facets_are_before_cutoff_collapse_and_pagination(self):
+        query = {'op': 'or', 'args': ['alpha', 'beta']}
+        result = self.query(query, cutoff={'weight': 1e12}, facets={'fields': ['tag'], 'exact': True})
+        self.assertEqual(result['hits'], [])
+        self.assertTrue(result['facets']['before_cutoff'])
+        self.assertTrue(result['facets']['exact'])
+        self.assertEqual(result['facets']['checked'], 3)
+        self.assertEqual(result['facets']['fields']['tag']['items'], [{'value': 'A B', 'count': 2}, {'value': 'C D', 'count': 1}])
+        combined = self.query(query, cutoff={'percent': 80}, facets={'fields': ['tag'], 'exact': True},
+                              collapse={'field': 'tag'}, limit=1, diagnostics=True, match_info=True,
+                              sort={'field': 'price', 'order': 'desc'}, sort_mode='relevance', snippets={'fields': ['title', 'body']})
+        self.assertEqual(combined['facets'], result['facets'])
+        self.assertLessEqual(len(combined['hits']), 1)
+        limited = self.query(query, cutoff={'weight': 1e12}, facets={'fields': ['tag'], 'budget': 1}, limit=0)
+        self.assertFalse(limited['facets']['exact']); self.assertEqual(limited['facets']['checked'], 1)
+
+    def test_custom_literals_synonyms_primary_and_concurrent_trees(self):
+        self.service.request('POST', self.base + '/synonyms', {'synonyms': {'phone': ['alpha']}}, 202); self.wait()
+        left = {'op': 'and', 'args': ['id:a', 'tag:"A B"', 'phone']}
+        right = {'op': 'and', 'args': ['id:b', 'tag:"C D"', 'phone']}
+        self.assertEqual(self.ids(left), {'a'})
+        self.assertEqual(self.ids(right), {'b'})
+        self.assertEqual(self.ids(left, synonyms=False), set())
+        self.assertEqual(self.ids({'op': 'or', 'args': [left, right]}), {'a', 'b'})
+        def run(i):
+            tree = left if i % 2 else right
+            result = self.query(tree, diagnostics=True, snippets={'fields': ['tag']})
+            self.assertEqual([h['id'] for h in result['hits']], ['a' if i % 2 else 'b'])
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:list(pool.map(run, range(32)))
+
+    def test_structured_filter_is_not_highlighted_and_boost_is(self):
+        result = self.query({'op': 'filter', 'args': ['alpha', 'body:beta']}, snippets={'fields': ['title', 'body']})
+        self.assertTrue(result['hits'][0]['snippets']['title']['matches'])
+        self.assertEqual(result['hits'][0]['snippets']['body']['matches'], [])
+        boosted = self.query('alpha', boost=['body:beta'], snippets={'fields': ['title', 'body']})
+        a = next(h for h in boosted['hits'] if h['id'] == 'a')
+        self.assertTrue(a['snippets']['body']['matches'])
+
+    def test_logging_keeps_positive_leaf_order_excludes_filter_and_boost(self):
+        self.put('words', {'title': 'alpha beta gamma delta epsilon eta zeta bonus optional'}); self.wait()
+        tree = {'op': 'and', 'args': ['alpha beta', {'op': 'and_not', 'args': ['gamma delta', 'excluded']},
+            {'op': 'filter', 'args': ['epsilon', 'title:zeta']}, {'op': 'and_maybe', 'args': ['eta', 'optional']}]}
+        self.query(tree, boost=['bonus'])
+        self.query(tree, limit=0)
+        self.query(tree, cutoff={'weight': 1e12})
+        until = time.monotonic() + 15
+        while time.monotonic() < until:
+            items = self.service.request('POST', self.base + '/hot', {})['items']
+            if items:break
+            time.sleep(.05)
+        self.assertEqual(items, [{'text': 'alpha beta gamma delta epsilon eta', 'count': 1}])
+
+    def test_composition_survives_archive_rebuild_reset_and_mixed_rules(self):
+        self.service.stop()
+        self.service = Service(self.temp.name, '--import-idle-ms', '0', '--archive-documents', '1', '--archive-bytes', '0')
+        until = time.monotonic() + 15
+        while time.monotonic() < until:
+            if self.status()['archive']['count'] and self.status()['mode'] == 'normal':break
+            time.sleep(.05)
+        else:self.fail('Archive did not complete')
+        tree = {'op': 'or', 'args': ['alpha', 'beta']}
+        self.assertEqual(self.ids(tree, boost=[{'query': 'title:alpha', 'weight': 3}]), {'a', 'b', 'c'})
+        self.put('a', {'title': 'omega', 'body': 'beta'})
+        self.service.request('DELETE', self.base + '/documents/b', expected=202); self.wait()
+        self.assertEqual(self.ids(tree), {'a', 'c'})
+        self.service.request('POST', self.base + '/rebuild', {'action': 'begin'}, 202); self.wait(mode='rebuilding')
+        self.put('new', {'title': 'alpha'}); self.wait(mode='rebuilding')
+        self.assertEqual(self.ids(tree), {'a', 'c'})
+        self.service.request('POST', self.base + '/rebuild', {'action': 'finish'}, 202); self.wait(mode='normal')
+        self.assertEqual(self.ids(tree), {'new'})
+        fields = self.service.request('GET', self.base)['fields']
+        fields[3]['index'] = True
+        self.service.request('PUT', self.base, {'fields': fields})
+        self.assertEqual(self.ids(tree), set())
+        self.put('AbC', {'title': 'alpha', 'tag': 'A B'})
+        self.put('Other', {'title': 'beta', 'tag': 'C D'}); self.wait()
+        query = {'op': 'or', 'args': [
+            {'op': 'and', 'args': ['id:AbC', 'tag:"A B"', 'alpha']},
+            {'op': 'and', 'args': ['id:Other', 'tag:"C D"', 'beta']}]}
+        self.assertEqual(self.ids(query), {'AbC', 'Other'})
+        self.assertEqual(self.ids({'op': 'and', 'args': ['id:abc', 'tag:"A B"']}), set())
+
+    def test_invalid_shapes_weights_and_budgets(self):
+        invalid = [None, 1, [], {}, {'query': []}, {'query': 'alpha', 'op': 'and'},
+                   {'op': 'unknown', 'args': ['alpha']}, {'op': 'and', 'args': []},
+                   {'op': 'and_not', 'args': ['alpha']}, {'op': 'all', 'args': []},
+                   {'query': 'alpha', 'weight': True}, {'query': 'alpha', 'weight': -1},
+                   {'query': 'alpha', 'weight': 1001}, {'query': 'alpha', 'unknown': 1},
+                   {'op': 'and', 'args': ['alpha'] * 33}, 'x' * 4097]
+        for query in invalid:
+            self.service.request('POST', self.base + '/search', {'query': query}, 400)
+        for options in [{'boost': {}}, {'boost': ['alpha'] * 17}, {'weighting': 'unknown'},
+                        {'cutoff': []}, {'cutoff': {'percent': 101}}, {'cutoff': {'percent': 1.5}},
+                        {'cutoff': {'weight': -1}}, {'cutoff': {'weight': 1e13}}, {'cutoff': {'other': 1}},
+                        {'cutoff': {'percent': 80}, 'sort': {'field': 'price'}}]:
+            self.service.request('POST', self.base + '/search', options, 400)
+        query = 'alpha'
+        for _ in range(17):query = {'op': 'or', 'args': [query]}
+        self.service.request('POST', self.base + '/search', {'query': query}, 413)
+        many = {'op': 'and', 'args': [{'op': 'or', 'args': ['alpha'] * 32}] * 5}
+        self.service.request('POST', self.base + '/search', {'query': many}, 413)
+        large = {'op': 'or', 'args': ['a ' * 2048] * 5}
+        self.service.request('POST', self.base + '/search', {'query': large}, 413)
+        self.assertEqual(self.ids('alpha'), {'a', 'b'})
+
+
 class QueryFeatures(unittest.TestCase):
     setUp = Integration.setUp
     status = Integration.status

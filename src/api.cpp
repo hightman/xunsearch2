@@ -616,7 +616,7 @@ Reply execute(const Config &config, const Request &request) {
             auto body = body_json(request);
             keys(body, {"query", "limit", "offset", "filters", "sort", "synonyms", "synonym_weight",
                         "collapse", "facets", "default_op", "sort_mode", "match_info",
-                        "diagnostics", "snippets"});
+                        "diagnostics", "snippets", "boost", "weighting", "cutoff"});
             store.begin(false);
             auto schema = store.project(project);
             auto selected = store.search_indexes(project);

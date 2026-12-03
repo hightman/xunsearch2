@@ -11,6 +11,7 @@
 #include "pinyin.hpp"
 #include "facets.hpp"
 #include "search_options.hpp"
+#include "search_query.hpp"
 #include "snippets.hpp"
 #include <xapian.h>
 #include <sys/file.h>
@@ -91,8 +92,11 @@ struct QueryInput {
     std::shared_ptr<std::map<std::string, std::string>> raw =
         std::make_shared<std::map<std::string, std::string>>();
 };
-QueryInput prepare_query(const std::string &source, const FieldPlan &plan, bool custom_mixed) {
+QueryInput prepare_query(const std::string &source, const FieldPlan &plan, bool custom_mixed,
+                         std::shared_ptr<std::map<std::string, std::string>> raw = nullptr) {
     QueryInput out;
+    if (raw)
+        out.raw = std::move(raw);
     auto marker = [&](const std::string &value) {
         unsigned n = out.raw->size();
         std::string key = "xsraw";
@@ -826,12 +830,11 @@ int publish_index(const fs::path &root, const std::string &project, const std::s
 }
 json search(const fs::path &root, const std::string &project, const json &schema,
             const json &databases, const json &body, std::string *log_text) {
-    keys(body,
-         {"query", "limit", "offset", "filters", "sort", "synonyms", "synonym_weight", "collapse",
-          "facets", "default_op", "sort_mode", "match_info", "diagnostics", "snippets"});
+    keys(body, {"query", "limit", "offset", "filters", "sort", "synonyms", "synonym_weight",
+                "collapse", "facets", "default_op", "sort_mode", "match_info", "diagnostics",
+                "snippets", "boost", "weighting", "cutoff"});
     SynonymOptions synonyms(body);
-    std::string text = body.value("query", std::string());
-    require(text.size() <= 4096, "query exceeds 4096 bytes");
+    const SearchQuery requested(body);
     auto number = [&](const char *key, int def, int max) {
         if (!body.contains(key))
             return def;
@@ -856,19 +859,21 @@ json search(const fs::path &root, const std::string &project, const json &schema
     for (const auto &field : plan->fields)
         if (field.mixed() && field.tokenizer.kind != TokenKind::Default)
             custom_mixed = true;
-    auto input = prepare_query(text, *plan, custom_mixed);
+    auto raw = std::make_shared<std::map<std::string, std::string>>();
     for (const auto &f : plan->fields) {
         if (f.self() && !f.primary() && f.tokenizer.kind == TokenKind::Default)
             qp.add_prefix(query_alias(f.vno), prefix(f.vno));
         else
             qp.add_prefix(query_alias(f.vno),
-                          (new TokenFieldProcessor(f, input.raw, combined, synonyms))->release());
+                          (new TokenFieldProcessor(f, raw, combined, synonyms))->release());
     }
     if (custom_mixed)
-        qp.add_prefix(
-            "", (new MixedProcessor(plan, input.raw, combined, synonyms, dictionary))->release());
-    Xapian::Query query = text.empty() ? Xapian::Query(std::string_view())
-                                       : qp.parse_query(input.text, synonyms.flags());
+        qp.add_prefix("",
+                      (new MixedProcessor(plan, raw, combined, synonyms, dictionary))->release());
+    Xapian::Query query = requested.build([&](const std::string &text) {
+        auto input = prepare_query(text, *plan, custom_mixed, raw);
+        return qp.parse_query(input.text, synonyms.flags());
+    });
     check_positions(query, *plan);
     const auto text_query = query;
     std::unique_ptr<Snippets> snippets;
@@ -927,7 +932,16 @@ json search(const fs::path &root, const std::string &project, const json &schema
         facets = std::make_unique<FacetCollector>(body["facets"], *plan);
     auto sort_key = options.sort_key();
     Xapian::Enquire enquire(combined);
-    if (facets)
+    options.configure_scoring(enquire);
+    const bool pre_cutoff_facets = facets && (options.cutoff_percent || options.cutoff_weight);
+    std::optional<Xapian::MSet> facet_matches;
+    if (pre_cutoff_facets) {
+        Xapian::Enquire aggregation(combined);
+        options.configure_scoring(aggregation, false);
+        aggregation.set_query(query);
+        aggregation.add_matchspy(facets.get());
+        facet_matches = aggregation.get_mset(0, 0, facets->check_at_least(combined.get_doccount()));
+    } else if (facets)
         enquire.add_matchspy(facets.get());
     enquire.set_query(query);
     if (sort_key) {
@@ -952,8 +966,9 @@ json search(const fs::path &root, const std::string &project, const json &schema
         enquire.set_collapse_key(collapse_field->vno, collapse_max);
     }
     enquire.set_query(query);
-    auto matches = enquire.get_mset(offset, limit,
-                                    facets ? facets->check_at_least(combined.get_doccount()) : 0);
+    auto matches = enquire.get_mset(
+        offset, limit,
+        facets && !pre_cutoff_facets ? facets->check_at_least(combined.get_doccount()) : 0);
     json hits = json::array();
     std::size_t bytes = 0;
     for (auto it = matches.begin(); it != matches.end(); ++it) {
@@ -976,7 +991,7 @@ json search(const fs::path &root, const std::string &project, const json &schema
             throw Error(413, "result_too_large", "Result exceeds 4 MiB; reduce limit");
         hits.push_back(std::move(hit));
     }
-    if (log_text && limit > 0 && offset == 0 && !hits.empty() && !text.empty()) {
+    if (log_text && limit > 0 && offset == 0 && !hits.empty() && requested.log_input()) {
         try {
             // Reparse without synonym expansion or custom-field markers in the unfielded
             // input. Field-scoped branches get a reserved prefix and are excluded below.
@@ -987,9 +1002,6 @@ json search(const fs::path &root, const std::string &project, const json &schema
             logger.set_scws2_scale(0.0);
             for (const auto &field : plan->fields)
                 logger.add_prefix(query_alias(field.vno), "Q");
-            const auto clean_input = prepare_query(text, *plan, false);
-            const auto parsed =
-                logger.parse_query(clean_input.text, Xapian::QueryParser::FLAG_DEFAULT);
             std::vector<std::pair<Xapian::termpos, std::string>> words;
             std::function<void(const Xapian::Query &)> visit = [&](const Xapian::Query &part) {
                 if (part.get_type() == Xapian::Query::LEAF_TERM) {
@@ -1004,20 +1016,25 @@ json search(const fs::path &root, const std::string &project, const json &schema
                 for (std::size_t i = 0; i < count; ++i) {
                     if (i &&
                         (kind == Xapian::Query::OP_AND_NOT || kind == Xapian::Query::OP_AND_MAYBE ||
-                         kind == Xapian::Query::OP_MAX || kind == Xapian::Query::OP_SYNONYM))
+                         kind == Xapian::Query::OP_FILTER || kind == Xapian::Query::OP_MAX ||
+                         kind == Xapian::Query::OP_SYNONYM))
                         break;
                     visit(part.get_subquery(i));
                 }
             };
-            visit(parsed);
-            std::stable_sort(words.begin(), words.end(),
-                             [](const auto &a, const auto &b) { return a.first < b.first; });
-            words.erase(std::unique(words.begin(), words.end()), words.end());
             std::string normalized;
-            for (const auto &word : words) {
-                if (!normalized.empty())
-                    normalized += ' ';
-                normalized += word.second;
+            for (const auto &text : requested.logging_inputs()) {
+                words.clear();
+                const auto clean_input = prepare_query(text, *plan, false);
+                visit(logger.parse_query(clean_input.text, Xapian::QueryParser::FLAG_DEFAULT));
+                std::stable_sort(words.begin(), words.end(),
+                                 [](const auto &a, const auto &b) { return a.first < b.first; });
+                words.erase(std::unique(words.begin(), words.end()), words.end());
+                for (const auto &word : words) {
+                    if (!normalized.empty())
+                        normalized += ' ';
+                    normalized += word.second;
+                }
             }
             if (!normalized.empty() && normalized.size() <= 180)
                 *log_text = std::move(normalized);
@@ -1043,8 +1060,11 @@ json search(const fs::path &root, const std::string &project, const json &schema
     if (options.diagnostics)
         result["diagnostics"] =
             query_diagnostics(text_query, *plan, options, body.value("filters", json::array()));
-    if (facets)
-        result["facets"] = facets->result(matches);
+    if (facets) {
+        result["facets"] = facets->result(facet_matches ? *facet_matches : matches);
+        if (pre_cutoff_facets)
+            result["facets"]["before_cutoff"] = true;
+    }
     if (options.geography) {
         result["geo"] = options.geography->configuration;
         result["geo"]["unit"] = "m";

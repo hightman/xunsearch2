@@ -162,6 +162,27 @@ SearchOptions::GeographicSort::distance(const Xapian::Document &document) const 
     return metres;
 }
 SearchOptions::SearchOptions(const json &body, const FieldPlan &plan) {
+    if (body.contains("weighting"))
+        weighting = str(body, "weighting");
+    require(weighting == "bm25" || weighting == "bool" || weighting == "tfidf" ||
+                weighting == "trad",
+            "weighting must be bm25, bool, tfidf or trad");
+    if (body.contains("cutoff")) {
+        const auto &cutoff = body["cutoff"];
+        keys(cutoff, {"percent", "weight"});
+        if (cutoff.contains("percent")) {
+            require(cutoff["percent"].is_number_integer() && cutoff["percent"] >= 0 &&
+                        cutoff["percent"] <= 100,
+                    "cutoff.percent must be 0..100");
+            cutoff_percent = cutoff["percent"].get<int>();
+        }
+        if (cutoff.contains("weight")) {
+            require(cutoff["weight"].is_number(), "cutoff.weight must be numeric");
+            cutoff_weight = cutoff["weight"].get<double>();
+            require(std::isfinite(cutoff_weight) && cutoff_weight >= 0 && cutoff_weight <= 1e12,
+                    "cutoff.weight must be finite and in 0..1000000000000");
+        }
+    }
     if (body.contains("default_op"))
         default_op = str(body, "default_op");
     require(default_op == "and" || default_op == "or", "default_op must be and or or");
@@ -180,6 +201,9 @@ SearchOptions::SearchOptions(const json &body, const FieldPlan &plan) {
     match_info = boolean("match_info");
     if (!body.contains("sort"))
         return;
+    require(!cutoff_percent || sort_mode == "relevance",
+            "Percentage cutoff with sort requires sort_mode=relevance; use weight cutoff for "
+            "fields priority");
     json order = body["sort"].is_object() ? json::array({body["sort"]}) : body["sort"];
     require(order.is_array() && !order.empty() && order.size() <= 8,
             "sort must be an object or an array of 1..8 sort criteria");
@@ -201,6 +225,16 @@ SearchOptions::SearchOptions(const json &body, const FieldPlan &plan) {
             sorting.push_back({field, direction == "desc"});
         }
     }
+}
+void SearchOptions::configure_scoring(Xapian::Enquire &enquire, bool cutoff) const {
+    if (weighting == "bool")
+        enquire.set_weighting_scheme(Xapian::BoolWeight());
+    else if (weighting == "tfidf")
+        enquire.set_weighting_scheme(Xapian::TfIdfWeight());
+    else if (weighting == "trad")
+        enquire.set_weighting_scheme(Xapian::BM25Weight(1, 0, 0, 1, 0));
+    if (cutoff)
+        enquire.set_cutoff(cutoff_percent, cutoff_weight);
 }
 Xapian::Query::op SearchOptions::query_operator() const {
     return default_op == "or" ? Xapian::Query::OP_OR : Xapian::Query::OP_AND;

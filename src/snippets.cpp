@@ -50,7 +50,8 @@ void positive_terms(const Xapian::Query &query, std::set<std::string> &terms, un
     }
     const auto count = query.get_num_subqueries();
     for (unsigned i = 0; i < count; ++i) {
-        if (i && query.get_type() == Xapian::Query::OP_AND_NOT)
+        if (i && (query.get_type() == Xapian::Query::OP_AND_NOT ||
+                  query.get_type() == Xapian::Query::OP_FILTER))
             break;
         positive_terms(query.get_subquery(i), terms, depth + 1, nodes);
     }

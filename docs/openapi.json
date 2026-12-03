@@ -2409,9 +2409,7 @@
         "type": "object",
         "properties": {
           "query": {
-            "type": "string",
-            "maxLength": 4096,
-            "default": ""
+            "$ref": "#/components/schemas/SearchQuery"
           },
           "limit": {
             "type": "integer",
@@ -2496,6 +2494,28 @@
           },
           "snippets": {
             "$ref": "#/components/schemas/SnippetOptions"
+          },
+          "boost": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "$ref": "#/components/schemas/SearchQuery"
+            },
+            "description": "逐项按 and_maybe 为主 query 加分，不扩大匹配集合；不进入用户搜索日志。无 sort 或 sort_mode=relevance 时加分优先影响排序。"
+          },
+          "weighting": {
+            "type": "string",
+            "enum": [
+              "bm25",
+              "bool",
+              "tfidf",
+              "trad"
+            ],
+            "default": "bm25",
+            "description": "本次原生评分模型。bool 所有权重为 0、百分比 100；trad 以 BM25(1,0,0,1,0) 实现。不改写索引。"
+          },
+          "cutoff": {
+            "$ref": "#/components/schemas/Cutoff"
           }
         },
         "required": [],
@@ -3407,7 +3427,7 @@
         "required": [
           "fields"
         ],
-        "description": "对 query+filters 的匹配文档按 sortable 字段分类，折叠和分页前计数。默认有预算；exact=true 时不接受 budget。",
+        "description": "对 query+filters 的匹配文档按 sortable 字段分类，评分截断、折叠和分页前计数。默认有预算；exact=true 时不接受 budget。启用非零 cutoff 时增加一次独立匹配。",
         "properties": {
           "fields": {
             "type": "array",
@@ -3509,6 +3529,10 @@
             "additionalProperties": {
               "$ref": "#/components/schemas/FacetFieldResult"
             }
+          },
+          "before_cutoff": {
+            "type": "boolean",
+            "description": "非零评分截断与 Facets 同时启用时为 true；分类计数始终在截断、折叠及分页前，hits 可为空而类别仍有计数。"
           }
         }
       },
@@ -3876,6 +3900,156 @@
             "description": "摘要内范围超过 512 个时截断；范围之外的原文不因此丢弃。"
           }
         }
+      },
+      "QueryExpression": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string",
+                "maxLength": 4096,
+                "description": "普通查询字符串，最多 4096 UTF-8 字节。"
+              },
+              "weight": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1000,
+                "default": 1,
+                "description": "本次子查询评分倍率；0 保留匹配但去除评分。嵌套路径相乘最多 1000000，不改变字段固定 weight。"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "op": {
+                "type": "string",
+                "enum": [
+                  "and",
+                  "or",
+                  "xor"
+                ]
+              },
+              "args": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 32,
+                "items": {
+                  "$ref": "#/components/schemas/SearchQuery"
+                }
+              },
+              "weight": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1000,
+                "default": 1,
+                "description": "本次子查询评分倍率；0 保留匹配但去除评分。嵌套路径相乘最多 1000000，不改变字段固定 weight。"
+              }
+            },
+            "required": [
+              "op",
+              "args"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "op": {
+                "type": "string",
+                "enum": [
+                  "and_not",
+                  "and_maybe",
+                  "filter"
+                ]
+              },
+              "args": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "items": {
+                  "$ref": "#/components/schemas/SearchQuery"
+                }
+              },
+              "weight": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1000,
+                "default": 1,
+                "description": "本次子查询评分倍率；0 保留匹配但去除评分。嵌套路径相乘最多 1000000，不改变字段固定 weight。"
+              }
+            },
+            "required": [
+              "op",
+              "args"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "op": {
+                "type": "string",
+                "enum": [
+                  "all",
+                  "none"
+                ]
+              },
+              "weight": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1000,
+                "default": 1,
+                "description": "本次子查询评分倍率；0 保留匹配但去除评分。嵌套路径相乘最多 1000000，不改变字段固定 weight。"
+              }
+            },
+            "required": [
+              "op"
+            ],
+            "additionalProperties": false
+          }
+        ],
+        "description": "and/or/xor 组合；xor 为奇数个子条件匹配。and_not 排除右侧；and_maybe 右侧只加分；filter 两侧必须匹配、右侧不评分。all/none 不接受 args。有序值和范围使用顶层 filters。字符串叶子共用字段、词典、tokenizer 与同义词规则。"
+      },
+      "SearchQuery": {
+        "oneOf": [
+          {
+            "type": "string",
+            "maxLength": 4096
+          },
+          {
+            "$ref": "#/components/schemas/QueryExpression"
+          }
+        ],
+        "default": "",
+        "description": "字符串或结构化表达式；空字符串/all 匹配全部，none 不匹配。query 与 boost 合计最多 128 节点（字符串和对象均计数）、16 层、16384 UTF-8 字节，单个字符串最多 4096 字节。超预算 413/query_budget_exceeded。"
+      },
+      "Cutoff": {
+        "type": "object",
+        "properties": {
+          "percent": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100,
+            "default": 0,
+            "description": "原生匹配百分比下限，不是概率。提供 sort 时非零 percent 要求 sort_mode=relevance，否则返回 400。"
+          },
+          "weight": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1000000000000,
+            "default": 0,
+            "description": "有限的绝对评分下限。不同评分方案的分数不可横向比较。"
+          }
+        },
+        "required": [],
+        "additionalProperties": false,
+        "description": "0 表示关闭相应阈值，同时设置则都须满足；作用于 hits/total/折叠结果。Facets 在截断前统计，非零 cutoff 时另执行一次匹配并标注 before_cutoff。"
       }
     }
   },
