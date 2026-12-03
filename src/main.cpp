@@ -179,6 +179,10 @@ int main(int argc, char **argv) {
         int lock = open((config.root / "server.lock").c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
         if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB) != 0)
             throw std::runtime_error("Data directory is already in use or cannot be locked");
+        if (xs::fs::exists(config.root / ".restore-incomplete"))
+            throw std::runtime_error("Data restore is incomplete; restore again into a new directory");
+        if (xs::fs::exists(config.root / "backup-manifest.json"))
+            throw std::runtime_error("This is a backup; restore it into a new data directory first");
         int result = xs::run_master(config, lock);
         close(lock);
         return result;

@@ -524,7 +524,20 @@ xunsearch2: importer catalog/db    # 指定项目、内部库的索引写入</co
 <p>项目列表以 <code>projects/</code> 下的有效项目目录为准；每个项目独立保存元数据和队列，不依赖根目录的项目目录表。移出或删除项目目录后，新请求不再访问该项目，importer 在文档处理和提交前检查目录身份，协调进程也会停止失效任务。同名新项目具有独立实例身份，旧进度确认不会作用于新项目。运行中直接删除不可恢复；已经进入提交的操作不能保证撤销，已有查询可以完成。项目删除 API 会先停止 importer 再撤销目录，旧读者释放后回收文件。查询只打开已准备好的锁文件，不在项目移除过程中重新创建它们；缺少发布锁时返回 503，优雅停止并重启可重新准备运行锁。目录和元数据文件被替换时，旧 importer 会停止。</p>
 <p>实时库与存量库由同一个 importer 串行修改。两个 Xapian 库没有共同事务，跨库提交前持久记录 db.pending：先提交存量库删除，再提交实时库与检查点，最后删除日志并确认队列。恢复未完成时查询返回 503/index_recovering，避免读取删除已完成但新记录尚未写入的中间状态；队列保留用于幂等重放。</p>
 <p>发布计划先持久化，再按物理索引身份移动目录，最后以一个元数据事务发布完整新视图。中断后按计划继续，旧视图通过身份定位保持可读。切换期间可能出现 .prepared-* 和 .retired-* 临时目录；后者只为在途读者保留，读者释放后自动回收，不是历史版本。自动归档按下述阈值调度。</p>
-<p>文件布局属于内部实现，不是 API；不要只复制 SQLite 或只复制索引就认为已经获得一致备份。完整在线备份协议尚未实现。备份时应先优雅停止服务，再保存完整数据目录；恢复后核对配置、索引和队列进度。</p>
+<h3 id="backup">停机备份与恢复</h3>
+<p>使用随项目提供的 tools/xs-backup.py（安装后为 xs-backup），需要 Python 3 和与服务匹配的 xapian-check。先向 master 发送 SIGTERM 并等待整个服务退出；工具不会替你停止服务，也不会只复制某一个项目或数据库。以下命令在源码目录执行：</p>
+<pre><code>python3 tools/xs-backup.py backup --data ./data --output /backup/xs-saved \
+  --xapian-check /usr/local/xapian2/bin/xapian-check
+python3 tools/xs-backup.py verify --backup /backup/xs-saved \
+  --xapian-check /usr/local/xapian2/bin/xapian-check
+python3 tools/xs-backup.py restore --backup /backup/xs-saved --data ./restored-data \
+  --xapian-check /usr/local/xapian2/bin/xapian-check
+./build/xunsearch2 --data ./restored-data --port 8380</code></pre>
+<p>output 是<strong>尚不存在的备份目录</strong>，不是压缩文件；恢复目标也必须不存在，即使已有目录为空也拒绝覆盖。源与目标不能相互包含。backup 持有 server/coordinator 以及项目内的锁；服务、遗留 importer 或查询仍持锁时立即拒绝。不要同时手工修改数据或备份目录。</p>
+<p>备份包含全部项目配置、项目密码摘要、持久队列、db/db_a/db_re/log、同义词、词典副本和生效快照，以及恢复切换所需的临时目录和计划。常规文件逐一记录大小及 SHA-256，并保留空目录；不收录根目录的 control.sock、processes.json 及其临时文件、server.log。内部 log 搜索统计库会保留。符号链接及其他特殊文件拒绝，不会追踪到目录外的资源。</p>
+<p>backup/verify/restore 均检查文件清单和校验和，并在隔离副本上执行 SQLite quick_check，核对项目元数据表；常规 db/db_a/db_re/log/log_a 使用原生 xapian-check 检查。本工具要求这些组件为本地 glass 库，不把远程 stub 所指向的外部数据库当作已备份。尚未发布的临时 compact 产物按原样保留，恢复后由现有发布恢复机制处理，不将它们误当成在线库完成状态。</p>
+<p>恢复后新目录可独立启动；待导入队列继续执行，在线 rebuild 仍处于构建状态，可继续提交并完成。启动后先检查<a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">项目状态</a>及实际查询，再切换业务。原备份始终保留，不能直接作为服务 data 启动。恢复复制中断或校验失败会留下 .restore-incomplete，服务拒绝启动该目录；保留排障信息后移除这次新建的失败目录，重新恢复到新目录，不要自行删除标记来绕过检查。备份失败则删除本次未完成的输出目录。</p>
+<p>恢复需使用匹配的服务版本、Xapian/scws2 和默认词典资源；工具只保存 data 内数据，不保存可执行文件、依赖安装、启动参数、TZ 或全局 Basic 环境变量，应沿用相应部署配置。目录以仅当前用户可访问的权限创建，跨机器部署时由实际服务账号执行。在线共同快照尚未实现；不要在运行中只复制 SQLite 或某个索引就当作完整备份。</p>
 <p>全局与项目账号的启用、权限和密码轮换见<a href="#authorization">鉴权章节</a>。</p>
 <h3>常见问题怎么查</h3>
 <div class="table-wrap"><table><thead><tr><th>现象</th><th>检查与处理</th></tr></thead><tbody>

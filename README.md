@@ -64,6 +64,8 @@ ctest --test-dir build --output-on-failure
 - 按 sortable 字段折叠联合检索结果，支持每组保留数量、排序分页与折叠前后命中估算。
 - 业务候选异步补充、全拼/首字母/模糊音、英文拼写纠错，以及 `/suggest`、`/related`、`/correct`；候选首次及重置/重建后完整刷新，日常默认半小时增量和每日校准。
 - 搜索日志自动净化、首页有命中采集、异步聚合与累计/逐日/每周热搜；逐日默认保留 30 天，纯计数不计次；日志默认聚合 60 秒，可用 `--log-flush-seconds` 配置；worker 日志诊断与持久批次重放。
+- 可选纯文本摘要及 UTF-8 字节/Unicode 码点命中范围，支持字段分词器、在线词典及同义词，由调用方渲染。
+- 停机一致备份/验证/恢复工具：`python3 tools/xs-backup.py --help`；安装后为 `xs-backup`。包含全部项目、队列及索引，详见[备份手册](docs/http-help.html#backup)。
 - 项目词典待生效副本管理、reset/rebuild 快照激活与在线分词诊断；详见 [词典手册](docs/http-help.html#dictionary)。
 - 进程内默认分词词典仅加载一次，各查询通过 `scws2_clone` 共享只读词典，保持上下文独立；模板克隆加锁，分词不持锁。importer 全程复用 TermGenerator，并为每篇文档重置位置。
 
