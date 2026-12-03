@@ -38,7 +38,7 @@
             }
           },
           "504": {
-            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "description": "请求未在查询时限内完成，返回 query_timeout。默认 60000 ms，包含等待处理的时间；不返回迟到结果，也不计为成功搜索。可减少查询复杂度、返回量或稍后重试；管理员可调整 --query-timeout-ms。",
             "content": {
               "application/json": {
                 "schema": {
@@ -167,7 +167,7 @@
           "项目"
         ],
         "operationId": "putProject",
-        "description": "创建返回 201/result=created；重复等价配置返回 200/result=unchanged；字段定义变化同步发布新字段与空索引后返回 200/result=reset。停止旧 importer，作废业务队列并报告 discarded，不影响日志；保留同义词等项目元信息。调用方随后重新提交全量文档。 创建需要全局账号（未启用全局 Basic 时开放）；维护已有项目允许该项目账号完整管理。password 省略保持、字符串设置/轮换、null 清除；无 fields 变化时 updated 且保留数据和 revision。authorization 只读回传忽略。"
+        "description": "创建返回 201/result=created；等价配置返回 200/result=unchanged，保留数据。字段定义变化返回 200/result=reset，新字段立即生效，原文档及待处理业务写入作废，discarded 报告作废数量；同义词、词典、密码和统计保留，随后须重新提交全量文档。创建需要全局账号（未配置全局账号时开放），项目账号可完整管理自己的项目。password 省略保持、字符串设置/轮换、null 清除；仅改密码返回 updated，保留数据和字段 revision。authorization 只读，回传忽略。"
       },
       "get": {
         "summary": "查看项目配置与状态",
@@ -204,7 +204,7 @@
             }
           },
           "504": {
-            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "description": "请求未在查询时限内完成，返回 query_timeout。默认 60000 ms，包含等待处理的时间；不返回迟到结果，也不计为成功搜索。可减少查询复杂度、返回量或稍后重试；管理员可调整 --query-timeout-ms。",
             "content": {
               "application/json": {
                 "schema": {
@@ -236,7 +236,7 @@
             "example": "demo"
           }
         ],
-        "description": "停止 importer、撤销项目目录后返回；旧读者释放后回收文件。删除全部项目数据与配置，同名重新创建具有新实例身份。",
+        "description": "删除项目及其文档、字段、同义词、词典、凭据和搜索统计。成功后该项目不可访问；同名重新创建是一个新的空项目。",
         "responses": {
           "200": {
             "description": "项目已撤销",
@@ -423,7 +423,7 @@
             }
           },
           "504": {
-            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "description": "请求未在查询时限内完成，返回 query_timeout。默认 60000 ms，包含等待处理的时间；不返回迟到结果，也不计为成功搜索。可减少查询复杂度、返回量或稍后重试；管理员可调整 --query-timeout-ms。",
             "content": {
               "application/json": {
                 "schema": {
@@ -529,7 +529,7 @@
             }
           },
           "504": {
-            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "description": "请求未在查询时限内完成，返回 query_timeout。默认 60000 ms，包含等待处理的时间；不返回迟到结果，也不计为成功搜索。可减少查询复杂度、返回量或稍后重试；管理员可调整 --query-timeout-ms。",
             "content": {
               "application/json": {
                 "schema": {
@@ -543,7 +543,7 @@
           "重建与进度"
         ],
         "operationId": "getProjectStatus",
-        "description": "查看导入进度、积压文档操作数/字节数、等待时间与启动条件。队列完整提交后才对 importer 可见；202 不表示已经可检索。"
+        "description": "查看 accepted/applied 操作序号、待处理量、等待时间、维护状态及错误。202 只表示已持久接收；进度追上返回的 sequence 后，再核对实际查询结果。"
       }
     },
     "/api/v1/projects/{project}/documents/{id}": {
@@ -737,7 +737,7 @@
             }
           },
           "504": {
-            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "description": "请求未在查询时限内完成，返回 query_timeout。默认 60000 ms，包含等待处理的时间；不返回迟到结果，也不计为成功搜索。可减少查询复杂度、返回量或稍后重试；管理员可调整 --query-timeout-ms。",
             "content": {
               "application/json": {
                 "schema": {
@@ -831,7 +831,7 @@
           "重建与进度"
         ],
         "operationId": "rebuildProject",
-        "description": "begin/finish/cancel 为同结构在线重建，期间旧库仍可查询；action=reset 立即停止 importer、清空业务索引和未导入队列，保留字段与项目元信息，取消旧重建。reset 同步发布后返回 200/result=reset，在线重建操作返回 202。"
+        "description": "begin/finish/cancel 用于字段不变的全量重建，完成前仍可查询原有文档；调用方需重新提交完整数据。reset 立即清空文档和待处理业务写入，取消当前重建，保留字段、同义词、词典、密码及搜索统计。reset 成功返回 200/result=reset，在线重建操作返回 202。"
       }
     },
     "/api/v1/projects/{project}/retry": {
@@ -916,7 +916,7 @@
             }
           },
           "504": {
-            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "description": "请求未在查询时限内完成，返回 query_timeout。默认 60000 ms，包含等待处理的时间；不返回迟到结果，也不计为成功搜索。可减少查询复杂度、返回量或稍后重试；管理员可调整 --query-timeout-ms。",
             "content": {
               "application/json": {
                 "schema": {
@@ -958,7 +958,7 @@
             }
           },
           "504": {
-            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "description": "请求未在查询时限内完成，返回 query_timeout。默认 60000 ms，包含等待处理的时间；不返回迟到结果，也不计为成功搜索。可减少查询复杂度、返回量或稍后重试；管理员可调整 --query-timeout-ms。",
             "content": {
               "application/json": {
                 "schema": {
@@ -989,7 +989,7 @@
             }
           },
           "504": {
-            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "description": "请求未在查询时限内完成，返回 query_timeout。默认 60000 ms，包含等待处理的时间；不返回迟到结果，也不计为成功搜索。可减少查询复杂度、返回量或稍后重试；管理员可调整 --query-timeout-ms。",
             "content": {
               "application/json": {
                 "schema": {
@@ -1020,7 +1020,7 @@
             }
           },
           "504": {
-            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "description": "请求未在查询时限内完成，返回 query_timeout。默认 60000 ms，包含等待处理的时间；不返回迟到结果，也不计为成功搜索。可减少查询复杂度、返回量或稍后重试；管理员可调整 --query-timeout-ms。",
             "content": {
               "application/json": {
                 "schema": {
@@ -1170,7 +1170,7 @@
             "example": "demo"
           }
         ],
-        "description": "一条持久有序任务，返回 202/sequence。字段条件在 importer 执行时求值，OR 匹配任意词；联合删除 db/db_a，重建中作用于 db_re。选择器必须完整合法，ids 与 field/terms 互斥；保留项目配置和日志。",
+        "description": "整批验证后接受，返回 202/sequence。ids 与 field/terms 互斥；字段条件在实际执行删除时求值，OR 匹配任意一个词。此前接受的写入可能被选中，之后的写入保留。在线重建期间仅修改本次重建数据；保留项目配置和搜索统计。",
         "requestBody": {
           "required": true,
           "content": {
@@ -1302,7 +1302,7 @@
             }
           },
           "200": {
-            "description": "已提交的 db/db_a 联合词表；文本按 source\\ttarget\\n 导出，一对关系一行，响应上限 4 MiB。",
+            "description": "当前已生效的项目同义词表；文本按 source\\ttarget\\n 导出，一对关系一行，响应上限 4 MiB。",
             "content": {
               "application/json": {
                 "schema": {
@@ -1317,7 +1317,7 @@
             }
           },
           "504": {
-            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "description": "请求未在查询时限内完成，返回 query_timeout。默认 60000 ms，包含等待处理的时间；不返回迟到结果，也不计为成功搜索。可减少查询复杂度、返回量或稍后重试；管理员可调整 --query-timeout-ms。",
             "content": {
               "application/json": {
                 "schema": {
@@ -1348,7 +1348,7 @@
         ],
         "responses": {
           "202": {
-            "description": "同义词修改已持久入队；由单库 importer 按序提交后生效。通过项目 status 的 accepted/applied 确认进度。",
+            "description": "同义词修改已持久接受，按顺序处理后生效。通过项目 status 的 accepted/applied 确认进度。",
             "content": {
               "application/json": {
                 "schema": {
@@ -1410,7 +1410,7 @@
         ],
         "responses": {
           "202": {
-            "description": "同义词修改已持久入队；由单库 importer 按序提交后生效。通过项目 status 的 accepted/applied 确认进度。",
+            "description": "同义词修改已持久接受，按顺序处理后生效。通过项目 status 的 accepted/applied 确认进度。",
             "content": {
               "application/json": {
                 "schema": {
@@ -1461,7 +1461,7 @@
         ],
         "responses": {
           "202": {
-            "description": "同义词修改已持久入队；由单库 importer 按序提交后生效。通过项目 status 的 accepted/applied 确认进度。",
+            "description": "同义词修改已持久接受，按顺序处理后生效。通过项目 status 的 accepted/applied 确认进度。",
             "content": {
               "application/json": {
                 "schema": {
@@ -1481,7 +1481,7 @@
             }
           }
         },
-        "description": "清空 db 与已存在 db_a 中的同义词，不清除文档。"
+        "description": "清空项目的全部同义词，保留文档。"
       }
     },
     "/api/v1/projects/{project}/synonyms/{source}": {
@@ -1511,7 +1511,7 @@
               "maxLength": 180
             },
             "example": "手机",
-            "description": "全局源词或多词短语，URL 编码；不包含字段前缀。"
+            "description": "全局源词或多词短语，URL 编码；不指定字段名。"
           }
         ],
         "responses": {
@@ -1536,7 +1536,7 @@
             }
           },
           "504": {
-            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "description": "请求未在查询时限内完成，返回 query_timeout。默认 60000 ms，包含等待处理的时间；不返回迟到结果，也不计为成功搜索。可减少查询复杂度、返回量或稍后重试；管理员可调整 --query-timeout-ms。",
             "content": {
               "application/json": {
                 "schema": {
@@ -1574,12 +1574,12 @@
               "maxLength": 180
             },
             "example": "手机",
-            "description": "全局源词或多词短语，URL 编码；不包含字段前缀。"
+            "description": "全局源词或多词短语，URL 编码；不指定字段名。"
           }
         ],
         "responses": {
           "202": {
-            "description": "同义词修改已持久入队；由单库 importer 按序提交后生效。通过项目 status 的 accepted/applied 确认进度。",
+            "description": "同义词修改已持久接受，按顺序处理后生效。通过项目 status 的 accepted/applied 确认进度。",
             "content": {
               "application/json": {
                 "schema": {
@@ -1652,12 +1652,12 @@
               "maxLength": 180
             },
             "example": "手机",
-            "description": "全局源词或多词短语，URL 编码；不包含字段前缀。"
+            "description": "全局源词或多词短语，URL 编码；不指定字段名。"
           }
         ],
         "responses": {
           "202": {
-            "description": "同义词修改已持久入队；由单库 importer 按序提交后生效。通过项目 status 的 accepted/applied 确认进度。",
+            "description": "同义词修改已持久接受，按顺序处理后生效。通过项目 status 的 accepted/applied 确认进度。",
             "content": {
               "application/json": {
                 "schema": {
@@ -1707,7 +1707,7 @@
               "maxLength": 180
             },
             "example": "手机",
-            "description": "全局源词或多词短语，URL 编码；不包含字段前缀。"
+            "description": "全局源词或多词短语，URL 编码；不指定字段名。"
           },
           {
             "name": "target",
@@ -1723,7 +1723,7 @@
         ],
         "responses": {
           "202": {
-            "description": "同义词修改已持久入队；由单库 importer 按序提交后生效。通过项目 status 的 accepted/applied 确认进度。",
+            "description": "同义词修改已持久接受，按顺序处理后生效。通过项目 status 的 accepted/applied 确认进度。",
             "content": {
               "application/json": {
                 "schema": {
@@ -1743,7 +1743,7 @@
             }
           }
         },
-        "description": "幂等；覆盖 db 与已存在 db_a，不自动删除反向关系。"
+        "description": "删除指定单向关系；重复删除不会增加效果，不自动删除反向关系。"
       }
     },
     "/api/v1/projects/{project}/dictionary": {
@@ -1787,7 +1787,7 @@
             }
           },
           "504": {
-            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "description": "请求未在查询时限内完成，返回 query_timeout。默认 60000 ms，包含等待处理的时间；不返回迟到结果，也不计为成功搜索。可减少查询复杂度、返回量或稍后重试；管理员可调整 --query-timeout-ms。",
             "content": {
               "application/json": {
                 "schema": {
@@ -1932,7 +1932,7 @@
             }
           },
           "504": {
-            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "description": "请求未在查询时限内完成，返回 query_timeout。默认 60000 ms，包含等待处理的时间；不返回迟到结果，也不计为成功搜索。可减少查询复杂度、返回量或稍后重试；管理员可调整 --query-timeout-ms。",
             "content": {
               "application/json": {
                 "schema": {
@@ -1951,7 +1951,7 @@
         ],
         "operationId": "tokenizeText",
         "summary": "诊断当前在线 scws2 分词",
-        "description": "使用当前在线快照；不激活 dict.txt。位置是字节/Unicode 码点跨度，不是 Xapian token position。诊断不执行字段自定义 tokenizer，也不提供 TF-IDF。",
+        "description": "使用当前生效词典，不激活已上传的待生效版本。返回 UTF-8 字节与 Unicode 码点跨度；诊断针对默认 scws2 分词，不执行 full/split 等字段规则，不提供 TF-IDF。",
         "parameters": [
           {
             "name": "project",
@@ -1985,7 +1985,7 @@
             }
           },
           "504": {
-            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "description": "请求未在查询时限内完成，返回 query_timeout。默认 60000 ms，包含等待处理的时间；不返回迟到结果，也不计为成功搜索。可减少查询复杂度、返回量或稍后重试；管理员可调整 --query-timeout-ms。",
             "content": {
               "application/json": {
                 "schema": {
@@ -2062,7 +2062,7 @@
             }
           },
           "504": {
-            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "description": "请求未在查询时限内完成，返回 query_timeout。默认 60000 ms，包含等待处理的时间；不返回迟到结果，也不计为成功搜索。可减少查询复杂度、返回量或稍后重试；管理员可调整 --query-timeout-ms。",
             "content": {
               "application/json": {
                 "schema": {
@@ -2081,10 +2081,10 @@
         ],
         "summary": "查看当前 HTTP worker 的日志缓冲诊断",
         "operationId": "loggingDiagnostics",
-        "description": "受全局 Basic 保护。worker 为实际处理此连接的进程；计数从该 worker 启动时累计，不是全服务总数。持久入队与已应用到日志索引是不同阶段。",
+        "description": "需要全局账号（未配置时开放）。返回本次响应所属服务进程的统计，自该进程启动时累计，不是全服务总数。persisted_events 表示已保存待处理，不保证已计入热门搜索。",
         "responses": {
           "200": {
-            "description": "当前 worker 的统计",
+            "description": "本次响应所属服务进程的搜索统计诊断",
             "content": {
               "application/json": {
                 "schema": {
@@ -2104,7 +2104,7 @@
             }
           },
           "504": {
-            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "description": "请求未在查询时限内完成，返回 query_timeout。默认 60000 ms，包含等待处理的时间；不返回迟到结果，也不计为成功搜索。可减少查询复杂度、返回量或稍后重试；管理员可调整 --query-timeout-ms。",
             "content": {
               "application/json": {
                 "schema": {
@@ -2134,7 +2134,7 @@
             "example": "demo"
           }
         ],
-        "description": "按原词前缀，再按全拼/首字母前缀召回。各层按真实搜索次数、业务文档频次降序及文本字节序排序。 排除原查询、去重并验证当前业务命中；不递归写搜索日志。每层最多取 100 项，总共最多校验 100 个候选，原生展开上限 256；达到预算可能少于 limit。",
+        "description": "按原词前缀，再按全拼/首字母前缀召回。各层按真实搜索次数、业务文档频次降序及文本字节序排序。 排除原查询、去重并验证当前业务命中；不递归写搜索日志。每层最多取 100 项，总共最多校验 100 个候选，词项展开上限 256；达到预算可能少于 limit。",
         "requestBody": {
           "required": true,
           "content": {
@@ -2171,7 +2171,7 @@
             }
           },
           "504": {
-            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "description": "请求未在查询时限内完成，返回 query_timeout。默认 60000 ms，包含等待处理的时间；不返回迟到结果，也不计为成功搜索。可减少查询复杂度、返回量或稍后重试；管理员可调整 --query-timeout-ms。",
             "content": {
               "application/json": {
                 "schema": {
@@ -2201,7 +2201,7 @@
             "example": "demo"
           }
         ],
-        "description": "按分词 OR 召回，先按相关性，再按真实搜索次数、业务文档频次及文本字节序排序。 排除原查询、去重并验证当前业务命中；不递归写搜索日志。每层最多取 100 项，总共最多校验 100 个候选，原生展开上限 256；达到预算可能少于 limit。",
+        "description": "按分词 OR 召回，先按相关性，再按真实搜索次数、业务文档频次及文本字节序排序。 排除原查询、去重并验证当前业务命中；不递归写搜索日志。每层最多取 100 项，总共最多校验 100 个候选，词项展开上限 256；达到预算可能少于 limit。",
         "requestBody": {
           "required": true,
           "content": {
@@ -2238,7 +2238,7 @@
             }
           },
           "504": {
-            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "description": "请求未在查询时限内完成，返回 query_timeout。默认 60000 ms，包含等待处理的时间；不返回迟到结果，也不计为成功搜索。可减少查询复杂度、返回量或稍后重试；管理员可调整 --query-timeout-ms。",
             "content": {
               "application/json": {
                 "schema": {
@@ -2268,7 +2268,7 @@
             "example": "demo"
           }
         ],
-        "description": "依次召回全拼/首字母、模糊音、拼写纠错。只返回建议，不替换业务查询；原输入可以零命中。 排除原查询、去重并验证当前业务命中；不递归写搜索日志。每层最多取 100 项，总共最多校验 100 个候选，原生展开上限 256；达到预算可能少于 limit。",
+        "description": "依次召回全拼/首字母、模糊音、拼写纠错。只返回建议，不替换业务查询；原输入可以零命中。 排除原查询、去重并验证当前业务命中；不递归写搜索日志。每层最多取 100 项，总共最多校验 100 个候选，词项展开上限 256；达到预算可能少于 limit。",
         "requestBody": {
           "required": true,
           "content": {
@@ -2305,7 +2305,7 @@
             }
           },
           "504": {
-            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "description": "请求未在查询时限内完成，返回 query_timeout。默认 60000 ms，包含等待处理的时间；不返回迟到结果，也不计为成功搜索。可减少查询复杂度、返回量或稍后重试；管理员可调整 --query-timeout-ms。",
             "content": {
               "application/json": {
                 "schema": {
@@ -2337,7 +2337,7 @@
         ],
         "responses": {
           "200": {
-            "description": "候选索引后台进度，不代表业务写入队列进度。",
+            "description": "候选索引后台进度，不代表文档处理进度。",
             "content": {
               "application/json": {
                 "schema": {
@@ -2357,7 +2357,7 @@
             }
           },
           "504": {
-            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "description": "请求未在查询时限内完成，返回 query_timeout。默认 60000 ms，包含等待处理的时间；不返回迟到结果，也不计为成功搜索。可减少查询复杂度、返回量或稍后重试；管理员可调整 --query-timeout-ms。",
             "content": {
               "application/json": {
                 "schema": {
@@ -2457,7 +2457,7 @@
           "name": {
             "type": "string",
             "pattern": "^[a-z0-9-][a-z0-9_-]{0,63}$",
-            "description": "业务字段名，1～64 个 ASCII 字符，不得以 _ 开头；项目内唯一。"
+            "description": "业务字段名，1～64 个 a-z、0-9、-、_，不得以 _ 开头；项目内唯一。"
           },
           "type": {
             "type": "string",
@@ -2484,19 +2484,19 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 63,
-            "description": "索引时的词频权重，通常默认 1、title 默认 5；不是查询时的额外倍率。0 不自动关闭 index_pos。id/numeric 不允许配置。"
+            "description": "字段对相关性评分的贡献，通常默认 1、title 默认 5；区别于单次查询倍率。0 不自动关闭 index_pos。id/numeric 不允许配置。"
           },
           "index_pos": {
             "type": "boolean",
-            "description": "保存词位置，独立于评分。title/body 默认 true（即使显式换了 tokenizer）；普通 string 的 default 分词默认 true，规则分词默认 false；id 固定 false；numeric 禁止此属性。"
+            "description": "支持按词序匹配的短语和 NEAR/ADJ 条件，与评分独立。title/body 默认 true（更换 tokenizer 不改变此默认值）；普通 string 的 default 分词默认 true，规则分词默认 false；id 固定 false，numeric 禁止配置。"
           },
           "sortable": {
             "type": "boolean",
-            "description": "建立有序值，支持比较、范围过滤和排序。numeric 默认 true、string/title/body 默认 false；id 禁止配置。"
+            "description": "支持字段原值的等值比较、范围过滤和排序。numeric 默认 true、string/title/body 默认 false；id 禁止配置。"
           },
           "index_field": {
             "type": "boolean",
-            "description": "建立带字段前缀的词项，支持字段检索；string/body 默认 false，title 默认 true。"
+            "description": "支持使用字段名进行词项检索；string/body 默认 false，title 默认 true。"
           },
           "vno": {
             "type": "integer",
@@ -2508,7 +2508,7 @@
           "prefix": {
             "type": "string",
             "readOnly": true,
-            "description": "实际字段词项前缀；主键为 Q，普通字段为 A～P 编码；无字段词项时省略。回传时忽略。"
+            "description": "用于诊断的只读词项前缀；不适用时省略。回传时忽略，提交文档和查询使用字段名。技术说明见 /docs/#index-fields。"
           }
         },
         "required": [
@@ -2712,7 +2712,7 @@
               "trad"
             ],
             "default": "bm25",
-            "description": "本次原生评分模型。bool 所有权重为 0、百分比 100；trad 以 BM25(1,0,0,1,0) 实现。不改写索引。"
+            "description": "本次评分模型：BM25、零评分布尔匹配、TF-IDF 或传统概率评分。bool 的权重为 0、百分比为 100。不同模型的绝对分数不可横向比较。"
           },
           "cutoff": {
             "$ref": "#/components/schemas/Cutoff"
@@ -2740,7 +2740,7 @@
           "sequence"
         ],
         "additionalProperties": false,
-        "description": "202 表示已持久入队，不保证已可检索。持久队列受全服务条数/字节预算限制；其他项目元数据不可读时保留同一物理身份的已知占用。协调进程重启后未知且不可读的占用返回 503/write_budget_unknown，需修复或移除该项目；不将其视为零占用。"
+        "description": "202 表示已持久接收，不保证已可检索。保留 sequence 并通过项目 status 确认处理进度。待处理写入达到服务容量时返回 503；write_budget_unknown 表示需检查报错项目的数据完整性或权限。"
       },
       "Error": {
         "type": "object",
@@ -2878,7 +2878,7 @@
           "revision"
         ],
         "additionalProperties": false,
-        "description": "fields 省略默认值；vno/prefix 只读。revision 用于内部视图失效，不要求客户端 If-Match。 authorization 仅显示项目密码是否启用及用户名，不包含口令或校验值。"
+        "description": "fields 省略默认值，vno/prefix 为只读诊断信息。revision 表示字段配置版本，不要求客户端提交 If-Match。authorization 显示密码是否启用及用户名，不返回口令。"
       },
       "ProjectConfiguration": {
         "type": "object",
@@ -2947,7 +2947,7 @@
           }
         },
         "additionalProperties": false,
-        "description": "新项目必须提供 fields。已有项目省略 fields 保持配置；提供时是完整定义，规范化后一致不重置，任何实际变化立即重置并作废未导入业务队列。字段顺序、名称、类型标签和属性均参与比较；只读 name/revision/status/result/discarded 和字段 vno/prefix 回传忽略。 password 可单独更新，省略保持；authorization 只读回传忽略。字段与密码同时变化在同一发布事务中生效；准备失败保留旧密码。GET 不返回密码或校验值。"
+        "description": "新项目必须提供 fields。已有项目省略 fields 保持配置；提供时是完整定义，规范化后一致不重置，任何实际变化立即重置并作废待处理业务写入。字段顺序、名称、类型标签和属性均参与比较；只读 name/revision/status/result/discarded 和字段 vno/prefix 回传忽略。 password 可单独更新，省略保持；authorization 只读回传忽略。字段与密码同时修改时一起生效；失败后以返回错误和项目状态为准。GET 不返回密码或校验值。"
       },
       "ProjectStatus": {
         "type": "object",
@@ -2985,7 +2985,7 @@
                 "type": "integer",
                 "format": "int64",
                 "minimum": 0,
-                "description": "已提交、未确认的队列操作数，含内部控制操作。"
+                "description": "已接受但尚未处理完成的操作数，包含文档和项目维护操作。"
               },
               "documents": {
                 "type": "integer",
@@ -2997,13 +2997,13 @@
                 "type": "integer",
                 "format": "int64",
                 "minimum": 0,
-                "description": "编码后的 payload 与 schema 字节数，不含 SQLite 文件结构开销。"
+                "description": "服务计量的待处理内容大小，用于观察积压；不等于原始 HTTP 正文大小。"
               },
               "oldest_age_ms": {
                 "type": "integer",
                 "format": "int64",
                 "minimum": 0,
-                "description": "最早待处理队列操作的等待年龄；重启保留。"
+                "description": "最早待处理操作的等待时间；重启保留。"
               },
               "idle_ms": {
                 "type": "integer",
@@ -3015,7 +3015,7 @@
           },
           "import_trigger": {
             "type": "object",
-            "description": "当前队列是否满足启动阈值；实际启动还取决于单库排他、调度轮询和并发名额，不表示已启动进程。",
+            "description": "当前积压是否满足配置的处理阈值；eligible=true 表示已满足条件，不保证已经开始或完成。",
             "properties": {
               "eligible": {
                 "type": "boolean"
@@ -3066,7 +3066,7 @@
           },
           "archive": {
             "type": "object",
-            "description": "实时库最后一次已确认提交的统计；归档达到任一启用阈值时调度，due 不表示已有执行名额。容量为原生索引文件字节数，空库不自动归档。",
+            "description": "自动维护统计，依据最近一次已完成提交，不包含待处理文档。due 表示已达到维护阈值，count 是完成次数；数据量和容量在归档完成后归零。具体维护机制见 /docs/#archive。",
             "properties": {
               "due": {
                 "type": "boolean"
@@ -3251,7 +3251,7 @@
           },
           "active_version": {
             "type": "string",
-            "description": "在线不可变快照标识，builtin 为默认词典。"
+            "description": "当前生效词典的版本标识；builtin 表示使用服务默认词典。"
           },
           "pending": {
             "type": "boolean",
@@ -3324,7 +3324,7 @@
                 },
                 "pos": {
                   "type": "string",
-                  "description": "原生词性，可能为空"
+                  "description": "词性标签，可能为空"
                 },
                 "kind": {
                   "type": "string",
@@ -3429,7 +3429,7 @@
           },
           "failed": {
             "type": "boolean",
-            "description": "日志 importer 是否需要排障重试；已有统计仍可读取。"
+            "description": "搜索统计是否需要排障和重试；已有统计仍可读取。"
           },
           "limit": {
             "type": "integer"
@@ -3446,7 +3446,7 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0,
-            "description": "当前 HTTP worker PID。"
+            "description": "本次响应所属服务进程的 PID。"
           },
           "buffered_keys": {
             "type": "integer",
@@ -3476,7 +3476,7 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0,
-            "description": "已确认持久入队的搜索次数，尚可能等待 importer。"
+            "description": "已保存待处理的搜索次数，不保证已计入热门搜索。"
           },
           "dropped_events": {
             "type": "integer",
@@ -3495,7 +3495,7 @@
             "minimum": 1,
             "maximum": 3600,
             "default": 60,
-            "description": "当前 worker 的日志聚合间隔，--log-flush-seconds。"
+            "description": "当前搜索统计聚合间隔，由 --log-flush-seconds 配置。"
           }
         }
       },
@@ -3983,7 +3983,7 @@
             "default": "asc"
           }
         },
-        "description": "按 Xapian 大圆球面距离排序，米。一个请求最多一项 geo，可与其他字段排序组合。缺失/null/越界坐标在此排序项中始终最后，其他排序项和相关度优先规则照常生效。"
+        "description": "按大圆球面距离排序，单位米。一个请求最多一项 geo，可与普通字段组合；缺失/null/越界坐标在该排序项中始终最后。其他排序优先级照常生效。"
       },
       "SortCriterion": {
         "oneOf": [
@@ -4237,7 +4237,7 @@
             "minimum": 0,
             "maximum": 100,
             "default": 0,
-            "description": "原生匹配百分比下限，不是概率。提供 sort 时非零 percent 要求 sort_mode=relevance，否则返回 400。"
+            "description": "匹配百分比下限，不是概率。提供 sort 时非零 percent 要求 sort_mode=relevance，否则返回 400。"
           },
           "weight": {
             "type": "number",
@@ -4290,7 +4290,7 @@
     },
     {
       "name": "搜索统计",
-      "description": "自动采集成功首页搜索并异步聚合；内部统计不参与业务检索。"
+      "description": "自动采集有命中的首页搜索并异步统计，支持累计、逐日和每周热门搜索。"
     }
   ]
 }
