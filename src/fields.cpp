@@ -139,26 +139,31 @@ Tokenizer parse_tokenizer(const std::string &definition) {
         require(false, "Unknown tokenizer: " + name);
     return result;
 }
-std::vector<std::string> tokenize(const Tokenizer &tokenizer, const std::string &text) {
+std::vector<std::string> tokenize(const Tokenizer &tokenizer, const std::string &text,
+                                  std::vector<TokenSpan> *spans) {
     std::vector<std::string> result;
-    auto add = [&](std::string term) {
+    if (spans)
+        spans->clear();
+    auto add = [&](std::string term, std::size_t offset) {
         if (term.empty())
             return;
         valid_literal_term(term);
         require(result.size() < max_tokens, "Too many tokens in one field (16384)");
+        if (spans)
+            spans->push_back({offset, term.size()});
         result.push_back(std::move(term));
     };
     switch (tokenizer.kind) {
     case TokenKind::None:
         break;
     case TokenKind::Full:
-        add(text);
+        add(text, 0);
         break;
     case TokenKind::Split: {
         std::size_t begin = 0;
         while (true) {
             auto end = text.find(tokenizer.separator, begin);
-            add(text.substr(begin, end == std::string::npos ? end : end - begin));
+            add(text.substr(begin, end == std::string::npos ? end : end - begin), begin);
             if (end == std::string::npos)
                 break;
             begin = end + tokenizer.separator.size();
@@ -172,11 +177,12 @@ std::vector<std::string> tokenize(const Tokenizer &tokenizer, const std::string 
         if (tokenizer.kind == TokenKind::Xlen) {
             for (std::size_t i = 0; i < count; i += tokenizer.length)
                 add(text.substr(offsets[i],
-                                offsets[std::min(count, i + tokenizer.length)] - offsets[i]));
+                                offsets[std::min(count, i + tokenizer.length)] - offsets[i]),
+                    offsets[i]);
         } else if (count) {
             for (std::size_t end = std::min<std::size_t>(count, tokenizer.start);;
                  end = std::min(count, end + tokenizer.length)) {
-                add(text.substr(0, offsets[end]));
+                add(text.substr(0, offsets[end]), 0);
                 if (end == count)
                     break;
             }

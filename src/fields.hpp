@@ -11,7 +11,11 @@ struct Tokenizer {
     std::string canonical = "default";
 };
 Tokenizer parse_tokenizer(const std::string &definition);
-std::vector<std::string> tokenize(const Tokenizer &tokenizer, const std::string &text);
+struct TokenSpan {
+    std::size_t offset, length;
+};
+std::vector<std::string> tokenize(const Tokenizer &tokenizer, const std::string &text,
+                                  std::vector<TokenSpan> *spans = nullptr);
 void valid_field_name(const std::string &name);
 void valid_id(const std::string &id);
 void valid_literal_term(const std::string &term);

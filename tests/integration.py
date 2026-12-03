@@ -1561,6 +1561,253 @@ class BatchDelete(unittest.TestCase):
         self.assertEqual(self.query()['hits'], [])
 
 
+class SnippetResults(unittest.TestCase):
+    setUp = Integration.setUp
+    status = Integration.status
+    wait = Integration.wait
+    put = Integration.put
+    query = Integration.query
+
+    def snippets(self, query='', fields=('body',), length=200, **options):
+        return self.query(query, snippets={'fields': list(fields), 'length': length}, **options)
+
+    def fragments(self, snippet, original):
+        text = snippet['text']
+        encoded = text.encode()
+        self.assertEqual(original.encode()[snippet['offset']:snippet['offset'] + len(encoded)], encoded)
+        self.assertEqual(len(original.encode()[:snippet['offset']].decode()), snippet['char_offset'])
+        previous = 0
+        result = []
+        for match in snippet['matches']:
+            self.assertGreater(match['length'], 0)
+            self.assertGreater(match['char_length'], 0)
+            self.assertGreaterEqual(match['offset'], previous)
+            self.assertLessEqual(match['offset'] + match['length'], len(encoded))
+            fragment = encoded[match['offset']:match['offset'] + match['length']].decode()
+            self.assertEqual(fragment, text[match['char_offset']:match['char_offset'] + match['char_length']])
+            result.append(fragment)
+            previous = match['offset'] + match['length']
+        return result
+
+    def test_mixed_native_words_entities_and_byte_codepoint_ranges(self):
+        text = "😀 <p>DON'T & Café</p>\n南京市长江大桥 <XS2_SNIPPET_BEGIN> literal <XS2_SNIPPET_END>\n"
+        self.put('mixed', {'body': text}); self.wait()
+        hit = self.snippets("don't café 南京")['hits'][0]
+        snippet = hit['snippets']['body']
+        self.assertEqual(hit['fields']['body'], text)
+        self.assertEqual(snippet['text'], text)
+        self.assertEqual(self.fragments(snippet, text), ["DON'T", 'Café', '南京'])
+        self.assertFalse(snippet['more_before'])
+        self.assertFalse(snippet['more_after'])
+        self.assertFalse(snippet['matches_truncated'])
+        self.assertNotIn('snippets', self.query("don't")['hits'][0])
+
+    def test_context_limit_empty_null_and_unindexed_values(self):
+        fields = self.service.request('GET', self.base)['fields'] + [{'name': 'meta'}]
+        self.service.request('PUT', self.base, {'fields': fields})
+        text = '前缀' * 100 + ' needle 🐈 ' + '后缀' * 100
+        self.put('context', {'body': text, 'meta': 'needle in unindexed metadata'})
+        self.put('null', {'body': None, '_index': {'body': {'terms': ['needle']}}})
+        self.put('empty', {'body': '', '_index': {'body': {'terms': ['needle']}}}); self.wait()
+        hits = {h['id']: h for h in self.snippets('needle', fields=('body', 'meta'), length=20)['hits']}
+        snippet = hits['context']['snippets']['body']
+        self.assertEqual(len(snippet['text']), 20)
+        self.assertEqual(self.fragments(snippet, text), ['needle'])
+        self.assertTrue(snippet['more_before'] and snippet['more_after'])
+        self.assertGreater(snippet['offset'], snippet['char_offset'])
+        self.assertEqual(hits['context']['snippets']['meta']['matches'], [])
+        self.assertEqual(hits['null']['snippets'], {})
+        self.assertEqual(hits['empty']['snippets']['body']['text'], '')
+        self.assertEqual(hits['empty']['snippets']['body']['matches'], [])
+        plain = self.snippets(length=3)['hits']
+        context = next(h for h in plain if h['id'] == 'context')['snippets']['body']
+        self.assertEqual(context['text'], text[:3])
+        self.assertEqual(context['matches'], [])
+        self.assertFalse(context['more_before'])
+
+    def test_synonym_targets_field_scope_filters_and_negation(self):
+        self.put('one', {'title': 'handset', 'body': 'handset forbidden filterword', 'tag': 'filterword'})
+        self.wait()
+        self.service.request('POST', self.base + '/synonyms', {'synonyms': {'phone': ['handset']}}, 202); self.wait()
+        hit = self.snippets('title:phone', fields=('title', 'body', 'tag'),
+                            filters=[{'field': 'tag', 'term': 'filterword'}])['hits'][0]
+        self.assertEqual(self.fragments(hit['snippets']['title'], 'handset'), ['handset'])
+        self.assertEqual(hit['snippets']['body']['matches'], [])
+        self.assertEqual(hit['snippets']['tag']['matches'], [])
+        negative = self.snippets('handset OR (other NOT forbidden)')['hits'][0]['snippets']['body']
+        self.assertEqual(self.fragments(negative, hit['fields']['body']), ['handset'])
+        self.assertEqual(self.snippets('title:phone', synonyms=False)['hits'], [])
+        count = self.snippets('phone', limit=0)
+        self.assertEqual(count['hits'], [])
+
+    def test_custom_tokenizer_ranges_and_primary_id_preserve_case(self):
+        fields = [{'name': 'sku', 'type': 'id'}] + [
+            {'name': name, 'tokenizer': tokenizer, 'index': True, 'index_field': True}
+            for name, tokenizer in [('whole', 'full'), ('parts', 'split(xy)'),
+                                    ('chunks', 'xlen(2)'), ('steps', 'xstep(2,2)'), ('manual', 'none')]]
+        self.service.request('PUT', self.base, {'fields': fields})
+        self.put('AbC', {'whole': 'MiXeD Value', 'parts': 'bxyx', 'chunks': '甲😀乙🙂',
+                         'steps': '甲😀乙🙂', 'manual': 'supply',
+                         '_index': {'manual': {'terms': ['supply']}}})
+        wide_id = 'Ⱥ' * 90
+        self.put(wide_id, {}); self.wait()
+        cases = [('whole:"MiXeD Value"', 'whole', 'MiXeD Value'), ('parts:x', 'parts', 'x'),
+                 ('chunks:"甲😀"', 'chunks', '甲😀'), ('steps:"甲😀"', 'steps', '甲😀'),
+                 ('sku:AbC', 'sku', 'AbC')]
+        for query, name, expected in cases:
+            with self.subTest(query=query):
+                hit = self.snippets(query, fields=(name,))['hits'][0]
+                self.assertEqual(self.fragments(hit['snippets'][name], hit['fields'][name]), [expected])
+        supplied = self.snippets('supply', fields=('manual',))['hits'][0]
+        self.assertEqual(supplied['snippets']['manual']['matches'], [])
+        wide = self.snippets('sku:' + wide_id, fields=('sku',))['hits'][0]
+        self.assertEqual(self.fragments(wide['snippets']['sku'], wide_id), [wide_id])
+        self.assertEqual(self.snippets('sku:abc', fields=('sku',))['hits'], [])
+
+    def test_current_dictionary_remains_consistent_through_pending_and_rebuild(self):
+        self.service.request('PUT', self.base + '/dictionary', {'text': '星际蓝鲸号 1000000 nz\n'})
+        self.service.request('POST', self.base + '/rebuild', {'action': 'reset'})
+        self.put('old', {'body': '开始 星际蓝鲸号 结束'}); self.wait()
+        def verify(word, expected_id):
+            hit = self.snippets(word)['hits'][0]
+            self.assertEqual(hit['id'], expected_id)
+            self.assertEqual(self.fragments(hit['snippets']['body'], hit['fields']['body']), [word])
+        verify('星际蓝鲸号', 'old')
+        self.service.request('PUT', self.base + '/dictionary', {'text': '量子云雀号 1000000 nz\n'})
+        verify('星际蓝鲸号', 'old')
+        self.service.request('POST', self.base + '/rebuild', {'action': 'begin'}, 202)
+        self.put('new', {'body': '开始 量子云雀号 结束'}); self.wait(mode='rebuilding')
+        verify('星际蓝鲸号', 'old')
+        self.service.request('POST', self.base + '/rebuild', {'action': 'finish'}, 202); self.wait(mode='normal')
+        verify('量子云雀号', 'new')
+        self.assertEqual(self.snippets('星际蓝鲸号')['hits'], [])
+
+    def test_match_budget_and_response_budget_do_not_poison_queries(self):
+        text = 'needle ' * 600
+        self.put('many', {'body': text}); self.wait()
+        snippet = self.snippets('needle', length=4096)['hits'][0]['snippets']['body']
+        self.assertEqual(len(snippet['text']), 4096)
+        self.assertEqual(len(self.fragments(snippet, text)), 512)
+        self.assertTrue(snippet['matches_truncated'])
+        self.service.request('POST', self.base + '/rebuild', {'action': 'reset'})
+        body = 'a ' * 2048
+        self.service.request('POST', self.base + '/documents',
+                             [{'id': str(i), 'title': body, 'body': body} for i in range(100)], 202); self.wait()
+        result = self.service.request('POST', self.base + '/search',
+                                      {'query': 'a', 'limit': 100, 'snippets': {'fields': ['title', 'body'], 'length': 4096}}, 413)
+        self.assertEqual(result['error']['code'], 'result_too_large')
+        self.assertEqual(len(self.snippets('a', fields=('body',), length=20, limit=1)['hits']), 1)
+
+    def test_source_and_query_term_budgets(self):
+        documents = [{'id': str(i), 'title': 'alpha', 'body': 'z' * 220000} for i in range(20)]
+        for start in range(0, 20, 4):self.service.request('POST', self.base + '/documents', documents[start:start+4], 202)
+        self.wait()
+        result = self.service.request('POST', self.base + '/search',
+                                      {'query': 'alpha', 'limit': 100, 'snippets': {'fields': ['body']}}, 413)
+        self.assertEqual(result['error']['code'], 'snippet_budget_exceeded')
+        self.assertEqual(len(self.snippets('alpha', limit=1)['hits']), 1)
+        until = time.monotonic() + 15
+        counts = []
+        while time.monotonic() < until:
+            counts = self.service.request('POST', self.base + '/hot', {})['items']
+            if counts:break
+            time.sleep(.05)
+        self.assertEqual(counts, [{'text': 'alpha', 'count': 1}])
+        self.service.request('POST', self.base + '/rebuild', {'action': 'reset'})
+        self.put('synonyms', {'title': 'token0000'}); self.wait()
+        synonyms = {f'alias{group}': [f'token{i:04}' for i in range(group * 128, (group + 1) * 128)]
+                    for group in range(32)}
+        self.service.request('POST', self.base + '/synonyms', {'synonyms': synonyms}, 202); self.wait()
+        expanded = ' OR '.join(synonyms)
+        result = self.service.request('POST', self.base + '/search',
+                                      {'query': expanded, 'snippets': {'fields': ['title']}}, 413)
+        self.assertEqual(result['error']['code'], 'snippet_budget_exceeded')
+        self.assertEqual(len(self.query(expanded)['hits']), 1)
+
+    def test_default_word_limits_do_not_borrow_literal_terms_from_other_fields(self):
+        fields = self.service.request('GET', self.base)['fields']
+        next(f for f in fields if f['name'] == 'body')['index_field'] = True
+        fields.append({'name': 'keyword', 'tokenizer': 'full', 'index': True, 'index_field': True})
+        self.service.request('PUT', self.base, {'fields': fields})
+        word = 'q' * 100
+        self.put('literal', {'title': 'alpha', 'body': word, 'keyword': word}); self.wait()
+        self.assertEqual(self.query(filters=[{'field': 'body', 'term': word}])['hits'], [])
+        hit = self.snippets(word, fields=('body', 'keyword'))['hits'][0]
+        self.assertEqual(hit['snippets']['body']['matches'], [])
+        self.assertEqual(self.fragments(hit['snippets']['keyword'], word), [word])
+
+    def test_zero_weight_without_index_positions_and_overlapping_chinese_matches(self):
+        fields = self.service.request('GET', self.base)['fields']
+        body = next(field for field in fields if field['name'] == 'body')
+        body.update(index_field=True, index_pos=False, weight=0)
+        self.service.request('PUT', self.base, {'fields': fields})
+        text = '南京市长江大桥 alpha alpha'
+        self.put('boolean', {'body': text}); self.wait()
+        hit = self.snippets('body:alpha')['hits'][0]
+        self.assertEqual(hit['weight'], 0)
+        self.assertEqual(self.fragments(hit['snippets']['body'], text), ['alpha', 'alpha'])
+        crossing = self.snippets('body:南京 OR body:南京市 OR body:市长')['hits'][0]
+        self.assertEqual(self.fragments(crossing['snippets']['body'], text), ['南京市长'])
+        self.service.request('POST', self.base + '/search',
+                             {'query': 'body:"alpha alpha"', 'snippets': {'fields': ['body']}}, 400)
+
+    def test_last_slot_prefix_does_not_leak_into_shorter_field_prefix(self):
+        fields = [{'name': 'id', 'type': 'id'}] + [
+            {'name': f'f{i}', 'index_field': True} for i in range(1, 256)]
+        self.service.request('PUT', self.base, {'fields': fields})
+        self.put('last', {'f15': 'NEEDLE', 'f255': 'NEEDLE'}); self.wait()
+        for selected, other in [('f255', 'f15'), ('f15', 'f255')]:
+            hit = self.snippets(selected + ':needle', fields=(selected, other))['hits'][0]
+            self.assertEqual(self.fragments(hit['snippets'][selected], 'NEEDLE'), ['NEEDLE'])
+            self.assertEqual(hit['snippets'][other]['matches'], [])
+
+    def test_combined_geo_facets_collapse_diagnostics_and_scores_are_unchanged(self):
+        fields = self.service.request('GET', self.base)['fields'] + [
+            {'name': 'lat', 'type': 'numeric'}, {'name': 'lon', 'type': 'numeric'}]
+        self.service.request('PUT', self.base, {'fields': fields})
+        self.service.request('POST', self.base + '/documents', [
+            {'id': 'far', 'title': 'alpha', 'body': 'prefix alpha', 'lat': 0, 'lon': 2, 'tag': 'G'},
+            {'id': 'near', 'title': 'alpha alpha alpha', 'body': 'alpha', 'lat': 0, 'lon': 1, 'tag': 'G'},
+            {'id': 'other', 'title': 'alpha', 'body': 'alpha beta', 'lat': 1, 'lon': 1, 'tag': 'H'}], 202)
+        self.wait()
+        options = {'sort': {'geo': {'latitude': 'lat', 'longitude': 'lon',
+                                    'origin': {'latitude': 0, 'longitude': 0}}},
+                   'collapse': {'field': 'tag'}, 'facets': {'fields': ['tag'], 'exact': True},
+                   'diagnostics': True, 'match_info': True}
+        plain = self.query('alpha', **options)
+        enhanced = self.snippets('alpha', fields=('title', 'body'), **options)
+        for hit in enhanced['hits']:
+            summaries = hit.pop('snippets')
+            for name, snippet in summaries.items():
+                self.assertTrue(self.fragments(snippet, hit['fields'][name]))
+                self.assertTrue(all(x.lower() == 'alpha' for x in self.fragments(snippet, hit['fields'][name])))
+        self.assertEqual(enhanced, plain)
+        self.assertEqual([h['id'] for h in plain['hits']], ['near', 'other'])
+        self.assertEqual(plain['facets']['checked'], 3)
+
+    def test_validation_and_concurrent_field_scope_length_isolation(self):
+        for option in [None, False, {}, {'fields': []}, {'fields': 'body'}, {'fields': ['body', 'body']},
+                       {'fields': ['unknown']}, {'fields': ['price']}, {'fields': [1]},
+                       {'fields': ['body'], 'length': 0}, {'fields': ['body'], 'length': 4097},
+                       {'fields': ['body'], 'length': True}, {'fields': ['body'], 'format': 'html'}]:
+            with self.subTest(option=option):self.service.request('POST', self.base + '/search', {'snippets': option}, 400)
+        self.put('alpha', {'title': 'alpha', 'body': 'alpha beta'})
+        self.put('beta', {'title': 'beta', 'body': 'alpha beta'}); self.wait()
+        def run(i):
+            word = 'alpha' if i % 2 else 'beta'
+            scoped = i % 3 == 0
+            length = 2 if i % 4 == 0 else 20
+            hits = self.snippets(('title:' if scoped else '') + word, fields=('title', 'body'), length=length)['hits']
+            self.assertEqual({h['id'] for h in hits}, {word} if scoped else {'alpha', 'beta'})
+            for hit in hits:
+                for field, snippet in hit['snippets'].items():
+                    self.assertLessEqual(len(snippet['text']), length)
+                    self.fragments(snippet, hit['fields'][field])
+                if scoped:self.assertEqual(hit['snippets']['body']['matches'], [])
+                else:self.assertTrue(hit['snippets']['body']['matches'])
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:list(pool.map(run, range(32)))
+
+
 class GeographicSorting(unittest.TestCase):
     setUp = Integration.setUp
     status = Integration.status

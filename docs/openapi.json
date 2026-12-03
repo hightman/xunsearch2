@@ -307,6 +307,13 @@
                             "type": "number",
                             "minimum": 0,
                             "description": "启用 geo 排序且坐标有效时返回球面距离，单位米；缺失或越界坐标省略，不返回 null。"
+                          },
+                          "snippets": {
+                            "type": "object",
+                            "additionalProperties": {
+                              "$ref": "#/components/schemas/Snippet"
+                            },
+                            "description": "仅请求 snippets 时返回，按业务字段名映射；缺失/null 原值省略，空字符串返回空摘要。"
                           }
                         }
                       }
@@ -2486,6 +2493,9 @@
             "type": "boolean",
             "default": false,
             "description": "返回查询运算结构、查询词及过滤条件；恢复业务字段名，最多 4096 节点、64 层和 2048 词项。"
+          },
+          "snippets": {
+            "$ref": "#/components/schemas/SnippetOptions"
           }
         },
         "required": [],
@@ -3760,6 +3770,112 @@
             "$ref": "#/components/schemas/GeographicSort"
           }
         ]
+      },
+      "SnippetOptions": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "fields"
+        ],
+        "properties": {
+          "fields": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "uniqueItems": true,
+            "items": {
+              "type": "string"
+            },
+            "description": "1～8 个 string/title/body/id 字段；numeric 不支持。"
+          },
+          "length": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4096,
+            "default": 200,
+            "description": "每字段摘要的最大 Unicode 码点数，不计 UTF-16 代码单元或 UTF-8 字节。"
+          }
+        },
+        "description": "返回原文连续子串和正向词元匹配范围，由调用方渲染。无需 index_pos，不改变查询或原始 fields；缺失/null 字段不生成摘要。"
+      },
+      "SnippetMatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "offset",
+          "length",
+          "char_offset",
+          "char_length"
+        ],
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "相对摘要 text 的 UTF-8 字节起点。"
+          },
+          "length": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "UTF-8 字节长度。"
+          },
+          "char_offset": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "相对摘要 text 的 Unicode 码点起点。"
+          },
+          "char_length": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Unicode 码点长度。"
+          }
+        }
+      },
+      "Snippet": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text",
+          "offset",
+          "char_offset",
+          "matches",
+          "more_before",
+          "more_after",
+          "matches_truncated"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "原始字段连续子串，不插入 HTML 或省略号，不改写已有文本。"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "相对原始字段的 UTF-8 字节起点。"
+          },
+          "char_offset": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "相对原始字段的 Unicode 码点起点。"
+          },
+          "matches": {
+            "type": "array",
+            "maxItems": 512,
+            "items": {
+              "$ref": "#/components/schemas/SnippetMatch"
+            },
+            "description": "相对摘要的有序、不重叠范围；重叠词元合并，窗口边缘的范围只保留可见部分。"
+          },
+          "more_before": {
+            "type": "boolean"
+          },
+          "more_after": {
+            "type": "boolean"
+          },
+          "matches_truncated": {
+            "type": "boolean",
+            "description": "摘要内范围超过 512 个时截断；范围之外的原文不因此丢弃。"
+          }
+        }
       }
     }
   },

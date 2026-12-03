@@ -11,6 +11,7 @@
 #include "pinyin.hpp"
 #include "facets.hpp"
 #include "search_options.hpp"
+#include "snippets.hpp"
 #include <xapian.h>
 #include <sys/file.h>
 #include <fcntl.h>
@@ -825,8 +826,9 @@ int publish_index(const fs::path &root, const std::string &project, const std::s
 }
 json search(const fs::path &root, const std::string &project, const json &schema,
             const json &databases, const json &body, std::string *log_text) {
-    keys(body, {"query", "limit", "offset", "filters", "sort", "synonyms", "synonym_weight",
-                "collapse", "facets", "default_op", "sort_mode", "match_info", "diagnostics"});
+    keys(body,
+         {"query", "limit", "offset", "filters", "sort", "synonyms", "synonym_weight", "collapse",
+          "facets", "default_op", "sort_mode", "match_info", "diagnostics", "snippets"});
     SynonymOptions synonyms(body);
     std::string text = body.value("query", std::string());
     require(text.size() <= 4096, "query exceeds 4096 bytes");
@@ -869,6 +871,9 @@ json search(const fs::path &root, const std::string &project, const json &schema
                                        : qp.parse_query(input.text, synonyms.flags());
     check_positions(query, *plan);
     const auto text_query = query;
+    std::unique_ptr<Snippets> snippets;
+    if (body.contains("snippets"))
+        snippets = std::make_unique<Snippets>(body["snippets"], *plan, text_query, qp);
     if (body.contains("filters")) {
         require(body["filters"].is_array() && body["filters"].size() <= 32,
                 "filters must contain at most 32 conditions");
@@ -960,6 +965,8 @@ json search(const fs::path &root, const std::string &project, const json &schema
         if (options.geography)
             if (const auto distance = options.geography->distance(document))
                 hit["distance"] = *distance;
+        if (snippets)
+            hit["snippets"] = snippets->for_hit(hit["fields"]);
         if (options.match_info)
             hit["match"] = matching_info(enquire, it, *plan);
         if (collapse_field)
@@ -1042,7 +1049,7 @@ json search(const fs::path &root, const std::string &project, const json &schema
         result["geo"] = options.geography->configuration;
         result["geo"]["unit"] = "m";
     }
-    if (facets || options.diagnostics || options.match_info || options.geography) {
+    if (facets || options.diagnostics || options.match_info || options.geography || snippets) {
         if (result.dump().size() > 4 * 1024 * 1024)
             throw Error(413, "result_too_large",
                         "Result exceeds 4 MiB; reduce hits, facets or diagnostics");

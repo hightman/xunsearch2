@@ -281,6 +281,27 @@ curl -X DELETE http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code>
 <p>expression 用 op/args 表示布尔、短语、同义词等节点；词项节点另有查询位置 position 和查询内频次 wqf。它用于查看结构，不是可重新提交的查询或完整评分参数序列化，倍率及距离窗口等参数不全部展开。最多 4096 个节点、64 层及 2048 个去重词，达到预算时 truncated=true。</p>
 <p>match_info 默认关闭，开启后每条命中增加 match：percent 是 Xapian 的 0～100 匹配百分比，与相关性权重有关，不能解释为概率或保证首条总为 100；terms 仅列查询中确实出现在该文档中的词，可包含同义词目标和过滤词。每条最多 256 项，truncated 表示是否省略余项。该信息不提供词在原文中的位置或高亮片段。可与字段排序、collapse 及 facets 一起使用，关闭时不增加这些逐条开销。</p>
 <p>diagnostics 和 match_info 都受整体 4 MiB 响应限制；超出时减少返回篇数或关闭额外信息。limit=0 可查看查询诊断，纯计数请求仍不记搜索日志。</p>
+<h3 id="snippets">纯文本摘要与命中范围</h3>
+<p class="api-row"><a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a></p>
+<pre><code>{"query":"南京","snippets":{"fields":["title","body"],"length":200}}</code></pre>
+<p>snippets 是可选结果设置，不改变命中、评分、排序、filters 或原始 fields。fields 选择 1～8 个不重复的 string/title/body/id 字段，不接受 numeric；length 默认 200，范围 1～4096，表示每字段最多返回多少 <strong>Unicode 码点</strong>。无需 index_pos=true：这些位置从原值重新定位，不是 Xapian posting 的位置序号。</p>
+<p>每条命中增加 snippets，以字段名为键。摘要选择命中较集中的连续上下文；无可定位命中时取开头。text 始终是原始字段的连续子串，不插入 HTML 标记或省略号，也不自动剥离原文已有的 HTML 字样。more_before/more_after 表示两侧是否还有原文，调用方自行决定如何展示省略提示。缺失/null 字段省略；空字符串返回空 text、空 matches。</p>
+<p>例如原值为 <code>😀南京旅行指南</code>，查询“南京”并设置 length=5，可得到：</p>
+<pre><code>{"text":"😀南京旅行","offset":0,"char_offset":0,
+ "matches":[{"offset":4,"length":6,"char_offset":1,"char_length":2}],
+ "more_before":false,"more_after":true,"matches_truncated":false}</code></pre>
+<div class="table-wrap"><table><thead><tr><th>位置属性</th><th>参照范围与单位</th></tr></thead><tbody>
+<tr><td>摘要 offset / char_offset</td><td>相对完整原始字段的起点，分别为 UTF-8 字节 / Unicode 码点。</td></tr>
+<tr><td>matches[].offset / length</td><td>相对摘要 text 的 UTF-8 字节起点 / 长度。</td></tr>
+<tr><td>matches[].char_offset / char_length</td><td>相对摘要 text 的 Unicode 码点起点 / 长度。</td></tr>
+</tbody></table></div>
+<p>所有起点从 0 开始。JavaScript 的字符串索引按 UTF-16 代码单元，不能直接拿 char_offset 调用 slice；可先用 <code>Array.from(text)</code> 得到码点数组再切片。范围按起点排序且不重叠；交叉/重叠词元合并，摘要边缘只保留命中的可见部分，文本不会切断 UTF-8 字符。</p>
+<h4>字段分词、同义词及词典</h4>
+<p>定位使用字段自身的分词规则：default 使用当前在线项目词典处理汉字，其余文字保持 Xapian 原生分词边界；full/split/xlen/xstep 与写入、字段查询共享规则和原文跨度。普通词统一小写匹配但返回原始大小写，id 保持精确大小写。none 不产生可定位词元；补充索引命中若没有可对应的原值词元，不凭空生成位置，_index 的未存原文也不作为摘要内容返回。</p>
+<p>只定位查询中的正向词元，包含实际同义词目标；排除词和 filters 不参与标记，字段限定词只作用于对应字段，无字段词仅作用于启用 index 的字段。这是词元位置展示，不是对整个布尔分支或短语窗口的逐条证明。index_pos 仍控制能否执行短语/NEAR 查询，摘要不会绕过该限制。</p>
+<p>词典上传副本不改变在线摘要；reset/rebuild 激活后随在线索引一起切换，构建期间旧查询仍用旧生效词典。字段定义修改仍按重置契约处理。可与地理排序、collapse、Facets、diagnostics 和 match_info 一起使用；limit=0 不生成逐条摘要。</p>
+<h4>开销与预算</h4>
+<p>未设置 snippets 时不进行摘要处理。每请求最多扫描 4 MiB 选中字段的原文，解析查询最多 8192 个节点、64 层、4096 个不同词项；超出返回 413/snippet_budget_exceeded，应减少字段、返回篇数或查询扩展。每字段最多返回 512 个范围，超出时 matches_truncated=true。摘要与原值共同受整体 4 MiB 响应预算限制，超出返回 413/result_too_large，可缩短 length 或减小 limit。</p>
 <h3>按字段折叠重复类别</h3>
 <p class="api-row"><a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a></p>
 <pre><code>{"query":"手机","collapse":{"field":"category","max":1},"sort":{"field":"price","order":"asc"}}</code></pre>
@@ -531,7 +552,7 @@ xunsearch2: importer catalog/db    # 指定项目、内部库的索引写入</co
 <p>为避免文件删除后 inode 复用误认身份，最多为 128 个最近项目保留只读元数据身份描述符，不保留 SQLite 连接；这不是项目数量限制。未保留或无法可靠验证身份的快照不能用于故障回退。快照仅属于当前协调进程。重启后若坏项目无法读取，或同名目录/元数据被替换而占用未知，新增队列操作返回 <code>503/write_budget_unknown</code>；健康项目的已有数据查询与存活接口不因此停止。应修复该项目的元数据及权限，或将其整个项目目录移出 projects 后再提交；不要修改内部计数来绕过限制。项目从目录发现中消失后不再计入预算，旧身份快照会回收。已有异步任务的处理仍以各项目自身健康状态为准。</p>
 <p>上述字节预算是逻辑内容预算，不是进程 RSS 上限。JSON 解析、Xapian、词典、线程栈和网络缓冲还会使用额外内存。</p>
 <h3>尚未实现的主要能力</h3>
-<p>多值数组；高亮/摘要、查询加权与结构化组合；持久请求幂等键与每查询硬超时。</p>
+<p>多值数组；查询加权与结构化组合；持久请求幂等键与每查询硬超时。</p>
 <p>字段支持 id/string/numeric/title/body；index 与 index_field 独立，tokenizer、index_pos、weight、sortable 分别控制相应能力。摘要截取、任意自定义 tokenizer 和正则切词尚未实现。</p>
 <p>已完成本机功能、并发与恢复测试，但尚未验证生产规模、Linux 长期负载、真实断电和各类文件系统故障。实际部署容量需要用自己的文档、查询和硬件测量。</p>
 </section>
