@@ -476,6 +476,7 @@ apple NOT green                → apple</code></pre>
 <div class="table-wrap"><table><thead><tr><th>组件</th><th>默认配置</th><th>负责什么</th></tr></thead><tbody>
 <tr><td>master</td><td>1 个进程</td><td>创建 TCP/Unix 监听资源、启动和监督子进程；不解析 HTTP 业务，也不写项目队列。</td></tr>
 <tr><td>HTTP worker</td><td>2 个进程</td><td>共用 HTTP 监听 socket，由操作系统分配被接受的连接；每个进程有自己的 libevent 事件循环和线程池。</td></tr>
+<tr><td>退役 HTTP worker</td><td>常态 0 个，最多 workers 个</td><td>停止新请求，限时完成已有请求；master 补充新 worker，旧进程排空即退出，默认 30 秒后强制回收。</td></tr>
 <tr><td>查询线程池</td><td>每 worker 4 线程</td><td>执行查询和读取。默认跨 worker 最多同时执行约 8 个查询类任务，更多请求进入有界队列；不等于只能维持 8 个网络连接。</td></tr>
 <tr><td>IPC 转发线程池</td><td>每 worker 2 线程</td><td>把配置/写入变更转交协调进程并等待结果，不阻塞 HTTP 事件循环。</td></tr>
 <tr><td>coordinator</td><td>1 个进程、1 个 SQLite 写线程</td><td>串行决定变更顺序，持久化 schema、状态与队列；调度 importer，接收提交/失败报告；另有独立文件回收线程，等待项目锁不占用调度线程。</td></tr>
@@ -484,6 +485,27 @@ apple NOT green                → apple</code></pre>
 </tbody></table></div>
 <h3>为什么查询和写入不会互相堵住入口</h3>
 <p>HTTP worker 解析完请求后按操作分流：查询在线程池读取索引；变更由 IPC 线程池转交协调进程。master 不做七层路由，客户端也不需要选择查询端口或写入端口。事件循环管理高并发连接，计算并发由进程数和线程数决定，满载通过有界队列与 503 背压控制。</p>
+<h3 id="query-deadlines">查询超时与 worker 平滑退役</h3>
+<p>查询请求进入线程池时开始计算总时限，覆盖排队、计算及发送前的结果版本校验；HTTP 正文接收和响应网络传输另受 I/O 规则约束。GET 读取及 search/tokenize/hot/suggest/related/correct 使用查询线程池。到期且尚未开始发送响应时返回 <code>504/query_timeout</code>，不再发送迟到业务结果、不记入成功搜索日志；已过期的排队任务不会继续执行查询。客户端已经断开则放弃响应。</p>
+<p>超时先设置请求级取消标记，在服务自有的查询阶段、结果遍历、摘要和分类回调等安全位置检查，正常展开 C++ 栈并释放资源；不向未知的 Xapian/scws2 内部调用发出 pthread_cancel 或异步强杀线程。线程在底层调用中尚未返回时可能仍被占用，但其他查询线程继续服务，队列和字节预算保持有界。原生 set_time_limit 不被当作计算硬截止。</p>
+<p>master 独立读取匿名共享内存中每个查询线程的单调时钟截止时间，常规约每 100 ms 检查。超过请求时限及取消等待期仍在执行时，才触发 worker 退役：</p>
+<ol>
+<li>标记旧 worker 停止受理新请求：关闭其监听副本，keep-alive 或缓冲连接上的新请求返回 503 并带 Connection: close。</li>
+<li>master 立即安排同编号的新 worker，继续共用 HTTP 入口；已有连接不会迁移到新进程。新进程启动失败会退避重试，旧进程的退役截止时间不因此延长。</li>
+<li>旧 worker 继续处理已受理任务及内部结果校验，已有响应继续发送；新完成的响应带 Connection: close。请求、计算及输出全部排空就提前退出，不必等满退役时间。</li>
+<li>默认从标记退役起最多等 30 秒；届时仍未退出，由 master 用 SIGKILL 回收。即使旧进程事件循环或线程卡住、被 SIGSTOP 暂停，也不依赖它自行退出。替补启动的等待过程也会检查旧进程截止时间。</li>
+</ol>
+<p>同一时刻退役 worker 最多为配置的 workers 数量，因此正常与退役 HTTP worker 合计最多 2 × workers；达到上限时暂缓下一次替补轮换，超时响应及有界排队继续生效，避免连续慢查询无限增加进程。普通超时若在取消等待期内收尾，不触发退役。</p>
+<div class="table-wrap"><table><thead><tr><th>启动参数</th><th>默认值</th><th>范围与含义</th></tr></thead><tbody>
+<tr><td>--query-timeout-ms</td><td>60000 ms</td><td>0～3600000；请求时限，0 关闭自动查询超时及其失控监测。</td></tr>
+<tr><td>--query-cancel-grace-ms</td><td>5000 ms</td><td>0～600000；请求到期后，仍在运行的计算可以正常收尾的等待期。</td></tr>
+<tr><td>--worker-drain-ms</td><td>30000 ms</td><td>1～600000；从标记退役开始到 master 强制回收的最长等待期，不是从查询开始计时。</td></tr>
+</tbody></table></div>
+<pre><code>./build/xunsearch2 --data ./data --query-timeout-ms 60000 \
+  --query-cancel-grace-ms 5000 --worker-drain-ms 30000</code></pre>
+<p>processes.json 的 workers 列出当前受理请求的进程，draining_workers 单独列出退役进程；后者标题带 draining。运维时可向 workers 中某个 HTTP worker 的 PID 发送 SIGUSR1，请求同样的平滑替换；不向 master 发送该信号。</p>
+<p>强制回收仅针对 HTTP 查询 worker，协调进程与 importer 继续运行。查询 worker 对业务元数据及索引只读；项目和索引读锁由该进程独立打开的文件描述符持有，退出后由内核关闭释放。分词模板等普通互斥锁是进程内状态，不留下半个线程供同进程继续使用；master 共享监测区只使用无锁原子变量。</p>
+<p>30 秒排空是保护正常在途请求的机会，不保证任意慢请求或慢客户端都能完成；最终强制回收会断开尚未结束的连接，事件循环失控时也可能无法先返回 JSON 超时。已由协调进程持久接受的写入不因连接断开撤销，结果未知时不要盲目重放。巡检与进程终止依赖操作系统调度；内核不可中断 I/O 等故障不能承诺严格的毫秒级回收。</p>
 <h3>写入恢复与重建读锁</h3>
 <p>SQLite 使用 WAL 与 FULL 同步，在支持的平台启用 fullfsync。importer 将索引修改与 <code>xs.applied</code> 检查点放在同一 Xapian 事务中；崩溃恢复时跳过已经提交的操作，再由协调进程回收已确认队列。HTTP worker 和 importer 只读 SQLite，业务 SQLite 写入集中在协调进程。每次 importer 取得排他写锁后，通过协调进程登记独立运行标识；进度、发布与失败报告仅对当前运行有效，迟到的旧报告不会封锁或确认新任务。reset/retry 同时更新内部版本使旧任务失效。</p>
 <p>重建切换和目录回收使用项目内的 publish.lock 与索引代次读者锁；一个项目持锁不会阻塞其他项目的查询或调度，独立回收线程按项目等待，不占用 importer 调度线程。查询固定住自己读取的那一代索引，切换后旧目录等读者结束再删除；进程退出时操作系统会释放文件锁。服务异常退出后，未完成持久队列在重启时继续处理。</p>
@@ -496,7 +518,7 @@ apple NOT green                → apple</code></pre>
 <pre><code>cmake -S . -B build -DXAPIAN_ROOT=/usr/local/xapian2 -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j4
 ./build/xunsearch2 --data ./data</code></pre>
-<p>需要 C++17、CMake 3.20+、pkg-config、libevent 2.1+、SQLite3、xapian-scws2 和提供 scws2_clone 的 scws2 核心。XAPIAN_ROOT 指向安装前缀，不是源码目录；需要时使用 <code>-DSCWS2_ROOT=/path/to/scws2</code>。运行时 Xapian 和本服务必须加载相同的 scws2 库。</p>
+<p>需要 C++17、CMake 3.20+、pkg-config、libevent 2.1+、SQLite3、OpenSSL Crypto 3.0+、启用 scws2/inmemory 的 xapian-scws2 和提供 scws2_clone 的 scws2 核心。XAPIAN_ROOT 指向安装前缀，不是源码目录；需要时使用 <code>-DSCWS2_ROOT=/path/to/scws2</code>。运行时 Xapian 和本服务必须加载相同的 scws2 库。</p>
 <p>默认监听 127.0.0.1:8380；可用 <code>--host</code>、<code>--port</code> 更改。<code>--workers</code>、<code>--query-threads</code>、<code>--control-threads</code>、<code>--queue-capacity</code>、<code>--importers</code> 调整并发资源，完整参数见 <code>--help</code>。提高线程数不代表吞吐必然线性提高，应结合 CPU、内存和磁盘实际负载调整。</p>
 <p>帮助、Swagger UI、JS/CSS 与 OpenAPI 都随二进制内嵌，构建和部署不需要从 CDN 下载文档资源。SIGTERM/SIGINT 会先排空 HTTP worker，再停止协调进程和 importer。</p>
 <h3>识别服务进程</h3>
@@ -518,7 +540,7 @@ xunsearch2: importer catalog/db    # 指定项目、内部库的索引写入</co
 <p>数量范围为 1～5000000，容量范围为 1～67108864 字节，idle 为 0～3600000 ms，max-wait 为 1～3600000 ms；四项独立，较小的 max-wait 可以先于 idle 生效。例：<code>./build/xunsearch2 --data ./data --import-idle-ms 2000 --import-max-wait-ms 8000</code>。每个逻辑库独立计算，不把不同项目的文档量凑成一个触发批次。</p>
 <p>init、重建发布/取消等控制操作会推动前序队列，不受普通批量阈值拖延，也不会跳过前面的文档写入。HTTP 正文必须完整接收、整批校验并提交 SQLite 后才返回 202，importer 不读取半条请求。导入期间新提交继续追加；只回收已确认序号，不清空后续队列。入队时间持久保存，重启不重新计算等待起点；系统时钟回拨时提前放行已提交队列，避免无限等待。</p>
 <p><a href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">GET /projects/{project}/status</a> 返回 pending.operations/documents/bytes、oldest_age_ms、idle_ms 和 import_trigger。eligible 表示当前满足阈值；reason 为 documents、bytes、idle、max_wait、control 或 clock_adjustment，未满足时为空，有导入错误时为 blocked。即使 eligible=true，仍可能等待当前 importer 退出或全局名额。</p>
-<p><code>processes.json</code> 记录 master、协调进程和 HTTP worker 的 PID，importer 可通过父子进程关系及标题识别。协调进程退出后，importer 在文档处理和提交前检查父进程并停止，重启由持久队列恢复。</p>
+<p><code>processes.json</code> 记录 master、协调进程、受理中的 workers 及 draining_workers 的 PID，importer 可通过父子进程关系及标题识别。协调进程退出后，importer 在文档处理和提交前检查父进程并停止，重启由持久队列恢复。</p>
 <h3>重置时的在途请求</h3>
 <p>HTTP 请求在首批输入字节到达时记录内部版本边界。字段变更重置、手动 reset 或同名项目重新创建后，在此前开始接收的文档写入、搜索等数据请求返回 <code>409/project_changed</code>；即使正文尚未接收完整或仍在线程池中等待，也不会改用新字段解释旧请求。调用方应读取当前项目字段后重新提交，不自动重放写入。其他项目的变更不会使本项目请求失效，空闲 keepalive 连接在重置后可以正常发起新请求。</p>
 <p>查询计算结束后核对项目实例和字段版本；结果尚未交给 HTTP 发送时再次检查发布状态。重置期间仅推迟该项目的待发结果，版本已变更时返回 409；校验在线程池执行，事件循环只尝试非阻塞文件锁。已经交给网络发送的数据无法撤回。该机制不要求客户端提供版本参数或 If-Match。</p>
@@ -582,7 +604,7 @@ python3 tools/xs-backup.py restore --backup /backup/xs-saved --data ./restored-d
 <section id="limits"><h2><small>17</small>运行限制</h2>
 <h3>当前运行预算</h3>
 <div class="table-wrap"><table><thead><tr><th>项目</th><th>当前值</th><th>范围</th></tr></thead><tbody>
-<tr><td>请求体 / 请求头</td><td>1 MiB / 16 KiB</td><td>单次 HTTP 请求。</td></tr><tr><td>响应体</td><td>4 MiB</td><td>单次 HTTP 响应；命中字段过大时减小 limit 或将不需返回的原值改为 null 并通过 _index 提供索引。</td></tr><tr><td>query / filters</td><td>4096 字节 / 最多 32 个条件</td><td>单次查询。</td></tr><tr><td>分页</td><td>limit ≤ 100，offset ≤ 10000</td><td>单次查询。</td></tr><tr><td>批量文档</td><td>1～500 篇，并受 1 MiB 请求体限制</td><td>一次 POST 数组。</td></tr><tr><td>排队输入</td><td>每线程池 16 MiB，加任务数容量限制</td><td>每个 HTTP worker 的各线程池；默认 capacity 256。</td></tr><tr><td>在途响应</td><td>32 MiB，大响应达到预算时背压</td><td>每个 HTTP worker；小型写入确认保留真实接收状态。</td></tr><tr><td>持久队列</td><td>10000 个操作 / 64 MiB 逻辑内容</td><td>整个服务共享；一批文档占一个队列操作，不是每篇一个。</td></tr><tr><td>HTTP I/O 超时</td><td>30 秒</td><td>网络 I/O，不是查询计算硬超时。</td></tr>
+<tr><td>请求体 / 请求头</td><td>1 MiB / 16 KiB</td><td>单次 HTTP 请求。</td></tr><tr><td>响应体</td><td>4 MiB</td><td>单次 HTTP 响应；命中字段过大时减小 limit 或将不需返回的原值改为 null 并通过 _index 提供索引。</td></tr><tr><td>query / filters</td><td>4096 字节 / 最多 32 个条件</td><td>单次查询。</td></tr><tr><td>分页</td><td>limit ≤ 100，offset ≤ 10000</td><td>单次查询。</td></tr><tr><td>批量文档</td><td>1～500 篇，并受 1 MiB 请求体限制</td><td>一次 POST 数组。</td></tr><tr><td>排队输入</td><td>每线程池 16 MiB，加任务数容量限制</td><td>每个 HTTP worker 的各线程池；默认 capacity 256。</td></tr><tr><td>在途响应</td><td>32 MiB，大响应达到预算时背压</td><td>每个 HTTP worker；小型写入确认保留真实接收状态。</td></tr><tr><td>持久队列</td><td>10000 个操作 / 64 MiB 逻辑内容</td><td>整个服务共享；一批文档占一个队列操作，不是每篇一个。</td></tr><tr><td>HTTP I/O 超时</td><td>30 秒</td><td>网络 I/O，与查询请求时限分开。</td></tr><tr><td>查询请求 / 取消等待 / 退役排空</td><td>60 秒 / 5 秒 / 30 秒</td><td>依次处理请求到期、计算未收尾和进程保险；均可通过启动参数调整，详见查询超时章节。</td></tr>
 </tbody></table></div>
 <h3>某个项目的元数据不可读时</h3>
 <p>持久队列的 10000 条和 64 MiB 是全服务共享预算，不按项目倍增。协调进程在启动及事务中观察各项目占用，提交前预留新占用，成功提交后校准；内存快照不保存文档，也不新增集中式配置目录。导入确认、reset 等删除队列后会同步释放预算。</p>

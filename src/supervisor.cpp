@@ -25,6 +25,9 @@ void stop_master(int) {
 struct Child {
     bool coordinator;
     int slot;
+    int watch = -1;
+    bool retiring = false, kill_sent = false;
+    std::uint64_t retire_deadline = 0;
 };
 struct Master {
     Config config;
@@ -94,11 +97,15 @@ struct Master {
     }
     void registry() noexcept {
         try {
-            json state = {
-                {"master", getpid()}, {"coordinator", nullptr}, {"workers", json::array()}};
+            json state = {{"master", getpid()},
+                          {"coordinator", nullptr},
+                          {"workers", json::array()},
+                          {"draining_workers", json::array()}};
             for (const auto &child : children)
                 if (child.second.coordinator)
                     state["coordinator"] = child.first;
+                else if (child.second.retiring)
+                    state["draining_workers"].push_back(child.first);
                 else
                     state["workers"].push_back(child.first);
             auto path = config.root / "processes.json.tmp";
@@ -114,7 +121,36 @@ struct Master {
             std::cerr << "process registry: " << e.what() << '\n';
         }
     }
+    void expire_draining() {
+        const auto now = monotonic_ms();
+        for (auto &entry : children) {
+            auto &role = entry.second;
+            if (!role.retiring || role.kill_sent || now < role.retire_deadline)
+                continue;
+            std::cerr << "draining HTTP worker deadline expired; killing (PID:" << entry.first
+                      << ")\n";
+            kill(-entry.first, SIGKILL);
+            role.kill_sent = true;
+        }
+    }
     void start(Child role) {
+        if (!role.coordinator) {
+            bool used[Runtime::worker_watch_count]{};
+            for (const auto &child : children)
+                if (child.second.watch >= 0)
+                    used[child.second.watch] = true;
+            role.watch = -1;
+            for (unsigned i = 0; i < Runtime::worker_watch_count; ++i)
+                if (!used[i]) {
+                    role.watch = static_cast<int>(i);
+                    break;
+                }
+            if (role.watch < 0)
+                throw std::runtime_error("HTTP worker watch capacity exhausted");
+            role.retiring = role.kill_sent = false;
+            role.retire_deadline = 0;
+            config.runtime->reset_worker(role.watch);
+        }
         int ready[2];
         if (pipe(ready) < 0)
             throw std::runtime_error("Cannot create startup pipe");
@@ -136,6 +172,8 @@ struct Master {
             Config child = config;
             child.coordinator = role.coordinator;
             child.supervisor_pid = parent;
+            child.worker_watch = role.watch;
+            child.worker_slot = role.slot;
             int result = 1;
             try {
                 set_process_title(role.coordinator
@@ -162,6 +200,7 @@ struct Master {
         const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(12);
         bool success = false;
         while (!stopping && std::chrono::steady_clock::now() < end) {
+            expire_draining(); // Enforce old-worker deadlines even during replacement startup.
             pollfd item{ready[0], POLLIN, 0};
             int result = poll(&item, 1, 100);
             if (result < 0 && errno == EINTR)
@@ -254,11 +293,41 @@ struct Master {
                 auto old = it->first;
                 it = children.erase(it);
                 kill(-old, SIGKILL);
+                if (role.retiring) {
+                    std::cerr << "draining HTTP worker exited (PID:" << old << ")\n";
+                    registry();
+                    continue;
+                }
                 std::cerr << (role.coordinator ? "coordinator" : "HTTP worker")
                           << " exited; restarting\n";
                 registry();
                 restarts.push_back(
                     {role, std::chrono::steady_clock::now() + std::chrono::milliseconds(100), 0});
+            }
+            auto draining = std::count_if(children.begin(), children.end(),
+                                          [](const auto &child) { return child.second.retiring; });
+            const auto now = monotonic_ms();
+            expire_draining();
+            for (auto &entry : children) {
+                auto &role = entry.second;
+                if (role.coordinator)
+                    continue;
+                if (role.retiring) {
+                    continue;
+                }
+                if (draining >= config.workers)
+                    continue; // Bound retired processes; do not multiply stuck workers.
+                if (config.runtime->retirement(role.watch) != 1 &&
+                    !config.runtime->worker_overdue(role.watch, now))
+                    continue;
+                role.retiring = true;
+                role.retire_deadline = now + config.worker_drain_ms;
+                config.runtime->retire_worker(role.watch, 2);
+                ++draining;
+                std::cerr << "HTTP worker retiring; replacement scheduled (PID:" << entry.first
+                          << ", DRAIN_MS:" << config.worker_drain_ms << ")\n";
+                restarts.push_back({{false, role.slot}, std::chrono::steady_clock::now(), 0});
+                registry();
             }
             for (auto it = restarts.begin(); it != restarts.end() && !stopping;) {
                 if (it->due > std::chrono::steady_clock::now()) {

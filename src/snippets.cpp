@@ -1,5 +1,6 @@
 #include "snippets.hpp"
 #include "scws_context.hpp"
+#include "runtime.hpp"
 #include <algorithm>
 #include <functional>
 
@@ -175,6 +176,7 @@ const Xapian::MSet &Snippets::latin_model(FieldContext &field) {
     return *field.latin_matches;
 }
 json Snippets::generate(FieldContext &context, const std::string &text) {
+    query_checkpoint();
     scanned_ += text.size();
     if (scanned_ > 4 * 1024 * 1024)
         throw Error(413, "snippet_budget_exceeded",
@@ -195,6 +197,7 @@ json Snippets::generate(FieldContext &context, const std::string &text) {
         }
     } else if (!context.words.empty()) {
         for (std::size_t start = 0; start + 1 < chars.size();) {
+            query_checkpoint();
             const bool chinese = han(*Xapian::Utf8Iterator(text.data() + chars[start]));
             std::size_t stop = start + 1;
             while (stop + 1 < chars.size() &&

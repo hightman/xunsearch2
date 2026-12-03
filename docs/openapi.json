@@ -36,6 +36,16 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -185,6 +195,16 @@
           },
           "default": {
             "description": "Request, conflict, authorization, capacity or index error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
             "content": {
               "application/json": {
                 "schema": {
@@ -401,6 +421,16 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "requestBody": {
@@ -490,6 +520,16 @@
           },
           "default": {
             "description": "Request, conflict, authorization, capacity or index error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
             "content": {
               "application/json": {
                 "schema": {
@@ -695,6 +735,16 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -864,6 +914,16 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -896,6 +956,16 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -917,6 +987,16 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -935,6 +1015,16 @@
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -1225,6 +1315,16 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "description": ""
@@ -1431,6 +1531,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SynonymEntry"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -1675,6 +1785,16 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       },
@@ -1810,6 +1930,16 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -1846,6 +1976,16 @@
           },
           "default": {
             "description": "参数、权限、项目版本、词典或容量错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
             "content": {
               "application/json": {
                 "schema": {
@@ -1920,6 +2060,16 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -1945,6 +2095,16 @@
           },
           "default": {
             "description": "参数、权限、项目或索引错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
             "content": {
               "application/json": {
                 "schema": {
@@ -2009,6 +2169,16 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -2059,6 +2229,16 @@
           },
           "default": {
             "description": "参数、权限、项目或索引错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
             "content": {
               "application/json": {
                 "schema": {
@@ -2123,6 +2303,16 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -2158,6 +2348,16 @@
           },
           "default": {
             "description": "参数、权限、项目或索引错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "查询请求超过服务端总时限（默认 60000 ms，包含排队、计算及结果版本校验）。返回 query_timeout；不返回迟到业务结果，不记为成功搜索。底层计算未收尾时有取消等待及 worker 限时排空保险，详见 /docs/#query-deadlines。",
             "content": {
               "application/json": {
                 "schema": {

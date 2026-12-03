@@ -19,12 +19,14 @@ class Pool {
     std::size_t bytes_ = 0, capacity_;
     std::size_t running_ = 0;
     bool stopping_ = false;
+    inline static thread_local unsigned thread_index_ = 0;
 
   public:
     Pool(int threads, int capacity) : capacity_(capacity) {
         try {
             for (int i = 0; i < threads; ++i)
-                threads_.emplace_back([this] {
+                threads_.emplace_back([this, i] {
+                    thread_index_ = static_cast<unsigned>(i);
                     while (true) {
                         Task task;
                         {
@@ -52,6 +54,7 @@ class Pool {
         }
     }
     ~Pool() { join(); }
+    static unsigned thread_index() { return thread_index_; }
     void join() {
         stop();
         for (auto &t : threads_)

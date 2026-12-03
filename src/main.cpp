@@ -95,6 +95,7 @@ int main(int argc, char **argv) {
                 std::cout
                     << "xunsearch2 [--data DIR] [--host IPv4] [--port PORT] [--query-threads N] "
                        "[--workers N] [--control-threads N] [--queue-capacity N] [--importers "
+                       "N] [--query-timeout-ms N] [--query-cancel-grace-ms N] [--worker-drain-ms "
                        "N] [--import-documents N] [--import-bytes N] [--import-idle-ms N] "
                        "[--import-max-wait-ms N] [--candidate-update-seconds N] "
                        "[--candidate-full-seconds N] [--log-flush-seconds N] [--log-retention-days "
@@ -106,7 +107,8 @@ int main(int argc, char **argv) {
                        "./data; import documents 1000, bytes 1048576, idle 1000 ms, max wait 5000 "
                        "ms; archive documents 100000, bytes 268435456 (0 disables "
                        "criterion); log flush 60 seconds, retention 30 days (local "
-                       "timezone)\nOptional "
+                       "timezone); query deadline 60000 ms (0 disables), cancellation grace "
+                       "5000 ms, retiring worker drain 30000 ms\nOptional "
                        "environment: XS_ADMIN_USER and XS_ADMIN_PASSWORD (both required)\n";
                 return 0;
             }
@@ -131,6 +133,12 @@ int main(int argc, char **argv) {
                 config.control_threads = option_number(value, 1, 16);
             else if (arg == "--queue-capacity")
                 config.capacity = option_number(value, 1, 4096);
+            else if (arg == "--query-timeout-ms")
+                config.query_timeout_ms = option_number(value, 0, 3600000);
+            else if (arg == "--query-cancel-grace-ms")
+                config.query_cancel_grace_ms = option_number(value, 0, 600000);
+            else if (arg == "--worker-drain-ms")
+                config.worker_drain_ms = option_number(value, 1, 600000);
             else if (arg == "--importers")
                 config.importers = option_number(value, 1, 32);
             else if (arg == "--import-documents")
@@ -180,9 +188,11 @@ int main(int argc, char **argv) {
         if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB) != 0)
             throw std::runtime_error("Data directory is already in use or cannot be locked");
         if (xs::fs::exists(config.root / ".restore-incomplete"))
-            throw std::runtime_error("Data restore is incomplete; restore again into a new directory");
+            throw std::runtime_error(
+                "Data restore is incomplete; restore again into a new directory");
         if (xs::fs::exists(config.root / "backup-manifest.json"))
-            throw std::runtime_error("This is a backup; restore it into a new data directory first");
+            throw std::runtime_error(
+                "This is a backup; restore it into a new data directory first");
         int result = xs::run_master(config, lock);
         close(lock);
         return result;

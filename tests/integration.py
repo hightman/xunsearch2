@@ -1955,6 +1955,216 @@ class GeographicSorting(unittest.TestCase):
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:list(pool.map(query, range(32)))
 
 
+class QueryDeadlines(unittest.TestCase):
+    def start(self, timeout=300, grace=1000, drain=1500, threads=2):
+        self.temp = tempfile.TemporaryDirectory(prefix='xs2-deadlines-')
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.service = Service(self.root, '--workers', '1', '--query-threads', str(threads),
+                               '--query-timeout-ms', str(timeout), '--query-cancel-grace-ms', str(grace),
+                               '--worker-drain-ms', str(drain), '--import-idle-ms', '0',
+                               '--archive-documents', '0', '--archive-bytes', '0')
+        self.addCleanup(lambda: self.service.stop())
+        for project in ['demo', 'healthy']:
+            base = '/api/v1/projects/' + project
+            self.service.request('PUT', base, {'fields': FIELDS}, 201)
+            self.service.request('POST', base + '/documents', {'id': 'one', 'title': 'alpha'}, 202)
+            until = time.monotonic() + 10
+            while time.monotonic() < until:
+                state = self.service.request('GET', base + '/status')
+                if state['applied'] >= state['accepted']:break
+                time.sleep(.03)
+        self.old = self.registry()['workers'][0]
+
+    def registry(self):return json.loads((self.root / 'processes.json').read_text())
+
+    def wait_state(self, predicate, timeout=5):
+        until = time.monotonic() + timeout
+        while time.monotonic() < until:
+            state = self.registry()
+            if predicate(state):return state
+            time.sleep(.02)
+        self.fail('Worker state did not settle: ' + str(self.registry()) + '\n' + (self.root / 'server.log').read_text()[-3000:])
+
+    def connection(self):return http.client.HTTPConnection('127.0.0.1', self.service.port, timeout=5)
+
+    def search(self, project='demo', connection=None):
+        owned = connection is None
+        connection = connection or self.connection()
+        try:
+            connection.request('POST', '/api/v1/projects/' + project + '/search', json.dumps({'query': 'alpha'}), {'Content-Type': 'application/json'})
+            response = connection.getresponse()
+            return response.status, json.loads(response.read()), dict(response.getheaders())
+        finally:
+            if owned:connection.close()
+
+    def lock(self, project='demo'):
+        lock = (self.root / 'projects' / project / 'publish.lock').open('r+b')
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return lock
+
+    def test_request_and_queued_timeouts_return_once_without_worker_restart(self):
+        self.start(timeout=300, grace=1500, threads=1)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            with self.lock():
+                first = pool.submit(self.search)
+                time.sleep(.05)
+                second = pool.submit(self.search, 'healthy')
+                for future in [first, second]:
+                    status, body, headers = future.result(timeout=3)
+                    self.assertEqual(status, 504)
+                    self.assertEqual(body['error']['code'], 'query_timeout')
+                    self.assertEqual(int(headers['X-Xunsearch-Worker']), self.old)
+        time.sleep(.2)
+        status, result, headers = self.search('healthy')
+        self.assertEqual(status, 200); self.assertEqual([h['id'] for h in result['hits']], ['one'])
+        self.assertEqual(int(headers['X-Xunsearch-Worker']), self.old)
+        self.assertEqual(self.registry()['draining_workers'], [])
+        self.assertNotIn('HTTP worker retiring;', (self.root / 'server.log').read_text())
+
+    def test_manual_retirement_rejects_keepalive_and_drains_admitted_request(self):
+        self.start(timeout=3000, drain=2000)
+        keepalive = self.connection(); self.addCleanup(keepalive.close)
+        self.assertEqual(int(self.search('healthy', keepalive)[2]['X-Xunsearch-Worker']), self.old)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            with self.lock():
+                admitted = pool.submit(self.search)
+                time.sleep(.1)
+                os.kill(self.old, signal.SIGUSR1)
+                state = self.wait_state(lambda s: self.old in s['draining_workers'] and len(s['workers']) == 1 and s['workers'][0] != self.old)
+                status, _, headers = self.search('healthy', keepalive)
+                self.assertEqual(status, 503); self.assertEqual(headers.get('Connection'), 'close')
+                self.assertEqual(int(headers['X-Xunsearch-Worker']), self.old)
+                self.assertEqual(int(self.search('healthy')[2]['X-Xunsearch-Worker']), state['workers'][0])
+            status, result, headers = admitted.result(timeout=3)
+            self.assertEqual(status, 200); self.assertTrue(result['hits'])
+            self.assertEqual(headers.get('Connection'), 'close')
+        self.wait_state(lambda s: self.old not in s['draining_workers'])
+        self.assertNotIn('deadline expired; killing', (self.root / 'server.log').read_text())
+
+    def test_persistent_timeout_replaces_worker_then_forces_old_process(self):
+        self.start(timeout=200, grace=150, drain=700)
+        coordinator = self.registry()['coordinator']
+        with self.lock():
+            status, result, _ = self.search()
+            self.assertEqual(status, 504)
+            state = self.wait_state(lambda s: self.old in s['draining_workers'] and len(s['workers']) == 1 and s['workers'][0] != self.old)
+            started = time.monotonic()
+            connection = self.connection(); self.addCleanup(connection.close)
+            until = time.monotonic() + 3
+            while time.monotonic() < until:
+                status, _, headers = self.search('healthy', connection)
+                if status == 200:break
+                self.assertEqual(status, 503)
+                time.sleep(.02)
+            self.assertEqual(status, 200)
+            self.assertEqual(int(headers['X-Xunsearch-Worker']), state['workers'][0])
+            connection.request('PUT', '/api/v1/projects/healthy/documents/during',
+                               json.dumps({'title': 'alpha'}), {'Content-Type': 'application/json'})
+            accepted = connection.getresponse(); accepted.read()
+            self.assertEqual(accepted.status, 202)
+            self.wait_state(lambda s: self.old not in s['draining_workers'])
+            self.assertLess(time.monotonic() - started, 3)
+        self.assertEqual(self.registry()['coordinator'], coordinator)
+        self.assertIn('deadline expired; killing', (self.root / 'server.log').read_text())
+        self.assertEqual(self.search()[0], 200)
+        until = time.monotonic() + 10
+        while time.monotonic() < until:
+            state = self.service.request('GET', '/api/v1/projects/healthy/status')
+            if state['accepted'] == state['applied']:break
+            time.sleep(.03)
+        self.assertEqual({h['id'] for h in self.search('healthy')[1]['hits']}, {'one', 'during'})
+
+    def test_retired_worker_can_finish_before_forced_deadline(self):
+        self.start(timeout=200, grace=150, drain=2000)
+        with self.lock():
+            self.assertEqual(self.search()[0], 504)
+            self.wait_state(lambda s: self.old in s['draining_workers'] and len(s['workers']) == 1 and s['workers'][0] != self.old)
+        self.wait_state(lambda s: self.old not in s['draining_workers'])
+        self.assertNotIn('deadline expired; killing', (self.root / 'server.log').read_text())
+        self.assertEqual(self.search()[0], 200)
+
+    def test_repeated_stalls_keep_worker_process_count_bounded(self):
+        self.start(timeout=200, grace=100, drain=2500, threads=1)
+        with self.lock():
+            self.assertEqual(self.search()[0], 504)
+            self.wait_state(lambda s: self.old in s['draining_workers'] and len(s['workers']) == 1 and s['workers'][0] != self.old)
+            until = time.monotonic() + 3
+            while time.monotonic() < until:
+                status, _, _ = self.search()
+                if status != 503:break
+                time.sleep(.05)
+            self.assertEqual(status, 504)
+            until = time.monotonic() + .7
+            while time.monotonic() < until:
+                state = self.registry()
+                self.assertLessEqual(len(state['workers']) + len(state['draining_workers']), 2)
+                self.assertEqual(state['draining_workers'], [self.old])
+                time.sleep(.03)
+        self.wait_state(lambda s: not s['draining_workers'])
+        self.assertEqual(self.search()[0], 200)
+
+    def test_native_block_and_stopped_worker_release_reader_lock_on_forced_exit(self):
+        self.start(timeout=300, grace=200, drain=700)
+        base = '/api/v1/projects/demo'
+        until = time.monotonic() + 10
+        while time.monotonic() < until:
+            state = self.service.request('GET', base + '/candidates/status')
+            if state['ready'] and state['job'] is None and not state.get('full_pending') and not state.get('incremental_pending'):break
+            time.sleep(.05)
+        else:self.fail('Background candidate job did not settle')
+        project = self.root / 'projects/demo'
+        marker = project / 'db/postlist.glass'; original = marker.with_name('postlist-saved')
+        marker.rename(original); os.mkfifo(marker, 0o600)
+        try:
+            self.assertEqual(self.search()[0], 504)
+            reader = next(project.glob('reader.db.g*.lock'))
+            with reader.open('r+b') as lock:
+                with self.assertRaises(BlockingIOError):fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.wait_state(lambda s: self.old in s['draining_workers'] and len(s['workers']) == 1 and s['workers'][0] != self.old)
+                os.kill(self.old, signal.SIGSTOP)
+                self.wait_state(lambda s: self.old not in s['draining_workers'])
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            marker.unlink(); original.rename(marker)
+        self.assertEqual(self.search()[0], 200)
+        self.assertIn('deadline expired; killing', (self.root / 'server.log').read_text())
+
+    def test_slow_output_finishes_before_retired_worker_exits(self):
+        self.start(timeout=5000, drain=3000)
+        documents = [{'id': str(i), 'title': 'alpha', 'body': 'x' * 40000} for i in range(20)]
+        self.service.request('POST', '/api/v1/projects/healthy/documents', documents, 202)
+        until = time.monotonic() + 10
+        while time.monotonic() < until:
+            state = self.service.request('GET', '/api/v1/projects/healthy/status')
+            if state['accepted'] == state['applied']:break
+            time.sleep(.03)
+        connection = self.connection(); self.addCleanup(connection.close)
+        connection.connect(); connection.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 32768)
+        connection.request('POST', '/api/v1/projects/healthy/search', json.dumps({'query': 'alpha', 'limit': 100}), {'Content-Type': 'application/json'})
+        response = connection.getresponse(); self.assertEqual(response.status, 200)
+        first = response.read(1)
+        os.kill(self.old, signal.SIGUSR1)
+        self.wait_state(lambda s: self.old in s['draining_workers'] and len(s['workers']) == 1 and s['workers'][0] != self.old)
+        data = json.loads(first + response.read())
+        self.assertEqual(len(data['hits']), 21)
+        self.wait_state(lambda s: self.old not in s['draining_workers'])
+        self.assertNotIn('deadline expired; killing', (self.root / 'server.log').read_text())
+
+    def test_disabled_query_deadline_and_default_drain_parameter(self):
+        self.start(timeout=0)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            with self.lock():
+                future = pool.submit(self.search)
+                time.sleep(.4)
+                self.assertFalse(future.done())
+            self.assertEqual(future.result(timeout=3)[0], 200)
+        self.assertEqual(self.registry()['workers'], [self.old])
+        help = subprocess.check_output([BINARY, '--help'], text=True)
+        self.assertIn('retiring worker drain 30000 ms', help)
+        self.assertIn('--worker-drain-ms', help)
+
+
 class QueryScoring(unittest.TestCase):
     base = '/api/v1/projects/demo'
     status = Integration.status

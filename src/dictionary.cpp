@@ -1,4 +1,5 @@
 #include "dictionary.hpp"
+#include "runtime.hpp"
 namespace xs {
 std::string dictionary_file(const std::string &id) {
     require(
@@ -84,6 +85,7 @@ json diagnose_tokens(const fs::path &directory, const std::string &id, const jso
     json tokens = json::array();
     std::size_t bytes = 0;
     while (auto *token = scws2_result_next(result)) {
+        query_checkpoint();
         const auto value = text.substr(token->offset, token->length);
         json entry = {{"text", value},
                       {"term", Xapian::Unicode::tolower(value)},

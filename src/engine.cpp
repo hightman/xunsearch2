@@ -13,6 +13,7 @@
 #include "search_options.hpp"
 #include "search_query.hpp"
 #include "snippets.hpp"
+#include "runtime.hpp"
 #include <xapian.h>
 #include <sys/file.h>
 #include <fcntl.h>
@@ -871,6 +872,7 @@ json search(const fs::path &root, const std::string &project, const json &schema
         qp.add_prefix("",
                       (new MixedProcessor(plan, raw, combined, synonyms, dictionary))->release());
     Xapian::Query query = requested.build([&](const std::string &text) {
+        query_checkpoint();
         auto input = prepare_query(text, *plan, custom_mixed, raw);
         return qp.parse_query(input.text, synonyms.flags());
     });
@@ -972,6 +974,7 @@ json search(const fs::path &root, const std::string &project, const json &schema
     json hits = json::array();
     std::size_t bytes = 0;
     for (auto it = matches.begin(); it != matches.end(); ++it) {
+        query_checkpoint();
         const auto document = it.get_document();
         auto data = json::parse(document.get_data());
         json hit = {{"id", data["id"]},
@@ -1189,6 +1192,7 @@ json search_auxiliary(const fs::path &root, const std::string &project, const js
     SynonymOptions options(json{{"synonyms", false}});
     unsigned examined = 0;
     for (const auto &phase : phases) {
+        query_checkpoint();
         if (phase.empty())
             continue;
         Xapian::Enquire enquire(db);
@@ -1203,6 +1207,7 @@ json search_auxiliary(const fs::path &root, const std::string &project, const js
             enquire.set_sort_by_key(&sort, false);
         const auto page = enquire.get_mset(0, 100);
         for (auto it = page.begin(); it != page.end(); ++it) {
+            query_checkpoint();
             const auto data = json::parse(it.get_document().get_data());
             const auto key = str(data, "text"), unique = canonical(key);
             if (unique == normalized || !seen.insert(unique).second)

@@ -1,4 +1,5 @@
 #include "facets.hpp"
+#include "runtime.hpp"
 #include <set>
 namespace xs {
 FacetCollector::FacetCollector(const json &options, const FieldPlan &plan) {
@@ -31,6 +32,7 @@ FacetCollector::FacetCollector(const json &options, const FieldPlan &plan) {
     require(!exact_ || !options.contains("budget"), "facets.budget cannot accompany exact=true");
 }
 void FacetCollector::operator()(const Xapian::Document &document, double) {
+    query_checkpoint();
     if (!exact_ && checked_ >= budget_)
         return;
     ++checked_;

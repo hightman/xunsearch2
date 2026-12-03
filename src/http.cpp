@@ -1,5 +1,6 @@
 #include "storage.hpp"
 #include "runtime.hpp"
+#include "process_title.hpp"
 #include <event2/bufferevent.h>
 #include <sys/file.h>
 #include "worker_pool.hpp"
@@ -46,6 +47,7 @@ struct Pending {
     evhttp_request *request;
     bool closed = false, done = false;
     std::size_t output_bytes = 0;
+    std::shared_ptr<QueryBudget> budget;
 };
 struct Completion {
     std::uint64_t id;
@@ -57,7 +59,7 @@ struct Server {
     evhttp *http = nullptr;
     evhttp_bound_socket *listener = nullptr;
     event *notify_event = nullptr, *timer = nullptr, *sigint_event = nullptr,
-          *sigterm_event = nullptr;
+          *sigterm_event = nullptr, *retire_event = nullptr;
     int sockets[2] = {-1, -1};
     SearchLogClient search_logs;
     Pool query_pool, control_pool;
@@ -79,6 +81,8 @@ struct Server {
             event_free(sigint_event);
         if (sigterm_event)
             event_free(sigterm_event);
+        if (retire_event)
+            event_free(retire_event);
         if (timer)
             event_free(timer);
         if (notify_event)
@@ -225,7 +229,10 @@ struct Server {
         evbuffer_free(buffer);
     }
     static void closed(evhttp_connection *, void *arg) {
-        static_cast<Pending *>(arg)->closed = true;
+        auto &task = *static_cast<Pending *>(arg);
+        task.closed = true;
+        if (task.budget)
+            task.budget->cancelled.store(true);
     }
     static void sent(evhttp_request *req, void *arg) {
         auto *task = static_cast<Pending *>(arg);
@@ -236,7 +243,32 @@ struct Server {
         server->response_bytes.fetch_sub(task->output_bytes);
         server->pending.erase(id);
     }
+    void expire_queries() {
+        std::vector<std::uint64_t> expired;
+        const auto now = monotonic_ms();
+        for (auto &entry : pending) {
+            auto &task = *entry.second;
+            if (task.budget && !task.done && (task.closed || now >= task.budget->deadline))
+                expired.push_back(entry.first);
+        }
+        for (auto id : expired) {
+            auto it = pending.find(id);
+            if (it == pending.end())
+                continue;
+            auto &task = *it->second;
+            task.budget->cancelled.store(true);
+            task.done = true;
+            if (!task.closed) {
+                auto reply = failure(Error(504, "query_timeout", "Query deadline exceeded"));
+                task.output_bytes = reply.body.size();
+                response_bytes.fetch_add(task.output_bytes);
+                evhttp_request_set_on_complete_cb(task.request, sent, &task);
+                send(task.request, reply);
+            }
+        }
+    }
     void finish() {
+        expire_queries();
         std::deque<Completion> ready;
         {
             std::lock_guard<std::mutex> lock(completions_mutex);
@@ -244,8 +276,10 @@ struct Server {
         }
         for (auto &result : ready) {
             auto it = pending.find(result.id);
-            if (it == pending.end())
+            if (it == pending.end() || it->second->done) {
+                response_bytes.fetch_sub(result.reply.body.size());
                 continue;
+            }
             auto &task = *it->second;
             auto scope = result.reply.scope;
             if (!task.closed && scope) {
@@ -262,13 +296,17 @@ struct Server {
                 } else if (config.runtime->changed() != scope->observed) {
                     flock(scope->fd, LOCK_UN);
                     auto validation = std::make_shared<Completion>(std::move(result));
+                    auto budget = task.budget;
                     bool queued = false;
                     try {
                         queued = query_pool.submit(
-                            [this, validation] {
+                            [this, validation, budget] {
                                 try {
+                                    QueryExecution execution(config, Pool::thread_index(), budget);
+                                    query_checkpoint();
                                     validation->reply.scope =
                                         refresh_scope(config, *validation->reply.scope);
+                                    query_checkpoint();
                                 } catch (const std::exception &e) {
                                     replace_reply(validation->reply, failure(e));
                                 }
@@ -305,7 +343,16 @@ struct Server {
             } else
                 ++it;
         }
-        if (stopping && pending.empty())
+        bool output_pending = false;
+        for (const auto &entry : ingress) {
+            auto *underlying = bufferevent_get_underlying(entry.first);
+            output_pending |=
+                entry.second->output_pending != 0 ||
+                evbuffer_get_length(bufferevent_get_output(entry.first)) != 0 ||
+                (underlying && evbuffer_get_length(bufferevent_get_output(underlying)) != 0);
+        }
+        if (stopping && pending.empty() && !output_pending && query_pool.idle() &&
+            control_pool.idle())
             event_base_loopbreak(base);
     }
     static void notify(evutil_socket_t fd, short, void *arg) {
@@ -318,22 +365,38 @@ struct Server {
         auto &s = *static_cast<Server *>(arg);
         if (s.config.supervisor_pid && getppid() != s.config.supervisor_pid)
             _exit(0);
+        if (s.config.worker_watch >= 0 && s.config.runtime->retirement(s.config.worker_watch) == 2)
+            s.begin_drain();
         s.finish();
     }
-    static void signal(evutil_socket_t, short, void *arg) {
-        auto &server = *static_cast<Server *>(arg);
-        if (server.stopping)
+    void begin_drain() {
+        if (stopping)
             return;
-        server.stopping = true;
-        evhttp_del_accept_socket(server.http, server.listener);
-        server.listener = nullptr;
-        server.query_pool.stop();
-        server.control_pool.stop();
+        stopping = true;
+        set_process_title("http worker " + std::to_string(config.worker_slot + 1) + " draining");
+        if (listener) {
+            evhttp_del_accept_socket(http, listener);
+            listener = nullptr;
+        }
+        // Admission is closed, but existing requests may still enqueue internal
+        // result validation. Keep pools available until those requests drain.
+    }
+    static void signal(evutil_socket_t number, short, void *arg) {
+        auto &server = *static_cast<Server *>(arg);
+        if (number == SIGUSR1) {
+            if (!server.stopping && server.config.worker_watch >= 0)
+                server.config.runtime->retire_worker(server.config.worker_watch, 1);
+            return;
+        }
+        server.begin_drain();
         server.finish();
     }
     static void receive(evhttp_request *req, void *arg) {
         auto &server = *static_cast<Server *>(arg);
         try {
+            if (server.config.worker_watch >= 0 &&
+                server.config.runtime->retirement(server.config.worker_watch) == 2)
+                server.begin_drain();
             Request request;
             auto *bev = evhttp_connection_get_bufferevent(evhttp_request_get_connection(req));
             auto captured = server.ingress.find(bev);
@@ -416,12 +479,20 @@ struct Server {
             auto *raw = task.get();
             server.pending[id] = std::move(task);
             bool query = is_query_request(request);
+            if (query && server.config.query_timeout_ms > 0)
+                request.query_budget =
+                    std::make_shared<QueryBudget>(server.config.query_timeout_ms);
+            raw->budget = request.query_budget;
             std::size_t bytes =
                 request.body.size() + request.path.size() + request.authorization.size();
             auto work = [&server, id, request = std::move(request)] {
                 Reply reply;
                 try {
+                    QueryExecution execution(server.config, Pool::thread_index(),
+                                             request.query_budget);
+                    query_checkpoint();
                     reply = execute(server.config, request);
+                    query_checkpoint();
                 } catch (const std::exception &e) {
                     reply = failure(e);
                 } catch (...) {
@@ -499,6 +570,8 @@ int run_http(const Config &config, int listener, int ready_fd) {
     event_add(server.sigint_event, nullptr);
     server.sigterm_event = evsignal_new(server.base, SIGTERM, Server::signal, &server);
     event_add(server.sigterm_event, nullptr);
+    server.retire_event = evsignal_new(server.base, SIGUSR1, Server::signal, &server);
+    event_add(server.retire_event, nullptr);
     server.listener = evhttp_accept_socket_with_handle(server.http, listener);
     if (!server.listener)
         throw std::runtime_error("Cannot bind HTTP listener");

@@ -49,6 +49,7 @@ fs::path reader_lock_path(const fs::path &root, const std::string &project, cons
                           int generation);
 struct ReplyScope;
 class Runtime;
+struct QueryBudget;
 struct Reply {
     int status = 200;
     std::string body;
@@ -66,6 +67,7 @@ struct Request {
     std::uint64_t ingress_epoch = 0;
     std::string ingress_session;
     std::string authorization;
+    std::shared_ptr<QueryBudget> query_budget = nullptr;
 };
 // A query pins only the generations it actually reads, not every database in the service.
 class IndexLease {
@@ -99,6 +101,8 @@ struct Config {
     ImportPolicy import_policy;
     int log_retention_days = 30, log_flush_seconds = 60;
     int candidate_update_seconds = 1800, candidate_full_seconds = 86400;
+    int query_timeout_ms = 60000, query_cancel_grace_ms = 5000, worker_drain_ms = 30000;
+    int worker_watch = -1, worker_slot = 0;
     std::string log_timezone = "local";
     std::int64_t archive_documents = 100000, archive_bytes = 256 * 1024 * 1024;
     bool archive_due(const json &layout) const {

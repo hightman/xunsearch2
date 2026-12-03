@@ -3,8 +3,10 @@
 #include <unistd.h>
 #include <random>
 #include <new>
+#include <chrono>
 namespace xs {
 namespace {
+thread_local QueryBudget *current_query = nullptr;
 std::string new_session() {
     std::random_device random;
     const char hex[] = "0123456789abcdef";
@@ -28,6 +30,61 @@ Runtime::Runtime() : session(new_session()) {
 }
 Runtime::~Runtime() {
     munmap(clock_, sizeof(Clock));
+}
+std::uint64_t monotonic_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+void Runtime::reset_worker(unsigned worker) {
+    clock_->workers[worker].retirement.store(0);
+    for (auto &deadline : clock_->workers[worker].deadlines)
+        deadline.store(0);
+}
+void Runtime::watch_query(unsigned worker, unsigned thread, std::uint64_t deadline) {
+    clock_->workers[worker].deadlines[thread].store(deadline);
+}
+bool Runtime::worker_overdue(unsigned worker, std::uint64_t now) const {
+    for (const auto &deadline : clock_->workers[worker].deadlines) {
+        const auto value = deadline.load();
+        if (value && now >= value)
+            return true;
+    }
+    return false;
+}
+std::uint64_t Runtime::retirement(unsigned worker) const {
+    return clock_->workers[worker].retirement.load();
+}
+void Runtime::retire_worker(unsigned worker, std::uint64_t state) {
+    clock_->workers[worker].retirement.store(state);
+}
+QueryBudget::QueryBudget(int timeout_ms)
+    : deadline(monotonic_ms() + static_cast<std::uint64_t>(timeout_ms)) {
+}
+QueryExecution::QueryExecution(const Config &config, unsigned thread,
+                               const std::shared_ptr<QueryBudget> &budget)
+    : config_(config), thread_(thread), previous_(current_query) {
+    current_query = budget.get();
+    // Do not throw from this constructor: its destructor must clear the shared
+    // watch even if the first checkpoint rejects an already expired queued task.
+    if (budget && !budget->cancelled.load() && monotonic_ms() < budget->deadline &&
+        config.runtime && config.worker_watch >= 0) {
+        config.runtime->watch_query(config.worker_watch, thread,
+                                    budget->deadline + config.query_cancel_grace_ms);
+        watched_ = true;
+    }
+}
+QueryExecution::~QueryExecution() {
+    if (watched_)
+        config_.runtime->watch_query(config_.worker_watch, thread_, 0);
+    current_query = previous_;
+}
+void query_checkpoint() {
+    if (current_query &&
+        (current_query->cancelled.load() || monotonic_ms() >= current_query->deadline)) {
+        current_query->cancelled.store(true);
+        throw Error(504, "query_timeout", "Query deadline exceeded");
+    }
 }
 ReplyScope::~ReplyScope() {
     close(fd);
