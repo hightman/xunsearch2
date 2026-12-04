@@ -188,7 +188,79 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Project"
+                  "$ref": "#/components/schemas/ProjectDetails"
+                },
+                "example": {
+                  "name": "catalog",
+                  "revision": 1,
+                  "fields": [
+                    {
+                      "name": "article_id",
+                      "type": "id",
+                      "vno": 0,
+                      "prefix": "Q"
+                    },
+                    {
+                      "name": "title",
+                      "type": "title",
+                      "vno": 1,
+                      "prefix": "B"
+                    },
+                    {
+                      "name": "body",
+                      "type": "body",
+                      "vno": 2
+                    },
+                    {
+                      "name": "price",
+                      "type": "numeric",
+                      "vno": 3
+                    }
+                  ],
+                  "authorization": {
+                    "enabled": false,
+                    "username": "catalog"
+                  },
+                  "status": {
+                    "mode": "normal",
+                    "accepted": 8,
+                    "applied": 6,
+                    "error": "",
+                    "pending": {
+                      "operations": 1,
+                      "documents": 3,
+                      "bytes": 1800,
+                      "oldest_age_ms": 250,
+                      "idle_ms": 250
+                    },
+                    "import_trigger": {
+                      "eligible": false,
+                      "reason": "",
+                      "limits": {
+                        "documents": 1000,
+                        "bytes": 1048576,
+                        "idle_ms": 1000,
+                        "max_wait_ms": 5000
+                      }
+                    },
+                    "archive": {
+                      "due": false,
+                      "count": 0,
+                      "realtime_documents": 12,
+                      "realtime_bytes": 24576,
+                      "limits": {
+                        "documents": 100000,
+                        "bytes": 268435456
+                      }
+                    },
+                    "search_log": {
+                      "created": true,
+                      "failed": false,
+                      "pending_batches": 0,
+                      "flush_seconds": 60,
+                      "retention_days": 30
+                    }
+                  }
                 }
               }
             }
@@ -217,7 +289,8 @@
         "tags": [
           "项目"
         ],
-        "operationId": "getProject"
+        "operationId": "getProject",
+        "description": "返回项目完整字段定义、配置与重置版本、项目凭据状态和处理状态。字段默认属性省略，不适用的 prefix 不返回。逐项解释与示例见 /docs/#project-response。"
       },
       "delete": {
         "summary": "删除项目",
@@ -514,6 +587,46 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ProjectStatus"
+                },
+                "example": {
+                  "mode": "normal",
+                  "accepted": 8,
+                  "applied": 6,
+                  "error": "",
+                  "pending": {
+                    "operations": 1,
+                    "documents": 3,
+                    "bytes": 1800,
+                    "oldest_age_ms": 250,
+                    "idle_ms": 250
+                  },
+                  "import_trigger": {
+                    "eligible": false,
+                    "reason": "",
+                    "limits": {
+                      "documents": 1000,
+                      "bytes": 1048576,
+                      "idle_ms": 1000,
+                      "max_wait_ms": 5000
+                    }
+                  },
+                  "archive": {
+                    "due": false,
+                    "count": 0,
+                    "realtime_documents": 12,
+                    "realtime_bytes": 24576,
+                    "limits": {
+                      "documents": 100000,
+                      "bytes": 268435456
+                    }
+                  },
+                  "search_log": {
+                    "created": true,
+                    "failed": false,
+                    "pending_batches": 0,
+                    "flush_seconds": 60,
+                    "retention_days": 30
+                  }
                 }
               }
             }
@@ -543,7 +656,7 @@
           "重建与进度"
         ],
         "operationId": "getProjectStatus",
-        "description": "查看 accepted/applied 操作序号、待处理量、等待时间、维护状态及错误。202 只表示已持久接收；进度追上返回的 sequence 后，再核对实际查询结果。"
+        "description": "项目处理进度、积压、导入触发条件、自动维护和搜索统计状态。HTTP 200 只表示读取成功，须检查 error；applied/accepted 是操作序号，不是文档数。字段、单位和操作流程见 /docs/#project-status。"
       }
     },
     "/api/v1/projects/{project}/documents/{id}": {
@@ -648,7 +761,7 @@
         ],
         "responses": {
           "202": {
-            "description": "Durably queued; does not imply search visibility",
+            "description": "已持久接受删除操作，返回 sequence；尚未保证查询中不可见。通过项目 status 确认处理完成。",
             "content": {
               "application/json": {
                 "schema": {
@@ -681,7 +794,8 @@
         "tags": [
           "文档"
         ],
-        "operationId": "deleteDocument"
+        "operationId": "deleteDocument",
+        "description": "\n删除按服务接受的 sequence 顺序异步执行，不要求文档已经可检索，也不取消或跳过此前接受的写入；即使此前写入已被 importer 取走，删除仍会继续处理。202 仅表示已持久接受，期间旧内容可能可见。正常模式下，error 为空且 applied >= 删除 sequence 后删除完成；之后接受的同 ID 写入仍可重新创建文档。并发请求按接受顺序而非发起时间排序。在线重建时删除仅作用于新数据集，原内容直到 finish 完成仍可检索；cancel 会丢弃本次重建的删除。字段条件在实际执行时求值。导入失败须修复原因并 retry，不应把 202 当成完成。详见 /docs/#delete-order。"
       },
       "get": {
         "summary": "读取已提交文档",
@@ -1170,7 +1284,7 @@
             "example": "demo"
           }
         ],
-        "description": "整批验证后接受，返回 202/sequence。ids 与 field/terms 互斥；字段条件在实际执行删除时求值，OR 匹配任意一个词。此前接受的写入可能被选中，之后的写入保留。在线重建期间仅修改本次重建数据；保留项目配置和搜索统计。",
+        "description": "整批验证后接受，返回 202/sequence。ids 与 field/terms 互斥；字段条件在实际执行删除时求值，OR 匹配任意一个词。此前接受的写入可能被选中，之后的写入保留。在线重建期间仅修改本次重建数据；保留项目配置和搜索统计。\n删除按服务接受的 sequence 顺序异步执行，不要求文档已经可检索，也不取消或跳过此前接受的写入；即使此前写入已被 importer 取走，删除仍会继续处理。202 仅表示已持久接受，期间旧内容可能可见。正常模式下，error 为空且 applied >= 删除 sequence 后删除完成；之后接受的同 ID 写入仍可重新创建文档。并发请求按接受顺序而非发起时间排序。在线重建时删除仅作用于新数据集，原内容直到 finish 完成仍可检索；cancel 会丢弃本次重建的删除。字段条件在实际执行时求值。导入失败须修复原因并 retry，不应把 202 当成完成。详见 /docs/#delete-order。",
         "requestBody": {
           "required": true,
           "content": {
@@ -1202,7 +1316,7 @@
         },
         "responses": {
           "202": {
-            "description": "Durably queued; does not imply search visibility",
+            "description": "已持久接受删除操作，返回 sequence；尚未保证查询中不可见。通过项目 status 确认处理完成。",
             "content": {
               "application/json": {
                 "schema": {
@@ -2823,15 +2937,18 @@
             "maxItems": 256,
             "items": {
               "$ref": "#/components/schemas/Field"
-            }
+            },
+            "description": "完整字段列表，按配置顺序返回；省略各类型默认属性，保留 type 标签。vno 为只读字段编号，适用时返回 prefix，不适用则省略。参见 /docs/#field-properties。"
           },
           "name": {
             "type": "string",
-            "readOnly": true
+            "readOnly": true,
+            "description": "项目名称。"
           },
           "revision": {
             "type": "integer",
-            "readOnly": true
+            "readOnly": true,
+            "description": "配置与重置版本：创建为 1，字段实际变更或显式 reset 后递增；普通文档写入、密码修改、在线重建和归档不递增。删除后重建项目从 1 开始，不是全局版本或文档数。"
           },
           "status": {
             "readOnly": true,
@@ -2839,7 +2956,8 @@
               {
                 "$ref": "#/components/schemas/ProjectStatus"
               }
-            ]
+            ],
+            "description": "项目处理状态，与 GET /projects/{project}/status 的结构一致；不同请求的采样时刻可能不同。"
           },
           "result": {
             "type": "string",
@@ -2849,7 +2967,8 @@
               "unchanged",
               "updated",
               "reset"
-            ]
+            ],
+            "description": "创建、更新或重置操作的结果，GET 项目详情不返回。"
           },
           "discarded": {
             "type": "object",
@@ -2861,7 +2980,8 @@
               "documents": {
                 "type": "integer"
               }
-            }
+            },
+            "description": "重置时作废的待处理操作统计，GET 项目详情不返回。"
           },
           "authorization": {
             "readOnly": true,
@@ -2869,7 +2989,8 @@
               {
                 "$ref": "#/components/schemas/ProjectAuthorization"
               }
-            ]
+            ],
+            "description": "项目凭据状态；不返回密码或校验值。enabled 仅表示项目是否设有密码，不表示全局 Basic 是否开启。"
           }
         },
         "required": [
@@ -2878,7 +2999,7 @@
           "revision"
         ],
         "additionalProperties": false,
-        "description": "fields 省略默认值，vno/prefix 为只读诊断信息。revision 表示字段配置版本，不要求客户端提交 If-Match。authorization 显示密码是否启用及用户名，不返回口令。"
+        "description": "项目配置及操作结果。GET 详情必含 name、fields、revision、status、authorization；result/discarded 只用于变更响应。只读属性原样 PUT 回传会被忽略。"
       },
       "ProjectConfiguration": {
         "type": "object",
@@ -2889,15 +3010,18 @@
             "maxItems": 256,
             "items": {
               "$ref": "#/components/schemas/Field"
-            }
+            },
+            "description": "完整字段列表，按配置顺序返回；省略各类型默认属性，保留 type 标签。vno 为只读字段编号，适用时返回 prefix，不适用则省略。参见 /docs/#field-properties。"
           },
           "name": {
             "type": "string",
-            "readOnly": true
+            "readOnly": true,
+            "description": "项目名称。"
           },
           "revision": {
             "type": "integer",
-            "readOnly": true
+            "readOnly": true,
+            "description": "配置与重置版本：创建为 1，字段实际变更或显式 reset 后递增；普通文档写入、密码修改、在线重建和归档不递增。删除后重建项目从 1 开始，不是全局版本或文档数。"
           },
           "status": {
             "readOnly": true,
@@ -2905,7 +3029,8 @@
               {
                 "$ref": "#/components/schemas/ProjectStatus"
               }
-            ]
+            ],
+            "description": "项目处理状态，与 GET /projects/{project}/status 的结构一致；不同请求的采样时刻可能不同。"
           },
           "result": {
             "type": "string",
@@ -2915,7 +3040,8 @@
               "unchanged",
               "updated",
               "reset"
-            ]
+            ],
+            "description": "创建、更新或重置操作的结果，GET 项目详情不返回。"
           },
           "discarded": {
             "type": "object",
@@ -2927,7 +3053,8 @@
               "documents": {
                 "type": "integer"
               }
-            }
+            },
+            "description": "重置时作废的待处理操作统计，GET 项目详情不返回。"
           },
           "authorization": {
             "readOnly": true,
@@ -2935,7 +3062,8 @@
               {
                 "$ref": "#/components/schemas/ProjectAuthorization"
               }
-            ]
+            ],
+            "description": "项目凭据状态；不返回密码或校验值。enabled 仅表示项目是否设有密码，不表示全局 Basic 是否开启。"
           },
           "password": {
             "type": "string",
@@ -2961,22 +3089,24 @@
               "canceling",
               "archiving",
               "publishing"
-            ]
+            ],
+            "description": "normal：正常使用；rebuilding：写入新数据集、查询原数据；finishing：等待重建完成与发布；canceling：取消重建，暂不接受文档写入；archiving：自动归档中；publishing：正在发布维护结果。mode 与 error 独立，normal 不代表没有故障。"
           },
           "accepted": {
             "type": "integer",
             "format": "int64",
             "minimum": 0,
-            "description": "本项目主逻辑库最后接受的序号；不是文档数。"
+            "description": "本项目最后接受的业务或维护操作序号，不是文档数；序号可有间隔，不要用 accepted-applied 计算积压数。搜索统计另行处理。"
           },
           "applied": {
             "type": "integer",
             "format": "int64",
             "minimum": 0,
-            "description": "已确认完成的序号。"
+            "description": "已确认处理到的操作序号。error 为空且 applied >= 写入响应的 sequence 表示该操作已处理；在线重建中只表示新数据集已处理，须 finish 完成才发布。reset 会作废旧操作，后续写入也可能改变文档。"
           },
           "error": {
-            "type": "string"
+            "type": "string",
+            "description": "空字符串表示没有已知的业务导入阻塞；非空时停止接受新的业务写入，应检查服务日志、解决原因后调用 retry。读取状态返回 HTTP 200 不表示导入成功。"
           },
           "pending": {
             "type": "object",
@@ -2985,40 +3115,49 @@
                 "type": "integer",
                 "format": "int64",
                 "minimum": 0,
-                "description": "已接受但尚未处理完成的操作数，包含文档和项目维护操作。"
+                "description": "待处理操作数；一个批量请求计一次，包含文档及维护操作。"
               },
               "documents": {
                 "type": "integer",
                 "format": "int64",
                 "minimum": 0,
-                "description": "待导入文档操作数；批量逐篇计数，删除计 1，重复主键也计次。"
+                "description": "待处理文档操作数，不是实际影响文档数：批量写入逐篇计（含重复主键），单条删除计 1，ids 删除按去重后的主键数计；字段词项删除和维护操作计 0。"
               },
               "bytes": {
                 "type": "integer",
                 "format": "int64",
                 "minimum": 0,
-                "description": "服务计量的待处理内容大小，用于观察积压；不等于原始 HTTP 正文大小。"
+                "description": "服务计量的待处理内容字节数；不等于原始 HTTP 正文大小或内存占用。"
               },
               "oldest_age_ms": {
                 "type": "integer",
                 "format": "int64",
                 "minimum": 0,
-                "description": "最早待处理操作的等待时间；重启保留。"
+                "description": "最早一项仍待处理操作距接受时的毫秒数；没有积压为 0，受系统时钟调整影响。"
               },
               "idle_ms": {
                 "type": "integer",
                 "format": "int64",
                 "minimum": 0,
-                "description": "距离最后入队操作的时间。"
+                "description": "最近一项仍待处理操作距接受时的毫秒数；不是服务或线程空闲时间，没有积压为 0。"
               }
-            }
+            },
+            "required": [
+              "operations",
+              "documents",
+              "bytes",
+              "oldest_age_ms",
+              "idle_ms"
+            ],
+            "description": "已接受但尚未确认处理完成的操作积压。没有积压时各项为 0。"
           },
           "import_trigger": {
             "type": "object",
             "description": "当前积压是否满足配置的处理阈值；eligible=true 表示已满足条件，不保证已经开始或完成。",
             "properties": {
               "eligible": {
-                "type": "boolean"
+                "type": "boolean",
+                "description": "当前是否满足启动处理的条件；不是运行标志，也不承诺开始或完成时间。"
               },
               "reason": {
                 "type": "string",
@@ -3031,7 +3170,8 @@
                   "control",
                   "clock_adjustment",
                   "blocked"
-                ]
+                ],
+                "description": "当前优先原因：blocked 表示故障阻塞；否则依次为 control（需优先处理的控制操作，例如字段词项删除或项目维护）、documents（数量）、bytes（容量）、clock_adjustment（时钟回退）、max_wait（最老等待）、idle（最近提交后空闲）；空字符串表示无积压或尚未满足阈值。"
               },
               "limits": {
                 "type": "object",
@@ -3040,51 +3180,67 @@
                     "type": "integer",
                     "format": "int64",
                     "minimum": 0,
-                    "description": "服务启动参数设置的阈值。"
+                    "description": "待处理文档操作数阈值，默认 1000。"
                   },
                   "bytes": {
                     "type": "integer",
                     "format": "int64",
                     "minimum": 0,
-                    "description": "服务启动参数设置的阈值。"
+                    "description": "待处理内容字节阈值，默认 1048576（1 MiB）。"
                   },
                   "idle_ms": {
                     "type": "integer",
                     "format": "int64",
                     "minimum": 0,
-                    "description": "服务启动参数设置的阈值。"
+                    "description": "最近待处理操作接受后等待的毫秒阈值，默认 1000；持续提交时可由数量、容量或最长等待触发。"
                   },
                   "max_wait_ms": {
                     "type": "integer",
                     "format": "int64",
                     "minimum": 0,
-                    "description": "服务启动参数设置的阈值。"
+                    "description": "最早待处理操作的等待毫秒阈值，默认 5000；不是完成时限。"
                   }
-                }
+                },
+                "required": [
+                  "documents",
+                  "bytes",
+                  "idle_ms",
+                  "max_wait_ms"
+                ],
+                "description": "实际生效的导入触发阈值。"
               }
-            }
+            },
+            "required": [
+              "eligible",
+              "reason",
+              "limits"
+            ]
           },
           "archive": {
             "type": "object",
             "description": "自动维护统计，依据最近一次已完成提交，不包含待处理文档。due 表示已达到维护阈值，count 是完成次数；数据量和容量在归档完成后归零。具体维护机制见 /docs/#archive。",
             "properties": {
               "due": {
-                "type": "boolean"
+                "type": "boolean",
+                "description": "待归档部分非空且达到至少一项启用的阈值；不代表归档已运行或完成。"
               },
               "count": {
                 "type": "integer",
                 "format": "int64",
-                "minimum": 0
+                "minimum": 0,
+                "description": "已完成的自动归档次数，不是文档数，也不提供提交历史。"
               },
               "realtime_documents": {
                 "type": "integer",
                 "format": "int64",
-                "minimum": 0
+                "minimum": 0,
+                "description": "最近一次确认提交后，待归档部分的有效文档数；不含待处理写入，不是项目全部文档数。归档完成后归零，项目仍可有可检索文档。"
               },
               "realtime_bytes": {
                 "type": "integer",
                 "format": "int64",
-                "minimum": 0
+                "minimum": 0,
+                "description": "待归档部分占用的文件字节数，含存储开销，不是业务 JSON 大小或内存占用；依据最近确认的提交统计。"
               },
               "limits": {
                 "type": "object",
@@ -3092,38 +3248,64 @@
                   "documents": {
                     "type": "integer",
                     "format": "int64",
-                    "minimum": 0
+                    "minimum": 0,
+                    "description": "文档数阈值，默认 100000；0 禁用该条件。"
                   },
                   "bytes": {
                     "type": "integer",
                     "format": "int64",
-                    "minimum": 0
+                    "minimum": 0,
+                    "description": "文件容量字节阈值，默认 268435456（256 MiB）；0 禁用该条件。两项均为 0 时禁用自动归档。"
                   }
-                }
+                },
+                "required": [
+                  "documents",
+                  "bytes"
+                ],
+                "description": "自动归档阈值；任一启用条件满足即可触发。"
               }
-            }
+            },
+            "required": [
+              "due",
+              "count",
+              "realtime_documents",
+              "realtime_bytes",
+              "limits"
+            ]
           },
           "search_log": {
             "type": "object",
             "properties": {
               "created": {
-                "type": "boolean"
+                "type": "boolean",
+                "description": "搜索统计功能是否已初始化；true 不表示已经记录过搜索。"
               },
               "retention_days": {
-                "type": "integer"
+                "type": "integer",
+                "description": "逐日统计保留天数，默认 30；不用于清除累计统计。日期按服务本地时区（TZ）计算。"
               },
               "failed": {
-                "type": "boolean"
+                "type": "boolean",
+                "description": "搜索统计处理是否存在已知错误，与业务导入 error 分开，不代表业务查询不可用。"
               },
               "pending_batches": {
-                "type": "integer"
+                "type": "integer",
+                "description": "已接受但尚未处理的统计批次数，不含尚在聚合中的搜索记录；0 不表示统计已实时刷新，也不是候选词构建进度。"
               },
               "flush_seconds": {
                 "type": "integer",
                 "default": 60,
-                "description": "日志发送聚合间隔，达到批量阈值时提前发送。"
+                "description": "搜索记录的聚合发送间隔（秒），默认 60；达到批量阈值可提前发送。"
               }
-            }
+            },
+            "required": [
+              "created",
+              "retention_days",
+              "failed",
+              "pending_batches",
+              "flush_seconds"
+            ],
+            "description": "搜索统计状态，与业务 accepted/applied 和 error 分开；候选词构建进度请查看 candidates/status。"
           }
         },
         "required": [
@@ -3133,7 +3315,8 @@
           "error",
           "pending",
           "import_trigger",
-          "archive"
+          "archive",
+          "search_log"
         ]
       },
       "SynonymTable": {
@@ -4250,6 +4433,21 @@
         "required": [],
         "additionalProperties": false,
         "description": "0 表示关闭相应阈值，同时设置则都须满足；作用于 hits/total/折叠结果。Facets 在截断前统计，非零 cutoff 时另执行一次匹配并标注 before_cutoff。"
+      },
+      "ProjectDetails": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Project"
+          },
+          {
+            "type": "object",
+            "required": [
+              "status",
+              "authorization"
+            ]
+          }
+        ],
+        "description": "GET 项目详情，不含 result/discarded。返回字段默认值省略；只读 vno/prefix 可用于诊断，无需由调用方分配。"
       }
     }
   },

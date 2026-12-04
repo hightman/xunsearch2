@@ -40,6 +40,84 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <ol><li>创建项目并完整定义字段，确定主键、默认全文、字段查询及排序需要哪些属性。</li><li>提交文档，查看处理进度，随后进行查询或按主键读取。</li><li>需要更新文档时提交完整新文档；需要替换完整数据集时使用在线重建。</li><li>字段定义变化会清空原有文档，应准备好全量数据再修改配置。</li></ol>
 <p class="api-row"><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/listProjects">GET /projects</a><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/putProject">PUT /projects/{project}</a><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/getProject">GET /projects/{project}</a><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/deleteProject">DELETE /projects/{project}</a></p>
 <p>字段由服务端保存。应用读取项目配置即可了解字段定义，提交和检索时直接使用业务字段名。各接口的完整操作示例见下一章。</p>
+<h3 id="project-response">读取项目：返回什么</h3>
+<p><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/getProject">GET /projects/{project}</a> 返回配置及当前处理状态。下面展示完整响应；字段定义省略默认属性，例如 title 的默认 weight=5、index=true、index_field=true、index_pos=true 不再重复列出。</p>
+<pre><code>{
+  "name": "catalog",
+  "revision": 1,
+  "fields": [
+    {
+      "name": "article_id",
+      "type": "id",
+      "vno": 0,
+      "prefix": "Q"
+    },
+    {
+      "name": "title",
+      "type": "title",
+      "vno": 1,
+      "prefix": "B"
+    },
+    {
+      "name": "body",
+      "type": "body",
+      "vno": 2
+    },
+    {
+      "name": "price",
+      "type": "numeric",
+      "vno": 3
+    }
+  ],
+  "authorization": {
+    "enabled": false,
+    "username": "catalog"
+  },
+  "status": {
+    "mode": "normal",
+    "accepted": 8,
+    "applied": 6,
+    "error": "",
+    "pending": {
+      "operations": 1,
+      "documents": 3,
+      "bytes": 1800,
+      "oldest_age_ms": 250,
+      "idle_ms": 250
+    },
+    "import_trigger": {
+      "eligible": false,
+      "reason": "",
+      "limits": {
+        "documents": 1000,
+        "bytes": 1048576,
+        "idle_ms": 1000,
+        "max_wait_ms": 5000
+      }
+    },
+    "archive": {
+      "due": false,
+      "count": 0,
+      "realtime_documents": 12,
+      "realtime_bytes": 24576,
+      "limits": {
+        "documents": 100000,
+        "bytes": 268435456
+      }
+    },
+    "search_log": {
+      "created": true,
+      "failed": false,
+      "pending_batches": 0,
+      "flush_seconds": 60,
+      "retention_days": 30
+    }
+  }
+}</code></pre>
+<div class="table-wrap"><table><thead><tr><th>字段</th><th>含义与使用方式</th></tr></thead><tbody><tr><td><code>name</code></td><td>项目名称。</td></tr><tr><td><code>revision</code></td><td>配置与重置版本：创建为 1，字段实际变更或显式 reset 后递增；普通文档写入、密码修改、在线重建和归档不递增。删除后重建项目从 1 开始，不是全局版本或文档数。</td></tr><tr><td><code>fields</code></td><td>完整字段列表，按配置顺序返回；省略各类型默认属性，保留 type 标签。vno 为只读字段编号，适用时返回 prefix，不适用则省略。参见 /docs/#field-properties。</td></tr><tr><td><code>authorization</code></td><td>项目凭据状态；不返回密码或校验值。enabled 仅表示项目是否设有密码，不表示全局 Basic 是否开启。</td></tr><tr><td><code>status</code></td><td>项目处理状态，与 GET /projects/{project}/status 的结构一致；不同请求的采样时刻可能不同。</td></tr></tbody></table></div>
+<p><code>fields[].name</code> 是业务字段名，<code>type</code> 是类型或 title/body 默认值别名；其他可配置属性的默认值和适用范围见<a href="#field-properties">字段属性详解</a>。<code>vno</code> 是服务分配的只读编号，<code>prefix</code> 是适用字段的只读检索前缀；两者无需手工填写，重置后编号重新分配，不能作为永久业务标识。原样 PUT 回传会自动忽略只读信息。不需要前缀的字段直接省略 prefix，不返回 null；编号与编码机制见<a href="#index-fields">服务端架构</a>。</p>
+<p><code>authorization.enabled</code> 表示本项目是否已设置密码；<code>authorization.username</code> 始终等于项目名，即使 enabled=false 也返回。它不表示全局 Basic 是否已开启，访问规则见<a href="#authorization">鉴权章节</a>。GET 不返回 password、result 或 discarded；后两项用于创建、更新和重置响应。</p>
+<p>响应中的 status 与独立状态接口结构相同，完整字段解释见<a href="#project-status">项目状态与进度</a>。两次请求之间可能有新操作，因此各次读到的状态不必相同。</p>
 </section>
 <section id="quickstart"><h2><small>03</small>从零开始：创建、写入、检索</h2>
 <p>假定服务已在本机 8380 端口运行且未启用鉴权。也可点击每步链接，在 Swagger 中将 project 改为 catalog，按下面的 JSON 执行；使用手册中的 schema 时，主键名为 <code>article_id</code>，不是固定的 id。</p>
@@ -207,7 +285,7 @@ curl -X POST http://127.0.0.1:8380/api/v1/projects/catalog/rebuild \
 <p><a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/getDocument">GET /projects/{project}/documents/{id}</a><a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/deleteDocument">DELETE /projects/{project}/documents/{id}</a></p>
 <pre><code>curl http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1
 curl -X DELETE http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code></pre>
-<p>读取只返回已提交的业务值；删除异步且幂等，提交后文档不再命中，旧版本不会重新出现。</p><h3>批量删除与字段词项删除</h3>
+<p>读取只返回已提交的业务值。删除异步执行，返回 202 不表示文档已经消失；对不存在的主键删除也会接受。处理顺序与完成判断见下文。</p><h3>批量删除与字段词项删除</h3>
 <p class="api-row"><a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/deleteDocuments">DELETE /projects/{project}/documents</a></p>
 <pre><code>{"ids":["a","b"]}
 {"field":"category","terms":["技术","旅游"]}</code></pre>
@@ -216,6 +294,16 @@ curl -X DELETE http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code>
 <p>整批先验证，随后按顺序处理，返回 202/sequence，不同步返回删除篇数。字段条件在实际执行删除时求值：此前接受的写入可被选中，之后的写入保留。提交后仍可暂时检索到旧数据，通过项目 status 的 accepted/applied 确认完成；重复请求会作为新操作接受，并按当时的接受顺序执行。</p>
 <p>在线重建期间的删除与其他文档修改一样，只改变本次正在构建的新内容；重建完成前，查询仍可看到原有内容。需要立即清空全部文档时使用 action=reset。</p>
 <p>pending.documents 对批量 ids 按去重后的主键数量计数，不代表实际删除篇数。字段词项删除无法提前得知匹配量，因此不计入此项；应通过 sequence 与项目进度确认完成。删除文档保留项目配置、同义词、词典及历史搜索统计。</p>
+<h3 id="delete-order">待导入文档能否被删除</h3>
+<p><strong>可以。删除无需等待文档已经可检索。</strong>写入与删除按服务接受的 sequence 顺序处理。删除不会直接撤销此前接受的写入，而是在它之后执行；即使 importer 已经取走前一批写入，随后接受的删除仍会继续处理。没有更新的同主键写入时，删除完成后不会再被较早的写入恢复。</p>
+<pre><code>PUT 文档 p1    → 202 {"accepted":true,"sequence":41}
+DELETE 文档 p1 → 202 {"accepted":true,"sequence":42}
+GET 项目状态   → 等待 error == "" 且 applied >= 42</code></pre>
+<p>以上为顺序示意，序号不保证连续。单条删除、批量 ids 删除和字段词项删除都遵守这一处理顺序。普通模式下，确认完成后按主键读取应返回 404；删除执行前，文档可能短暂可检索。进度查询见<a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">GET /projects/{project}/status</a>，各字段见<a href="#project-status">状态说明</a>。</p>
+<ul><li><strong>之后写入可以重新创建：</strong>如果同主键的新写入在删除之后被接受，最终保留新文档。并发请求以服务接受顺序为准，不以客户端发起时间为准；需要确保先写后删时，先等待写入的 202 响应，再提交删除。</li>
+<li><strong>字段条件在执行时判断：</strong>此前的更新如果已改变字段词项，文档可能不再符合删除条件。需要准确删除某篇文档时使用主键。</li>
+<li><strong>在线重建保留原内容：</strong>重建期间删除作用于新数据集；即使 applied 已追上删除 sequence，原有在线文档仍可见，直到 finish 完成。cancel 会放弃本次新数据集及其中的删除。需要在原内容上删除时，应先完成或取消重建，再在正常模式提交删除；立即清空全部文档则使用 reset。</li>
+<li><strong>故障不能视为完成：</strong>error 非空时检查日志、修复原因后调用 retry，保留的操作会继续处理。正常重启或 importer 异常退出后的恢复不会把较早的写入排到删除之后；恢复完成前仍需查看进度。字段变更或显式 reset 会作废旧的待处理业务操作，并立即清空文档。</li></ul>
 </section>
 <section id="queries"><h2><small>10</small>词项查询、有序值条件与排序</h2>
 <a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a>
@@ -623,6 +711,23 @@ cmake --build build -j4
 <p class="api-row"><a class="api-link" href="/docs/api/#/%E6%9C%8D%E5%8A%A1/healthLive">GET /health/live</a><a class="api-link" href="/docs/api/#/%E6%9C%8D%E5%8A%A1/healthReady">GET /health/ready</a><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">GET /projects/{project}/status</a><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/retryProject">POST /projects/{project}/retry</a></p>
 <p>live 表示服务可以响应存活检查；ready 表示已知项目没有阻塞导入的错误，不是对全部数据的完整校验。项目 status 中 accepted/applied 是操作序号，pending 表示积压，error 给出需要处理的失败。确认 error 为空且 applied 追上目标 sequence 后，再验证文档是否可查。</p>
 <p>mode=normal 表示正常接收文档；rebuilding 表示正在接收全量重建数据；finishing/canceling 表示重建收尾；archiving/publishing 表示服务维护正在进行。维护状态下可先查看进度，不应自行修改数据文件或盲目重发结果未知的请求。</p>
+<h3 id="project-status">项目状态：各字段含义</h3>
+<p>独立状态接口返回的就是项目详情中的 status 对象，不再包裹 name 或 status。上文<a href="#project-response">完整项目响应</a>包含一个积压示例；本节按属性解释单位及判断方式。</p>
+<div class="table-wrap"><table><thead><tr><th>字段</th><th>含义与使用方式</th></tr></thead><tbody><tr><td><code>mode</code></td><td>normal：正常使用；rebuilding：写入新数据集、查询原数据；finishing：等待重建完成与发布；canceling：取消重建，暂不接受文档写入；archiving：自动归档中；publishing：正在发布维护结果。mode 与 error 独立，normal 不代表没有故障。</td></tr><tr><td><code>accepted</code></td><td>本项目最后接受的业务或维护操作序号，不是文档数；序号可有间隔，不要用 accepted-applied 计算积压数。搜索统计另行处理。</td></tr><tr><td><code>applied</code></td><td>已确认处理到的操作序号。error 为空且 applied >= 写入响应的 sequence 表示该操作已处理；在线重建中只表示新数据集已处理，须 finish 完成才发布。reset 会作废旧操作，后续写入也可能改变文档。</td></tr><tr><td><code>error</code></td><td>空字符串表示没有已知的业务导入阻塞；非空时停止接受新的业务写入，应检查服务日志、解决原因后调用 retry。读取状态返回 HTTP 200 不表示导入成功。</td></tr></tbody></table></div>
+<h4>pending：尚待处理的积压</h4>
+<div class="table-wrap"><table><thead><tr><th>字段</th><th>含义与使用方式</th></tr></thead><tbody><tr><td><code>operations</code></td><td>待处理操作数；一个批量请求计一次，包含文档及维护操作。</td></tr><tr><td><code>documents</code></td><td>待处理文档操作数，不是实际影响文档数：批量写入逐篇计（含重复主键），单条删除计 1，ids 删除按去重后的主键数计；字段词项删除和维护操作计 0。</td></tr><tr><td><code>bytes</code></td><td>服务计量的待处理内容字节数；不等于原始 HTTP 正文大小或内存占用。</td></tr><tr><td><code>oldest_age_ms</code></td><td>最早一项仍待处理操作距接受时的毫秒数；没有积压为 0，受系统时钟调整影响。</td></tr><tr><td><code>idle_ms</code></td><td>最近一项仍待处理操作距接受时的毫秒数；不是服务或线程空闲时间，没有积压为 0。</td></tr></tbody></table></div>
+<h4>import_trigger：何时触发导入</h4>
+<div class="table-wrap"><table><thead><tr><th>字段</th><th>含义与使用方式</th></tr></thead><tbody><tr><td><code>eligible</code></td><td>当前是否满足启动处理的条件；不是运行标志，也不承诺开始或完成时间。</td></tr><tr><td><code>reason</code></td><td>当前优先原因：blocked 表示故障阻塞；否则依次为 control（需优先处理的控制操作，例如字段词项删除或项目维护）、documents（数量）、bytes（容量）、clock_adjustment（时钟回退）、max_wait（最老等待）、idle（最近提交后空闲）；空字符串表示无积压或尚未满足阈值。</td></tr><tr><td><code>limits.documents</code></td><td>待处理文档操作数阈值，默认 1000。</td></tr><tr><td><code>limits.bytes</code></td><td>待处理内容字节阈值，默认 1048576（1 MiB）。</td></tr><tr><td><code>limits.idle_ms</code></td><td>最近待处理操作接受后等待的毫秒阈值，默认 1000；持续提交时可由数量、容量或最长等待触发。</td></tr><tr><td><code>limits.max_wait_ms</code></td><td>最早待处理操作的等待毫秒阈值，默认 5000；不是完成时限。</td></tr></tbody></table></div>
+<p>reason 只返回当前优先的一项原因；blocked 优先于其他原因，没有积压或暂未满足条件时为空字符串。eligible=true 不等于 importer 正在运行。持续写入即使一直没有空闲，也能由数量、容量或最长等待触发；调度与并发机制见<a href="#index-writes">服务端架构</a>。</p>
+<h4>archive：自动维护统计</h4>
+<div class="table-wrap"><table><thead><tr><th>字段</th><th>含义与使用方式</th></tr></thead><tbody><tr><td><code>due</code></td><td>待归档部分非空且达到至少一项启用的阈值；不代表归档已运行或完成。</td></tr><tr><td><code>count</code></td><td>已完成的自动归档次数，不是文档数，也不提供提交历史。</td></tr><tr><td><code>realtime_documents</code></td><td>最近一次确认提交后，待归档部分的有效文档数；不含待处理写入，不是项目全部文档数。归档完成后归零，项目仍可有可检索文档。</td></tr><tr><td><code>realtime_bytes</code></td><td>待归档部分占用的文件字节数，含存储开销，不是业务 JSON 大小或内存占用；依据最近确认的提交统计。</td></tr><tr><td><code>limits.documents</code></td><td>文档数阈值，默认 100000；0 禁用该条件。</td></tr><tr><td><code>limits.bytes</code></td><td>文件容量字节阈值，默认 268435456（256 MiB）；0 禁用该条件。两项均为 0 时禁用自动归档。</td></tr></tbody></table></div>
+<p>这些数值只描述待归档部分，不能据此判断项目总文档数；统计可能稍滞后于正在执行的提交。需要检索结果总量估计时，执行空 query、limit=0 的<a href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">搜索请求</a>，查看 total.estimated、total.lower_bound、total.upper_bound。自动归档的数据库组织见<a href="#archive">服务端架构</a>。</p>
+<h4>search_log：搜索统计处理状态</h4>
+<div class="table-wrap"><table><thead><tr><th>字段</th><th>含义与使用方式</th></tr></thead><tbody><tr><td><code>created</code></td><td>搜索统计功能是否已初始化；true 不表示已经记录过搜索。</td></tr><tr><td><code>retention_days</code></td><td>逐日统计保留天数，默认 30；不用于清除累计统计。日期按服务本地时区（TZ）计算。</td></tr><tr><td><code>failed</code></td><td>搜索统计处理是否存在已知错误，与业务导入 error 分开，不代表业务查询不可用。</td></tr><tr><td><code>pending_batches</code></td><td>已接受但尚未处理的统计批次数，不含尚在聚合中的搜索记录；0 不表示统计已实时刷新，也不是候选词构建进度。</td></tr><tr><td><code>flush_seconds</code></td><td>搜索记录的聚合发送间隔（秒），默认 60；达到批量阈值可提前发送。</td></tr></tbody></table></div>
+<p>即使 created=false，也会返回该对象及当前生效的间隔、保留天数。搜索统计失败与业务导入失败分别观察；候选词进度使用<a class="api-link" href="/docs/api/#/%E6%90%9C%E7%B4%A2%E8%BE%85%E5%8A%A9/getCandidateStatus">GET /projects/{project}/candidates/status</a>，统计使用方法见<a href="#search-logs">搜索日志与辅助检索</a>。</p>
+<h4>怎样确认一项操作完成</h4>
+<ol><li>保存写入或删除返回的 sequence。</li><li>轮询项目状态，先检查 error；非空时检查服务日志，解决原因后调用 retry。</li><li>普通模式下等待 applied 大于或等于目标 sequence，再验证实际文档或查询结果。无需等待其他调用方后来提交的所有请求完成。</li><li>在线重建时 applied 只表示本次新数据集的处理进度，须提交 finish，并等 mode=normal、error 为空后验证已发布结果。</li></ol>
+<p>accepted/applied 不是文档数，两者相减也不是 pending.operations。后续更新、删除或 reset 会改变数据，进度值不能证明历史文档永久存在。HTTP 200、mode=normal、eligible=true、pending.documents=0 中任何一项都不能单独证明某次操作成功。</p>
 <h3 id="backup">停机备份与恢复</h3>
 <p>使用随项目提供的 tools/xs-backup.py（安装后为 xs-backup），需要 Python 3 和与服务匹配的 xapian-check。先向 master 发送 SIGTERM 并等待整个服务退出；工具不会替你停止服务，也不会只复制某一个项目或数据库。以下命令在源码目录执行：</p>
 <pre><code>python3 tools/xs-backup.py backup --data ./data --output /backup/xs-saved \

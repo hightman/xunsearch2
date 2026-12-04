@@ -4,6 +4,12 @@
 
 int main(int argc, char **argv) {
     try {
+        if (argc == 3 && std::string(argv[1]) == "locked") {
+            Xapian::Database db(argv[2]);
+            std::cout << nlohmann::json{{"locked", db.locked()},
+                                      {"checkpoint", db.get_metadata("xs.applied")}}.dump() << '\n';
+            return 0;
+        }
         if (argc == 4 && std::string(argv[1]) == "metadata") {
             const auto values = nlohmann::json::parse(argv[3]);
             Xapian::WritableDatabase db(argv[2], Xapian::DB_OPEN);

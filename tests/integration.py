@@ -1413,6 +1413,91 @@ class BatchDelete(unittest.TestCase):
     def remove(self, body):
         return self.service.request('DELETE', self.base + '/documents', body, 202)
 
+    def test_delete_covers_not_yet_imported_documents_for_every_selector(self):
+        project = Path(self.temp.name) / 'projects/demo'
+        with (project / 'db.import.lock').open('r+b') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for id, selector in [('single', None), ('ids', {'ids': ['ids']}), ('terms', {'field': 'tag', 'terms': ['gone-terms']})]:
+                write = self.put(id, {'title': 'queued', 'tag': 'gone-' + id})
+                deletion = self.service.request('DELETE', self.base + '/documents/' + id, expected=202) if selector is None else self.remove(selector)
+                self.assertGreater(deletion['sequence'], write['sequence'])
+            self.assertEqual(self.status()['pending']['operations'], 6)
+        self.wait()
+        self.assertEqual(self.query()['hits'], [])
+        for id in ['single', 'ids', 'terms']:
+            self.service.request('GET', self.base + '/documents/' + id, expected=404)
+        self.put('single', {'title': 'newer write'}); self.wait()
+        self.assertEqual(self.service.request('GET', self.base + '/documents/single')['fields']['title'], 'newer write')
+
+    def test_delete_after_importer_captured_write_survives_running_and_crashed_actor(self):
+        project = Path(self.temp.name) / 'projects/demo'
+        fixture = str(Path(BINARY).parent / 'index_fixture')
+        for crash in [False, True]:
+            with self.subTest(crash=crash):
+                id = 'crash' if crash else 'running'
+                with (project / 'db.import.lock').open('r+b') as writer:
+                    fcntl.flock(writer, fcntl.LOCK_EX)
+                    with (project / 'publish.lock').open('r+b') as gate:
+                        fcntl.flock(gate, fcntl.LOCK_SH)
+                        write = self.put(id, {'title': 'captured before delete'})
+                        fcntl.flock(writer, fcntl.LOCK_UN)
+                        until = time.monotonic() + 10
+                        while time.monotonic() < until:
+                            native = json.loads(subprocess.check_output([fixture, 'locked', str(project / 'db')]))
+                            if native['locked']:break
+                            time.sleep(.02)
+                        else:self.fail('Importer did not open the writable native database')
+                        self.assertLess(int(native['checkpoint']), write['sequence'])
+                        # Native open happens after the importer snapshots its SQL batch.
+                        # Holding publish.lock prevents that old batch from committing.
+                        deletion = self.service.request('DELETE', self.base + '/documents/' + id, expected=202)
+                        self.assertGreater(deletion['sequence'], write['sequence'])
+                        if crash:
+                            coordinator = json.loads((Path(self.temp.name) / 'processes.json').read_text())['coordinator']
+                            output = subprocess.check_output(['ps', '-ww', '-axo', 'pid=,ppid=,args='], text=True)
+                            actors = [int(parts[0]) for line in output.splitlines()
+                                      if len(parts := line.split(None, 2)) == 3 and int(parts[1]) == coordinator
+                                      and parts[2].strip() == 'xunsearch2: importer demo/db']
+                            self.assertEqual(len(actors), 1, output)
+                            os.kill(actors[0], signal.SIGKILL)
+                if crash:
+                    until = time.monotonic() + 10
+                    while time.monotonic() < until:
+                        if self.status()['error']:break
+                        time.sleep(.03)
+                    else:self.fail('Importer failure was not reported')
+                    self.assertLess(self.status()['applied'], deletion['sequence'])
+                    self.service.request('POST', self.base + '/retry', {}, 202)
+                state = self.wait()
+                self.assertGreaterEqual(state['applied'], deletion['sequence'])
+                self.service.request('GET', self.base + '/documents/' + id, expected=404)
+        self.service.stop(); self.service = Service(self.temp.name)
+        self.wait()
+        self.assertEqual(self.query()['hits'], [])
+
+    def test_committed_delete_does_not_revive_earlier_write_when_sql_ack_is_lost(self):
+        project = Path(self.temp.name) / 'projects/demo'
+        saved = Path(self.temp.name) / 'before-delete-ack.sqlite3'
+        with (project / 'db.import.lock').open('r+b') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            write = self.put('replayed', {'title': 'must not reappear'})
+            deletion = self.service.request('DELETE', self.base + '/documents/replayed', expected=202)
+            self.assertGreater(deletion['sequence'], write['sequence'])
+            with closing(sqlite3.connect(f'file:{project / "metadata.sqlite3"}?mode=ro', uri=True)) as source, closing(sqlite3.connect(saved)) as target:
+                source.backup(target)
+        self.wait()
+        self.service.request('GET', self.base + '/documents/replayed', expected=404)
+        self.service.stop()
+        # Keep the already committed native delete, but recover SQL with both jobs
+        # still pending, exactly as if the completion acknowledgement was lost.
+        shutil.copyfile(saved, project / 'metadata.sqlite3')
+        for suffix in ['-wal', '-shm']:(project / ('metadata.sqlite3' + suffix)).unlink(missing_ok=True)
+        self.service = Service(self.temp.name)
+        state = self.wait()
+        self.assertGreaterEqual(state['applied'], deletion['sequence'])
+        self.service.request('GET', self.base + '/documents/replayed', expected=404)
+        self.assertEqual(self.query()['hits'], [])
+
     def test_ids_are_case_sensitive_deduplicated_and_ordered_with_later_writes(self):
         self.service.request('POST', self.base + '/documents', [
             {'id': 'Key', 'title': 'upper'}, {'id': 'key', 'title': 'lower'}, {'id': 'keep', 'title': 'keep'}], 202)
