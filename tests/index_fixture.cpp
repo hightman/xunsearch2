@@ -7,7 +7,9 @@ int main(int argc, char **argv) {
         if (argc == 3 && std::string(argv[1]) == "locked") {
             Xapian::Database db(argv[2]);
             std::cout << nlohmann::json{{"locked", db.locked()},
-                                      {"checkpoint", db.get_metadata("xs.applied")}}.dump() << '\n';
+                                        {"checkpoint", db.get_metadata("xs.applied")}}
+                             .dump()
+                      << '\n';
             return 0;
         }
         if (argc == 4 && std::string(argv[1]) == "metadata") {
@@ -66,6 +68,24 @@ int main(int argc, char **argv) {
             if (body.contains("checkpoint"))
                 db.set_metadata("xs.applied",
                                 std::to_string(body["checkpoint"].get<std::int64_t>()));
+            db.commit();
+            return 0;
+        }
+        if (argc == 3 && std::string(argv[1]) == "candidate-stale") {
+            Xapian::WritableDatabase db(argv[2], Xapian::DB_OPEN);
+            std::vector<Xapian::docid> ids;
+            for (auto id = db.postlist_begin("T"); id != db.postlist_end("T"); ++id)
+                ids.push_back(*id);
+            for (auto id : ids) {
+                auto doc = db.get_document(id);
+                auto data = nlohmann::json::parse(doc.get_data());
+                data["derived_epoch"] = "different-pinyin-resource";
+                data["spellings"].push_back("obsoletepinyin");
+                doc.add_boolean_term("P=obsoletepinyin");
+                db.add_spelling("obsoletepinyin", 1);
+                doc.set_data(data.dump());
+                db.replace_document(id, doc);
+            }
             db.commit();
             return 0;
         }

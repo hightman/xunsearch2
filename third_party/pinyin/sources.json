@@ -1,0 +1,37 @@
+{
+  "sources": [
+    {
+      "kind": "characters",
+      "file": "characters.txt",
+      "repository": "https://github.com/mozillazg/pinyin-data",
+      "commit": "056e333e26926c3f532519264ec32a6c71aafed2",
+      "upstream_file": "pinyin.txt",
+      "license": "MIT",
+      "sha256": "57f110a03bf8f67a445fc3be2f61dad87bef172f2e9a73ebc3519a2e938d6d0f"
+    },
+    {
+      "kind": "phrases",
+      "file": "phrases.txt",
+      "repository": "https://github.com/mozillazg/phrase-pinyin-data",
+      "commit": "99b9fa87503f6598c94dd7c083c170b71675410b",
+      "upstream_file": "pinyin.txt",
+      "license": "MIT",
+      "sha256": "8dc18f4d07772759d8a96ca3a0882d5aa8b5db012fe654c71ed5e48a6a457aa8"
+    },
+    {
+      "kind": "supplement",
+      "file": "phrases-extra.txt",
+      "repository": "https://github.com/mozillazg/phrase-pinyin-data",
+      "commit": "99b9fa87503f6598c94dd7c083c170b71675410b",
+      "upstream_file": "large_pinyin.txt",
+      "license": "MIT",
+      "sha256": "6d88cd05ad11fcd4f855eea2a5a9c639a3c2edc3ea754d2ab402ba128dbe3d2b"
+    },
+    {
+      "kind": "overrides",
+      "file": "overrides.txt",
+      "origin": "xunsearch2 curated pronunciation corrections",
+      "sha256": "ef3cd2e6f92a5928436fee708ba4073c7a87dc7dcd3448157aa60c6b9ae5763e"
+    }
+  ]
+}

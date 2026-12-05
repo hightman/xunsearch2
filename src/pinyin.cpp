@@ -1,77 +1,51 @@
 #include "pinyin.hpp"
 #include "pinyin_data.hpp"
 #include <xapian.h>
-#include <unordered_map>
-#include <unordered_set>
 #include <string_view>
 #include <functional>
 #include <algorithm>
-#include <cctype>
+#include <cstdint>
+#include <iterator>
 #include <set>
 namespace xs {
 namespace {
-struct Dictionary {
-    std::unordered_map<std::string_view, std::string_view> words;
-    std::unordered_set<std::string> syllables;
-    std::size_t longest = 1;
-    Dictionary() {
-        words.reserve(100000);
-        std::string_view source(pinyin_data);
-        for (std::size_t start = 0; start < source.size();) {
-            auto end = source.find('\n', start);
-            if (end == source.npos)
-                end = source.size();
-            auto line = source.substr(start, end - start);
-            start = end + 1;
-            auto gap = line.find(' ');
-            if (gap == line.npos || gap == 0 || line.front() == '#')
-                continue;
-            const auto key = line.substr(0, gap), reading = line.substr(gap + 1);
-            words.emplace(key, reading);
-            longest = std::max(
-                longest, static_cast<std::size_t>(std::distance(
-                             Xapian::Utf8Iterator(std::string(key)), Xapian::Utf8Iterator())));
-        }
-        std::string_view values(syllable_data);
-        for (std::size_t start = 0; start < values.size();) {
-            auto end = values.find('\n', start);
-            if (end == values.npos)
-                end = values.size();
-            auto word = values.substr(start, end - start);
-            start = end + 1;
-            while (!word.empty() && std::isspace(static_cast<unsigned char>(word.back())))
-                word.remove_suffix(1);
-            if (!word.empty() && word.front() != '#')
-                syllables.emplace(word);
-        }
-        // The historical syllable table is incomplete. Single-character
-        // readings supply the remaining explicit syllables (e.g. chong, nv).
-        for (const auto &[key, readings] : words) {
-            const std::string character(key);
-            auto it = Xapian::Utf8Iterator(character);
-            if (it == Xapian::Utf8Iterator() || ++it != Xapian::Utf8Iterator())
-                continue;
-            for (std::size_t start = 0; start < readings.size();) {
-                auto end = readings.find(' ', start);
-                if (end == readings.npos)
-                    end = readings.size();
-                auto reading = readings.substr(start, end - start);
-                start = end + 1;
-                if (reading.size() <= 6 && !reading.empty() &&
-                    std::all_of(reading.begin(), reading.end(),
-                                [](char c) { return c >= 'a' && c <= 'z'; }))
-                    syllables.emplace(reading);
-            }
-        }
-    }
-};
-const Dictionary &dictionary() {
-    static const Dictionary result;
-    return result;
-}
+#include "../third_party/pinyin/table.inc"
 bool han(unsigned value) {
-    return (value >= 0x3400 && value <= 0x9fff) || (value >= 0xf900 && value <= 0xfaff) ||
-           (value >= 0x20000 && value <= 0x323af);
+    return value == 0x3007 || (value >= 0x3400 && value <= 0x9fff) ||
+           (value >= 0xf900 && value <= 0xfaff) || (value >= 0x20000 && value <= 0x3347f);
+}
+// The trie is embedded in the executable's read-only image. Integer offsets
+// need no dynamic initialization or pointer fixups in each worker/importer.
+std::pair<std::string_view, std::size_t> reading(const std::vector<unsigned> &text,
+                                                 std::size_t start) {
+    const PhoneticNode *node = &phonetic_nodes[0];
+    std::pair<std::string_view, std::size_t> best;
+    for (auto i = start; i < text.size() && han(text[i]); ++i) {
+        const auto page = text[i] >> 8;
+        if (i == start && page + 1 >= std::size(phonetic_root_pages))
+            break;
+        const auto *begin = phonetic_nodes + (i == start ? phonetic_root_pages[page] : node->first);
+        const auto *end =
+            i == start ? phonetic_nodes + phonetic_root_pages[page + 1] : begin + node->count;
+        const auto *found =
+            std::lower_bound(begin, end, text[i], [](const PhoneticNode &entry, unsigned cp) {
+                return entry.codepoint < cp;
+            });
+        if (found == end || found->codepoint != text[i])
+            break;
+        node = found;
+        if (node->reading)
+            best = {phonetic_readings + node->reading, i - start + 1};
+    }
+    return best;
+}
+bool is_syllable(std::string_view value) {
+    const auto *begin = std::begin(phonetic_syllables);
+    const auto *end = std::end(phonetic_syllables);
+    auto found = std::lower_bound(begin, end, value, [](const auto &entry, std::string_view word) {
+        return std::string_view(entry) < word;
+    });
+    return found != end && std::string_view(*found) == value;
 }
 char vowel(unsigned value) {
     switch (value) {
@@ -80,6 +54,9 @@ char vowel(unsigned value) {
     case U'ǎ':
     case U'à':
         return 'a';
+    case U'ê':
+    case U'ế':
+    case U'ề':
     case U'ē':
     case U'é':
     case U'ě':
@@ -127,7 +104,7 @@ std::string normalize(const std::string &text) {
             result += latin;
         else if (cp == 0x0308 && !result.empty() && result.back() == 'u')
             result.back() = 'v';
-        else if (cp == 0x0300 || cp == 0x0301 || cp == 0x0304 || cp == 0x030c)
+        else if (cp == 0x0300 || cp == 0x0301 || cp == 0x0302 || cp == 0x0304 || cp == 0x030c)
             continue;
         else
             Xapian::Unicode::append_utf8(result, cp);
@@ -137,7 +114,6 @@ std::string normalize(const std::string &text) {
 std::vector<std::string> split_syllables(const std::string &text, std::size_t wanted = 0) {
     if (text.empty() || text.size() > 180)
         return {};
-    auto &dict = dictionary();
     const auto width = wanted ? wanted + 1 : 1;
     std::vector<int> memo((text.size() + 1) * width, -2);
     std::function<bool(std::size_t, std::size_t)> parse = [&](std::size_t offset,
@@ -151,7 +127,7 @@ std::vector<std::string> split_syllables(const std::string &text, std::size_t wa
             return next >= 0;
         next = -1;
         for (std::size_t n = std::min<std::size_t>(6, text.size() - offset); n; --n) {
-            if (!dict.syllables.count(text.substr(offset, n)))
+            if (!is_syllable(std::string_view(text).substr(offset, n)))
                 continue;
             if (parse(offset + n, wanted ? remaining - 1 : 0)) {
                 next = static_cast<int>(n);
@@ -173,6 +149,8 @@ std::vector<std::string> split_syllables(const std::string &text, std::size_t wa
     return result;
 }
 std::vector<std::string> pronunciation(std::string_view value, std::size_t characters) {
+    if (characters == 1)
+        return {std::string(value)};
     std::vector<std::string> pieces;
     std::string part;
     for (char c : value) {
@@ -237,35 +215,20 @@ std::vector<PhoneticForm> phonetics(const std::string &text) {
         offsets.push_back(copy.size());
     }
     std::vector<PhoneticForm> result(1);
-    const auto &dict = dictionary();
     for (std::size_t i = 0; i < characters.size();) {
         std::vector<PhoneticForm> alternatives;
         std::size_t consumed = 0;
         if (han(characters[i])) {
-            for (auto n = std::min(dict.longest, characters.size() - i); n; --n) {
-                if (!std::all_of(characters.begin() + i, characters.begin() + i + n, han))
-                    continue;
-                const auto key =
-                    std::string_view(copy).substr(offsets[i], offsets[i + n] - offsets[i]);
-                const auto found = dict.words.find(key);
-                if (found == dict.words.end())
-                    continue;
-                auto readings = found->second;
-                while (!readings.empty() && alternatives.size() < 4) {
-                    while (!readings.empty() && readings.front() == ' ')
-                        readings.remove_prefix(1);
-                    auto end = readings.find_first_of(" \r\t");
-                    if (end == readings.npos)
-                        end = readings.size();
-                    if (end)
-                        alternatives.push_back(
-                            form(pronunciation(readings.substr(0, end), n), true));
-                    if (n > 1 || end == readings.size())
-                        break;
-                    readings.remove_prefix(end + 1);
-                }
-                consumed = n;
-                break;
+            const auto match = reading(characters, i);
+            auto readings = match.first;
+            consumed = match.second;
+            while (!readings.empty() && alternatives.size() < 4) {
+                const auto end = readings.find(' ');
+                alternatives.push_back(
+                    form(pronunciation(readings.substr(0, end), consumed), true));
+                if (end == readings.npos)
+                    break;
+                readings.remove_prefix(end + 1);
             }
         }
         if (alternatives.empty()) {

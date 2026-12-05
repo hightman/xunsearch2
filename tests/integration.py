@@ -2847,6 +2847,43 @@ class Candidates(unittest.TestCase):
         self.assertEqual(self.entries()['newword']['business_count'], 1)
         self.assertEqual(self.entries()['oldword']['count'], 1)
 
+    def test_pinyin_recipe_change_refreshes_derived_data_and_preserves_counts(self):
+        self.put('one', {'title': 'alpha'})
+        self.wait(); self.wait_candidates()
+        self.query('alpha')
+        until = time.monotonic() + 20
+        while not self.service.request('POST', self.base + '/hot', {})['items'] and time.monotonic() < until:
+            time.sleep(.05)
+        expected = self.entries()
+        project = Path(self.temp.name) / 'projects/demo'
+        self.service.stop()
+        with closing(sqlite3.connect(project / 'metadata.sqlite3')) as db:
+            state = json.loads(db.execute("SELECT value FROM metadata WHERE key='candidates.state'").fetchone()[0])
+            previous_full = state['completed_full']
+            state['completed_recipe'] = 'different-pinyin-resource'
+            db.execute("UPDATE metadata SET value=? WHERE key='candidates.state'", (json.dumps(state),))
+            db.commit()
+        subprocess.run([str(Path(BINARY).parent / 'index_fixture'), 'candidate-stale', str(project / 'log')], check=True, capture_output=True)
+        # A resource/logic change must trigger a full refresh independently of
+        # regular intervals, without changing business documents or true counts.
+        self.service = Service(self.temp.name, '--candidate-full-seconds', '2592000',
+                               '--candidate-update-seconds', '2592000')
+        self.wait_candidates()
+        actual = self.entries()
+        self.assertEqual(set(actual), set(expected))
+        self.assertEqual(actual['alpha']['derived_epoch'], expected['alpha']['derived_epoch'])
+        self.assertNotIn('obsoletepinyin', actual['alpha']['spellings'])
+        with self.service.metadata(project / 'metadata.sqlite3') as db:
+            current = json.loads(db.execute("SELECT value FROM metadata WHERE key='candidates.state'").fetchone()[0])
+        self.assertNotEqual(current['completed_full'], previous_full)
+        self.assertEqual(actual['alpha']['business_count'], 1)
+        self.assertEqual(actual['alpha']['count'], 1)
+        self.assertEqual(self.service.request('POST', self.base + '/hot', {})['items'], [{'text': 'alpha', 'count': 1}])
+        self.assertEqual(self.auxiliary('suggest', 'alp')[0]['text'], 'alpha')
+        self.service.stop(); self.service = Service(self.temp.name)
+        self.wait_candidates()
+        self.assertEqual(self.entries(), actual)
+
     def test_short_configured_incremental_interval_applies_after_restart(self):
         self.put('one', {'title': 'firstword'})
         self.wait(); self.wait_candidates()
