@@ -2246,7 +2246,8 @@ class QueryDeadlines(unittest.TestCase):
             self.assertEqual(future.result(timeout=3)[0], 200)
         self.assertEqual(self.registry()['workers'], [self.old])
         help = subprocess.check_output([BINARY, '--help'], text=True)
-        self.assertIn('retiring worker drain 30000 ms', help)
+        self.assertIn('默认 30000 ms；范围 1..600000', help)
+        self.assertEqual(subprocess.check_output([BINARY, '-h'], text=True), help)
         self.assertIn('--worker-drain-ms', help)
 
 
