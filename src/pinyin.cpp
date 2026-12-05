@@ -9,7 +9,7 @@
 #include <set>
 namespace xs {
 namespace {
-#include "../third_party/pinyin/table.inc"
+#include "table.inc"
 bool han(unsigned value) {
     return value == 0x3007 || (value >= 0x3400 && value <= 0x9fff) ||
            (value >= 0xf900 && value <= 0xfaff) || (value >= 0x20000 && value <= 0x3347f);

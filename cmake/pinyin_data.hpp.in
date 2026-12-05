@@ -1,4 +1,0 @@
-#pragma once
-namespace xs {
-inline constexpr char phonetic_recipe[] = "pinyin-trie-@PINYIN_TABLE_HASH@-@PINYIN_LOGIC_HASH@";
-}

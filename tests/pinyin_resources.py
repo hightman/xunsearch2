@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 root = Path(__file__).resolve().parent.parent
-subprocess.run([sys.executable, str(root / 'scripts/generate_pinyin.py'), '--check'], check=True)
+subprocess.run([sys.executable, str(root / 'scripts/generate_pinyin.py'), '--output-dir', sys.argv[2], '--check'], check=True)
 spec = importlib.util.spec_from_file_location('pinyin_generator', root / 'scripts/generate_pinyin.py')
 generator = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(generator)

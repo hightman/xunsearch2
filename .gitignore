@@ -3,3 +3,8 @@
 __pycache__/
 *.pyc
 .DS_Store
+
+# Generated pinyin resources (release packaging may stage these here).
+/third_party/pinyin/table.inc
+/third_party/pinyin/table.json
+/third_party/pinyin/pinyin_data.hpp

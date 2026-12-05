@@ -112,10 +112,23 @@ def build():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output-dir', type=Path, required=True,
+                        help='Build directory for generated resources')
+    parser.add_argument('--logic-file', type=Path, default=ROOT / 'src/pinyin.cpp',
+                        help='Conversion implementation included in the resource fingerprint')
     parser.add_argument('--check', action='store_true', help='Verify reproducible generated files')
     args = parser.parse_args()
     table, stats = build()
-    for path, content in [(DATA / 'table.inc', table), (DATA / 'table.json', stats)]:
+    table_hash = json.loads(stats)['sha256']
+    logic_hash = hashlib.sha256(args.logic_file.read_bytes()).hexdigest()
+    header = ('#pragma once\nnamespace xs {\n'
+              'inline constexpr char phonetic_recipe[] = '
+              f'"pinyin-trie-{table_hash}-{logic_hash}";\n}}\n')
+    if not args.check:
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+    for filename, content in [('table.inc', table), ('table.json', stats),
+                              ('pinyin_data.hpp', header)]:
+        path = args.output_dir / filename
         if args.check:
             if not path.exists() or path.read_bytes() != content.encode('utf-8'):
                 raise SystemExit(f'Generated resource differs: {path}')

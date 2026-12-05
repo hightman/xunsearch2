@@ -68,12 +68,27 @@ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/docs/api-ui.html" API_UI)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/third_party/swagger-ui/swagger-ui-bundle.js" SWAGGER_UI_JS)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/third_party/swagger-ui/swagger-ui.css" SWAGGER_UI_CSS)
 configure_file(cmake/resources.hpp.in generated/resources.hpp @ONLY)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS third_party/pinyin/table.inc src/pinyin.cpp)
-file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pinyin/table.inc" PINYIN_TABLE_HASH)
-file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/src/pinyin.cpp" PINYIN_LOGIC_HASH)
-configure_file(cmake/pinyin_data.hpp.in generated/pinyin_data.hpp @ONLY)
+# Git source checkouts generate pinyin resources as part of the developer build.
+# Release distribution rules will carry generated tables with Autoconf/Libtool.
+find_package(Python3 3.9 COMPONENTS Interpreter REQUIRED)
+set(PINYIN_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/pinyin")
+set(PINYIN_GENERATED "${PINYIN_OUTPUT_DIR}/table.inc"
+                     "${PINYIN_OUTPUT_DIR}/table.json"
+                     "${PINYIN_OUTPUT_DIR}/pinyin_data.hpp")
+add_custom_command(
+  OUTPUT ${PINYIN_GENERATED}
+  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/generate_pinyin.py"
+          --output-dir "${PINYIN_OUTPUT_DIR}"
+          --logic-file "${CMAKE_CURRENT_SOURCE_DIR}/src/pinyin.cpp"
+  DEPENDS scripts/generate_pinyin.py src/pinyin.cpp third_party/pinyin/sources.json
+          third_party/pinyin/characters.txt third_party/pinyin/phrases.txt
+          third_party/pinyin/phrases-extra.txt third_party/pinyin/overrides.txt
+  COMMENT "Generating immutable pinyin tables"
+  VERBATIM)
+add_custom_target(pinyin_resources DEPENDS ${PINYIN_GENERATED})
 add_library(xs_pinyin STATIC src/pinyin.cpp)
-target_include_directories(xs_pinyin PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+add_dependencies(xs_pinyin pinyin_resources)
+target_include_directories(xs_pinyin PUBLIC src PRIVATE "${PINYIN_OUTPUT_DIR}")
 target_link_libraries(xs_pinyin PUBLIC xs_scws_context)
 add_library(xs_scws_context STATIC src/scws_context.cpp)
 target_include_directories(xs_scws_context PUBLIC src "${SCWS2_INCLUDE_DIR}")
@@ -99,7 +114,6 @@ if(XS_SANITIZE)
 endif()
 include(CTest)
 if(BUILD_TESTING)
-  find_package(Python3 COMPONENTS Interpreter REQUIRED)
   add_test(NAME integration COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration.py" "$<TARGET_FILE:xunsearch2>")
   set_tests_properties(integration PROPERTIES TIMEOUT 1200)
   get_filename_component(XAPIAN_BIN_DIR "${XAPIAN_CONFIG}" DIRECTORY)
@@ -131,7 +145,7 @@ if(BUILD_TESTING)
   target_link_libraries(pinyin_test PRIVATE xs_pinyin)
   set_target_properties(pinyin_test PROPERTIES BUILD_RPATH "${XAPIAN_RUNTIME_DIRS}")
   add_test(NAME pinyin COMMAND pinyin_test "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/pinyin-cases.tsv")
-  add_test(NAME pinyin_resources COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/pinyin_resources.py" "$<TARGET_FILE:pinyin_test>")
+  add_test(NAME pinyin_resources COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/pinyin_resources.py" "$<TARGET_FILE:pinyin_test>" "${PINYIN_OUTPUT_DIR}")
   add_executable(pinyin_bench EXCLUDE_FROM_ALL tests/pinyin_bench.cpp)
   target_link_libraries(pinyin_bench PRIVATE xs_pinyin)
   set_target_properties(pinyin_bench PROPERTIES BUILD_RPATH "${XAPIAN_RUNTIME_DIRS}")

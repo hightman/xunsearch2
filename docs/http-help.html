@@ -658,7 +658,7 @@ apple NOT green                → apple</code></pre>
 <p>log 使用专用文档及 value 结构保存累计、逐日、本周/上周计数，与业务 fields 无关；业务 reset 不清空真实热度。日志写入与业务写入各自单点，可并行，但共享 importer 数量和全服务持久队列预算。目前 log 单库写入，不把重叠计数文档直接 compact 当作正确累加。</p>
 <p>建议、相关搜索和纠错的候选来自成功日志，以及在线 db+db_a 中的无字段业务词项；排除主键、字段 prefix、词干副本、纯数字和内部标记，不设最低文档频次。原词、全拼、首字母、模糊音及 spelling 派生项保存到 log，返回前再次查询业务组合确认有命中。</p>
 <p>候选刷新复用 log 的唯一 importer，统计批次可在分块之间提交。默认半小时增量、每日全量校准；全量候选与归档共用一个重任务名额。扫描和清理每块最多 512 项，以原生检查点恢复；未确认的脏词与后续变更合并，记录无效或超预算时完整校准。资源内容指纹变化触发全量刷新，保留真实历史次数。</p>
-<p>拼音映射由固定版本的 pinyin-data、phrase-pinyin-data 和人工校正生成紧凑 Unicode trie，随可执行程序交付；各进程共享程序只读映射，不在启动或首次请求时解析词表、建立私有哈希表。节点使用整数偏移，无进程私有指针重定位；无需额外资源服务或运行时语言库。此映射与 scws2 分词词典分离，后者继续使用 XDB2。候选索引包含全拼、简拼和模糊音表示，查询侧按相同转换规则召回，再进行去重、排序和业务命中校验。拼音派生不增加真实热搜次数。生成表内容及转换代码共同形成候选资源指纹；变化后自动安排完整候选校准，重算派生词与 spelling，保留业务文档、候选来源频次和历史搜索次数。生成过程和来源校验见源码 third_party/pinyin/README.md。</p>
+<p>开发构建时，由固定版本的 pinyin-data、phrase-pinyin-data 和人工校正生成紧凑 Unicode trie，随可执行程序交付；各进程共享程序只读映射，不在启动或首次请求时解析词表、建立私有哈希表。节点使用整数偏移，无进程私有指针重定位；无需额外资源服务或运行时语言库。此映射与 scws2 分词词典分离，后者继续使用 XDB2。候选索引包含全拼、简拼和模糊音表示，查询侧按相同转换规则召回，再进行去重、排序和业务命中校验。拼音派生不增加真实热搜次数。生成表内容及转换代码共同形成候选资源指纹；变化后自动安排完整候选校准，重算派生词与 spelling，保留业务文档、候选来源频次和历史搜索次数。生成过程和来源校验见源码 third_party/pinyin/README.md。</p>
 <h3 id="index-recovery">锁、项目身份与请求版本</h3>
 <p>publish.lock 保护单个项目的配置和视图切换，业务查询取得一致 schema 与库状态后，用 reader.*.gN.lock 固定相应代次。新视图发布后，旧读者继续访问旧文件，独立回收线程等读锁释放再删除；等待一个项目不会占住全局发布锁或阻止其他项目调度。</p>
 <p>项目目录和 metadata.sqlite3 的物理身份、项目实例 ID、字段 revision、索引物理 ID 及 importer epoch/nonce 分别承担不同校验。目录移走后不再受理或调度，importer 在逐文档和提交前检查资格，不按原路径复活目录；同名新项目具有新实例身份。读取不会创建缺失运行锁，创建或服务启动负责准备锁文件。</p>
@@ -703,7 +703,7 @@ apple NOT green                → apple</code></pre>
 <pre><code>cmake -S . -B build -DXAPIAN_ROOT=/usr/local/xapian2 -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j4
 ./build/xunsearch2 --data ./data --host 127.0.0.1 --port 8380</code></pre>
-<p>需要 C++17、CMake 3.20+、pkg-config、libevent 2.1+、SQLite3、OpenSSL Crypto 3.0+、启用 scws2/inmemory 的 xapian-scws2 和提供 scws2_clone 的 scws2。XAPIAN_ROOT 是安装前缀；scws2 安装在其他位置时添加 -DSCWS2_ROOT=/path/to/scws2，服务与 Xapian 应使用同一套 scws2 库。</p>
+<p>从 Git 源码开发构建需要 C++17、CMake 3.20+、Python 3.9+（生成拼音查找表）、pkg-config、libevent 2.1+、SQLite3、OpenSSL Crypto 3.0+、启用 scws2/inmemory 的 xapian-scws2 和提供 scws2_clone 的 scws2。XAPIAN_ROOT 是安装前缀；scws2 安装在其他位置时添加 -DSCWS2_ROOT=/path/to/scws2，服务与 Xapian 应使用同一套 scws2 库。</p>
 <p>--data 指定数据目录；--host 和 --port 指定监听地址与端口。默认仅监听本机 127.0.0.1:8380。运行后访问 /docs/ 阅读手册，或在 /docs/api/ 调试接口；文档资源离线可用。完整参数使用 --help 查看，并发、导入调度、自动维护与超时配置见<a href="#architecture">服务端架构</a>。</p>
 <h3>停止与调整配置</h3>
 <p>向主进程发送 SIGTERM 或 SIGINT 可优雅停止服务；主进程 PID 记录在数据目录的 processes.json 的 master 属性中。停止完成后再备份或调整部署。更改启动参数或全局凭据后需重启；项目字段、项目密码、同义词和词典使用各自 API 管理。</p>
