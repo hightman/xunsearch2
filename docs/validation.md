@@ -10,9 +10,9 @@
 - 本机 CMake、clang-format 位于 `/private/tmp/xunsearch2-build-tools/bin/`；正常构建只要求工具可用，不依赖该临时目录。
 
 ```sh
-cmake -S . -B build-release -DXAPIAN_ROOT=/usr/local/xapian2 -DCMAKE_BUILD_TYPE=Release
-cmake --build build-release -j4
-ctest --test-dir build-release --output-on-failure
+cmake -S . -B build -DXAPIAN_ROOT=/usr/local/xapian2 -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j4
+ctest --test-dir build --output-on-failure
 
 cmake -S . -B build-asan -DXAPIAN_ROOT=/usr/local/xapian2 -DXS_SANITIZE=ON -DCMAKE_BUILD_TYPE=Debug
 cmake --build build-asan -j4

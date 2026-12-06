@@ -16,7 +16,7 @@
 
 ## 构建与启动
 
-需要 C++17、CMake 3.20+、pkg-config、libevent 2.1+、SQLite3、OpenSSL Crypto 3.0+、启用 scws2/inmemory 的 xapian-scws2，以及提供 `scws2_clone` 的 scws2。nlohmann/json 随源码提供。
+从 Git 源码开发构建需要 C++17、CMake 3.20+、Python 3.9+、pkg-config、libevent 2.1+、SQLite3、OpenSSL Crypto 3.0+、启用 scws2/inmemory 的 xapian-scws2，以及提供 `scws2_clone` 的 scws2。nlohmann/json 随源码提供。
 
 ```sh
 cmake -S . -B build -DXAPIAN_ROOT=/usr/local/xapian2 -DCMAKE_BUILD_TYPE=Release
@@ -24,7 +24,7 @@ cmake --build build -j4
 ./build/xunsearch2 --data ./data --host 127.0.0.1 --port 8380
 ```
 
-`XAPIAN_ROOT` 指向安装前缀；省略时从 PATH 查找 `xapian-config`。scws2 位于其他安装目录时，添加 `-DSCWS2_ROOT=/path/to/scws2`，服务和 Xapian 应使用同一套 scws2 库。默认监听 `127.0.0.1:8380`，`--help` 列出全部启动参数。
+`XAPIAN_ROOT` 指向安装前缀；省略时从 PATH 查找 `xapian-config`。scws2 位于其他安装目录时，添加 `-DSCWS2_ROOT=/path/to/scws2`，服务和 Xapian 应使用同一套 scws2 库。默认监听 `127.0.0.1:8380`，`--help` 或 `-h` 按功能分组说明全部启动参数。普通开发构建统一使用 `build/`，直接重新编译当前代码；`build-asan/` 仅用于 ASan/UBSan 检查。更新运行中的本地样例时，先停止服务，再直接重新编译 `build/` 并启动。
 
 服务运行后可访问：
 
