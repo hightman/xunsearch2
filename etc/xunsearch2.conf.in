@@ -1,0 +1,19 @@
+# xunsearch2ctl configuration, POSIX shell syntax. Keep this file private when
+# setting credentials; the controller reads it as the account running the server.
+prefix='@prefix@'
+localstatedir="@localstatedir@"
+DATA_DIR="$localstatedir/lib/xunsearch2"
+HOST=127.0.0.1
+PORT=8380
+LOG_FILE="$DATA_DIR/server.log"
+PID_FILE="$DATA_DIR/server.ctl.pid"
+START_TIMEOUT=60
+STOP_TIMEOUT=60
+# Optional global administrator. Project passwords are managed through the API.
+# export XS_ADMIN_USER='admin'
+# export XS_ADMIN_PASSWORD='replace-me'
+# export TZ='Asia/Shanghai'
+
+# Extra server arguments. Use normal shell quoting; there is no eval of a string.
+# Keep --data/--host/--port in the variables above.
+set -- --workers 2 --query-threads 4 --control-threads 2 --importers 4

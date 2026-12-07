@@ -1,0 +1,28 @@
+#!/bin/sh
+# Prepare a Git checkout; release archive users can start with ./configure.
+set -eu
+case ${1-} in
+  -h|--help) echo 'Usage: ./bootstrap'; echo 'Requires Python 3.9+, Autoconf, Automake, Libtool and pkg-config.'; exit 0 ;;
+  '') ;;
+  *) echo "Unknown argument: $1" >&2; exit 2 ;;
+esac
+srcdir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+cd "$srcdir"
+PYTHON=${PYTHON:-python3}
+"$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 9))' || {
+  echo 'bootstrap: Python 3.9+ is required' >&2; exit 1;
+}
+for tool in autoconf automake autoreconf aclocal pkg-config; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "bootstrap: missing $tool" >&2; exit 1; }
+done
+if test -z "${LIBTOOLIZE-}"; then
+  if command -v glibtoolize >/dev/null 2>&1; then LIBTOOLIZE=glibtoolize; else LIBTOOLIZE=libtoolize; fi
+fi
+command -v "$LIBTOOLIZE" >/dev/null 2>&1 || { echo 'bootstrap: Libtool libtoolize is required' >&2; exit 1; }
+export LIBTOOLIZE
+mkdir -p m4 build-aux generated
+"$PYTHON" scripts/generate_resources.py --output-dir generated
+"$PYTHON" scripts/generate_pinyin.py --output-dir generated/pinyin
+# In-source development uses libtoolize; macOS provides it as glibtoolize.
+autoreconf --force --install --verbose
+echo 'Prepared. Run: mkdir -p build && cd build && ../configure --enable-maintainer-mode --with-xapian=/usr/local/xapian2 && make -j4'

@@ -1,0 +1,168 @@
+#!/bin/sh
+# Manage one instance. Only POSIX shell utilities are needed at runtime.
+set -eu
+prefix='@prefix@'
+exec_prefix="@exec_prefix@"
+bindir="@bindir@"
+sysconfdir="@sysconfdir@"
+localstatedir="@localstatedir@"
+SERVER=${XS_SERVER:-$bindir/xunsearch2}
+CONFIG=${XS_CONFIG:-$sysconfdir/xunsearch2.conf}
+usage() {
+    echo 'Usage: xunsearch2ctl [-c FILE] {start|stop|restart|reload|status}'
+    echo '  start    Start in the background and wait for service readiness.'
+    echo '  stop     Gracefully stop the managed master and wait for exit.'
+    echo '  restart  Stop, then start with the current configuration.'
+    echo '  reload   Reread configuration and gracefully restart the server.'
+    echo '  status   Report running/stopped; exit status 0/3 respectively.'
+    echo '  -c FILE  POSIX shell configuration (default: installed xunsearch2.conf).'
+}
+case ${1-} in -h|--help) usage; exit 0 ;; esac
+if test "${1-}" = -c || test "${1-}" = --config; then
+    test "$#" -ge 3 || { usage >&2; exit 2; }
+    CONFIG=$2; shift 2
+fi
+test "$#" = 1 || { usage >&2; exit 2; }
+action=$1
+case $action in start|stop|restart|reload|status) ;; *) usage >&2; exit 2 ;; esac
+case $CONFIG in /*) ;; *) CONFIG="$PWD/$CONFIG" ;; esac
+test -r "$CONFIG" || { echo "Cannot read configuration: $CONFIG" >&2; exit 1; }
+DATA_DIR="$localstatedir/lib/xunsearch2"
+HOST=127.0.0.1
+PORT=8380
+START_TIMEOUT=60
+STOP_TIMEOUT=60
+set --
+# The administrator-owned configuration may set the extra argument vector.
+. "$CONFIG"
+SERVER=${XS_SERVER:-$SERVER}
+LOG_FILE=${LOG_FILE:-$DATA_DIR/server.log}
+PID_FILE=${PID_FILE:-$DATA_DIR/server.ctl.pid}
+case $DATA_DIR in /*) ;; *) echo 'DATA_DIR must be absolute' >&2; exit 2 ;; esac
+case $PID_FILE in /*) ;; *) echo 'PID_FILE must be absolute' >&2; exit 2 ;; esac
+for value in "$START_TIMEOUT" "$STOP_TIMEOUT"; do
+    case $value in ''|*[!0-9]*|0) echo 'Timeouts must be positive integer seconds' >&2; exit 2 ;; esac
+done
+# Birth time is retained with the PID to reject stale PID reuse. Registry files
+# alone are not enough to identify a process left by an earlier server instance.
+process_birth() { LC_ALL=C TZ=UTC0 ps -p "$1" -o lstart= 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'; }
+process_alive() {
+    state=$(ps -p "$1" -o stat= 2>/dev/null | sed 's/^[[:space:]]*//') || return 1
+    case $state in ''|Z*) return 1 ;; esac
+    kill -0 "$1" 2>/dev/null
+}
+read_record() {
+    pid=; birth=
+    test -r "$PID_FILE" || return 1
+    pid=$(sed -n '1p' "$PID_FILE")
+    birth=$(sed -n '2p' "$PID_FILE")
+    case $pid in ''|*[!0-9]*|0|1) return 1 ;; esac
+    test -n "$birth" && process_alive "$pid" && test "$(process_birth "$pid")" = "$birth"
+}
+managed() {
+    read_record || return 1
+    command=$(ps -ww -p "$pid" -o args= 2>/dev/null | sed 's/^[[:space:]]*//')
+    case $command in 'xunsearch2: master '*) return 0 ;; *) return 1 ;; esac
+}
+registry_pid() {
+    test -r "$DATA_DIR/processes.json" || return 1
+    sed -n 's/.*"master":[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$DATA_DIR/processes.json"
+}
+unmanaged_running() {
+    candidate=$(registry_pid 2>/dev/null || :)
+    case $candidate in ''|*[!0-9]*|0|1) return 1 ;; esac
+    process_alive "$candidate" || return 1
+    candidate_command=$(ps -ww -p "$candidate" -o args= 2>/dev/null | sed 's/^[[:space:]]*//')
+    case $candidate_command in 'xunsearch2: master '*) return 0 ;; *) return 1 ;; esac
+}
+stop_server() {
+    if ! managed; then
+        if unmanaged_running; then
+            echo 'No verified managed master; refusing to signal a process from an unverified registry.' >&2
+            return 1
+        fi
+        echo 'xunsearch2 is stopped'
+        return 0
+    fi
+    old_pid=$pid; old_birth=$birth
+    kill -TERM "$old_pid" || return 1
+    left=$STOP_TIMEOUT
+    while process_alive "$old_pid" && test "$(process_birth "$old_pid")" = "$old_birth"; do
+        if test "$left" -eq 0; then
+            echo "Timed out waiting for master $old_pid; inspect the server log" >&2
+            return 1
+        fi
+        sleep 1; left=$((left - 1))
+    done
+    if test -r "$PID_FILE" && test "$(sed -n '1p' "$PID_FILE")" = "$old_pid"; then rm -f "$PID_FILE"; fi
+    echo 'xunsearch2 stopped'
+}
+cleanup_start() {
+    if test -n "${starting_pid-}" && process_alive "$starting_pid" &&
+       test "$(process_birth "$starting_pid")" = "$starting_birth"; then
+        kill -TERM "$starting_pid" 2>/dev/null || :
+        cleanup_left=$STOP_TIMEOUT
+        while process_alive "$starting_pid" && test "$(process_birth "$starting_pid")" = "$starting_birth" && test "$cleanup_left" -gt 0; do
+            sleep 1; cleanup_left=$((cleanup_left - 1))
+        done
+    fi
+    test -z "${pid_temp-}" || rm -f "$pid_temp"
+}
+start_server() {
+    if managed; then echo "xunsearch2 is running (master $pid)"; return 0; fi
+    test -x "$SERVER" || { echo "Cannot execute server: $SERVER" >&2; return 1; }
+    if test -e "$PID_FILE" && test ! -f "$PID_FILE"; then
+        echo "PID_FILE is not a regular file: $PID_FILE" >&2
+        return 2
+    fi
+    # Do not overwrite the record until this particular child becomes master;
+    # the native server.lock also prevents concurrent starts from creating two instances.
+    umask 077
+    mkdir -p "$DATA_DIR" "$(dirname -- "$PID_FILE")" "$(dirname -- "$LOG_FILE")"
+    pid_temp="$PID_FILE.tmp.$$"
+    : >"$pid_temp"
+    starting_pid=; starting_birth=
+    trap cleanup_start 0
+    trap 'exit 1' 1 2 15
+    : >>"$LOG_FILE"
+    log_offset=$(wc -c <"$LOG_FILE")
+    nohup "$SERVER" --data "$DATA_DIR" --host "$HOST" --port "$PORT" "$@" >>"$LOG_FILE" 2>&1 </dev/null &
+    child=$!
+    child_birth=$(process_birth "$child")
+    starting_pid=$child; starting_birth=$child_birth
+    left=$START_TIMEOUT
+    while test "$left" -gt 0; do
+        if ! process_alive "$child"; then
+            wait "$child" 2>/dev/null || :
+            echo "Server failed to start; inspect $LOG_FILE" >&2
+            return 1
+        fi
+        if test "$(registry_pid 2>/dev/null || :)" = "$child"; then
+            # LISTEN is emitted only after all configured workers become ready.
+            if tail -c "+$((log_offset + 1))" "$LOG_FILE" | grep '^LISTEN ' >/dev/null 2>&1; then
+                test -n "$child_birth" || child_birth=$(process_birth "$child")
+                { printf '%s\n' "$child" "$child_birth"; } >"$pid_temp"
+                mv -f "$pid_temp" "$PID_FILE"
+                starting_pid=
+                echo "xunsearch2 started (master $child)"
+                return 0
+            fi
+        fi
+        sleep 1; left=$((left - 1))
+    done
+    if process_alive "$child" && test "$(process_birth "$child")" = "$child_birth"; then kill -TERM "$child"; fi
+    echo "Server startup timed out; inspect $LOG_FILE" >&2
+    return 1
+}
+case $action in
+    start) start_server "$@" ;;
+    stop) stop_server ;;
+    restart|reload)
+        test -x "$SERVER" || { echo "Cannot execute server: $SERVER" >&2; exit 1; }
+        "$SERVER" --data "$DATA_DIR" --host "$HOST" --port "$PORT" "$@" --help >/dev/null
+        stop_server; start_server "$@" ;;
+    status)
+        if managed; then echo "xunsearch2 is running (master $pid)"; exit 0; fi
+        if unmanaged_running; then echo 'xunsearch2 is running but was not started by this controller'; exit 4; fi
+        echo 'xunsearch2 is stopped'; exit 3 ;;
+esac

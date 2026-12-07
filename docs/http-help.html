@@ -658,7 +658,7 @@ apple NOT green                → apple</code></pre>
 <p>log 使用专用文档及 value 结构保存累计、逐日、本周/上周计数，与业务 fields 无关；业务 reset 不清空真实热度。日志写入与业务写入各自单点，可并行，但共享 importer 数量和全服务持久队列预算。目前 log 单库写入，不把重叠计数文档直接 compact 当作正确累加。</p>
 <p>建议、相关搜索和纠错的候选来自成功日志，以及在线 db+db_a 中的无字段业务词项；排除主键、字段 prefix、词干副本、纯数字和内部标记，不设最低文档频次。原词、全拼、首字母、模糊音及 spelling 派生项保存到 log，返回前再次查询业务组合确认有命中。</p>
 <p>候选刷新复用 log 的唯一 importer，统计批次可在分块之间提交。默认半小时增量、每日全量校准；全量候选与归档共用一个重任务名额。扫描和清理每块最多 512 项，以原生检查点恢复；未确认的脏词与后续变更合并，记录无效或超预算时完整校准。资源内容指纹变化触发全量刷新，保留真实历史次数。</p>
-<p>开发构建时，由固定版本的 pinyin-data、phrase-pinyin-data 和人工校正生成紧凑 Unicode trie，随可执行程序交付；各进程共享程序只读映射，不在启动或首次请求时解析词表、建立私有哈希表。节点使用整数偏移，无进程私有指针重定位；无需额外资源服务或运行时语言库。此映射与 scws2 分词词典分离，后者继续使用 XDB2。候选索引包含全拼、简拼和模糊音表示，查询侧按相同转换规则召回，再进行去重、排序和业务命中校验。拼音派生不增加真实热搜次数。生成表内容及转换代码共同形成候选资源指纹；变化后自动安排完整候选校准，重算派生词与 spelling，保留业务文档、候选来源频次和历史搜索次数。生成过程和来源校验见源码 third_party/pinyin/README.md。</p>
+<p>源码准备及维护者构建时，由固定版本的 pinyin-data、phrase-pinyin-data 和人工校正生成紧凑 Unicode trie，随可执行程序交付；各进程共享程序只读映射，不在启动或首次请求时解析词表、建立私有哈希表。节点使用整数偏移，无进程私有指针重定位；无需额外资源服务或运行时语言库。此映射与 scws2 分词词典分离，后者继续使用 XDB2。候选索引包含全拼、简拼和模糊音表示，查询侧按相同转换规则召回，再进行去重、排序和业务命中校验。拼音派生不增加真实热搜次数。生成表内容及转换代码共同形成候选资源指纹；变化后自动安排完整候选校准，重算派生词与 spelling，保留业务文档、候选来源频次和历史搜索次数。生成过程和来源校验见源码 third_party/pinyin/README.md。</p>
 <h3 id="index-recovery">锁、项目身份与请求版本</h3>
 <p>publish.lock 保护单个项目的配置和视图切换，业务查询取得一致 schema 与库状态后，用 reader.*.gN.lock 固定相应代次。新视图发布后，旧读者继续访问旧文件，独立回收线程等读锁释放再删除；等待一个项目不会占住全局发布锁或阻止其他项目调度。</p>
 <p>项目目录和 metadata.sqlite3 的物理身份、项目实例 ID、字段 revision、索引物理 ID 及 importer epoch/nonce 分别承担不同校验。目录移走后不再受理或调度，importer 在逐文档和提交前检查资格，不按原路径复活目录；同名新项目具有新实例身份。读取不会创建缺失运行锁，创建或服务启动负责准备锁文件。</p>
@@ -694,19 +694,38 @@ apple NOT green                → apple</code></pre>
 <p>30 秒排空是保护正常在途请求的机会，不保证任意慢请求或慢客户端都能完成；最终强制回收会断开尚未结束的连接，事件循环失控时也可能无法先返回 JSON 超时。已由协调进程持久接受的写入不因连接断开撤销，结果未知时不要盲目重放。巡检与进程终止依赖操作系统调度；内核不可中断 I/O 等故障不能承诺严格的毫秒级回收。</p>
 
 <h3 id="backup-internals">停机备份的校验边界</h3>
-<p>xs-backup 在服务停止后持有 server/coordinator 和项目锁，复制全部项目元数据、WAL、索引、词典及恢复产物，保留目录结构，生成文件大小与 SHA-256 清单。根目录 control.sock、processes.json 及其临时文件和 server.log 不进入备份。</p>
+<p>xs-backup 在服务停止后持有 server/coordinator 和项目锁，复制全部项目元数据、WAL、索引、词典及恢复产物，保留目录结构，生成文件大小与 SHA-256 清单。根目录 control.sock、processes.json 及其临时文件、server.ctl.pid 和 server.log 不进入备份。</p>
 <p>SQLite 校验在隔离副本上执行 quick_check，避免打开备份时改动其共享内存文件；正常 db/db_a/db_re/log 组件使用匹配版本的 xapian-check 检查。备份保留未发布 compact 产物和计划，启动按已有恢复机制处理，而非把半成品视作在线完成态。</p>
 <p>恢复只接受新目录，复制与核验完成前保留 .restore-incomplete；服务拒绝启动标记未清除的目录，也拒绝直接以备份目录启动。项目凭据随元数据恢复，全局环境凭据与可执行文件不在 data 内，需由部署配置另外恢复。操作命令见<a href="#backup">停机备份与恢复</a>。</p>
 </section>
 <section id="operations"><h2><small>16</small>运行与排障</h2>
-<h3>构建和启动</h3>
-<pre><code>cmake -S . -B build -DXAPIAN_ROOT=/usr/local/xapian2 -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j4
+<h3>从 Git 源码准备与构建</h3>
+<p>编译需要 C++17 编译器、POSIX make、pkg-config、libevent 2.1+、SQLite3 3.24+、OpenSSL Crypto 3.0+、启用 scws2/inmemory 的 xapian-scws2 和提供 scws2_clone 的 scws2。从 Git 构建还需要 Autoconf 2.69+、Automake 1.16+、Libtool 2.4+ 和 Python 3.9+，先运行独立准备脚本：</p>
+<pre><code>./bootstrap
+mkdir -p build
+cd build
+../configure --enable-maintainer-mode --with-xapian=/usr/local/xapian2 --with-scws2=/usr/local/scws2
+make -j4
+cd ..
 ./build/xunsearch2 --data ./data --host 127.0.0.1 --port 8380</code></pre>
-<p>从 Git 源码开发构建需要 C++17、CMake 3.20+、Python 3.9+（生成拼音查找表）、pkg-config、libevent 2.1+、SQLite3、OpenSSL Crypto 3.0+、启用 scws2/inmemory 的 xapian-scws2 和提供 scws2_clone 的 scws2。XAPIAN_ROOT 是安装前缀；scws2 安装在其他位置时添加 -DSCWS2_ROOT=/path/to/scws2，服务与 Xapian 应使用同一套 scws2 库。</p>
-<p>--data 指定数据目录；--host 和 --port 指定监听地址与端口。默认仅监听本机 127.0.0.1:8380。运行后访问 /docs/ 阅读手册，或在 /docs/api/ 调试接口；文档资源离线可用。完整参数使用 --help 查看，并发、导入调度、自动维护与超时配置见<a href="#architecture">服务端架构</a>。</p>
-<h3>停止与调整配置</h3>
-<p>向主进程发送 SIGTERM 或 SIGINT 可优雅停止服务；主进程 PID 记录在数据目录的 processes.json 的 master 属性中。停止完成后再备份或调整部署。更改启动参数或全局凭据后需重启；项目字段、项目密码、同义词和词典使用各自 API 管理。</p>
+<h3>发布包编译与安装</h3>
+<p>release 源码包已带齐 configure、构建支持文件和预生成资源，解压后直接编译，不需要 Autotools 开发工具或 Python 生成步骤：</p>
+<pre><code>./configure --prefix=/usr/local --with-xapian=/usr/local/xapian2 --with-scws2=/usr/local/scws2
+make -j4
+make install</code></pre>
+<p>--with-xapian 指定安装前缀；省略时从 PATH 查找 xapian-config，也可设置 XAPIAN_CONFIG。--with-scws2 指定配套库的位置，服务和 Xapian 应使用同一套 scws2。其他依赖通过 pkg-config 查找，非标准路径可设置 PKG_CONFIG_PATH。支持标准 --prefix、--sysconfdir、--localstatedir 和 DESTDIR 安装选项。</p>
+<p>直接启动时，--data 指定数据目录，--host/--port 指定监听入口；默认仅监听本机 127.0.0.1:8380。/docs/ 提供离线手册，/docs/api/ 调试接口；--help 或 -h 分组解释完整参数。</p>
+<h3 id="server-control">安装后的启动、停止与配置重载</h3>
+<p>make install 安装 xunsearch2ctl 和默认配置 PREFIX/etc/xunsearch2.conf；已有管理员配置保留，当前配置示例另存于 PREFIX/share/xunsearch2/xunsearch2.conf。用拥有数据目录权限的账号运行控制脚本，不自动切换用户。</p>
+<pre><code>xunsearch2ctl start
+xunsearch2ctl status
+xunsearch2ctl reload
+xunsearch2ctl stop
+xunsearch2ctl -c /path/to/instance.conf start</code></pre>
+<p>配置使用 POSIX shell 语法，设置 DATA_DIR、HOST、PORT、LOG_FILE、PID_FILE、START_TIMEOUT 和 STOP_TIMEOUT；后两项单位为秒，默认均为 60。额外服务参数通过 set -- 逐项填写，可直接使用 shell 引号处理包含空格的值。全局账号及 TZ 使用 export 设置。默认数据为 PREFIX/var/lib/xunsearch2，日志与控制 PID 记录默认随该目录保存。</p>
+<p>start 后台启动并等待 master 和全部 HTTP worker 就绪；已运行时不重复启动。stop 优雅停止并等待完成，超时返回错误。reload 和 restart 重新读取配置并优雅重启整个服务，期间监听短暂中断；启动参数与全局凭据随新进程生效。配置有密码时应仅允许管理员读取。多实例使用不同配置、数据目录和 PID_FILE。</p>
+<p>status：运行中返回 0，停止返回 3，发现非本控制脚本启动的服务返回 4。脚本只管理自己启动并核验过的 master；手动启动的服务先按原方式停止，再改用脚本。修改 DATA_DIR 或 PID_FILE 前先停止原实例。控制脚本不安装 systemd 文件。</p>
+<p>直接启动的主进程仍可通过 SIGTERM/SIGINT 优雅停止，PID 见 processes.json。项目字段、密码、同义词及词典使用项目 API 在线管理；停止完成后再备份。xs-backup 是可选 Python 3 工具，服务和控制脚本运行不依赖 Python。</p>
 <h3>查看状态与处理失败</h3>
 <p class="api-row"><a class="api-link" href="/docs/api/#/%E6%9C%8D%E5%8A%A1/healthLive">GET /health/live</a><a class="api-link" href="/docs/api/#/%E6%9C%8D%E5%8A%A1/healthReady">GET /health/ready</a><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">GET /projects/{project}/status</a><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/retryProject">POST /projects/{project}/retry</a></p>
 <p>live 表示服务可以响应存活检查；ready 表示已知项目没有阻塞导入的错误，不是对全部数据的完整校验。项目 status 中 accepted/applied 是操作序号，pending 表示积压，error 给出需要处理的失败。确认 error 为空且 applied 追上目标 sequence 后，再验证文档是否可查。</p>

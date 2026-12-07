@@ -14,17 +14,62 @@
 
 写入返回 `202 Accepted` 表示已持久接收，未保证立即可检索。应用应保留 `sequence`，通过项目状态确认处理进度；等待期间仍可正常查询已生效内容。字段定义的任何实际变化都会清空原有文档和待处理业务写入，修改前须准备全量数据。
 
-## 构建与启动
+## 构建与安装
 
-从 Git 源码开发构建需要 C++17、CMake 3.20+、Python 3.9+、pkg-config、libevent 2.1+、SQLite3、OpenSSL Crypto 3.0+、启用 scws2/inmemory 的 xapian-scws2，以及提供 `scws2_clone` 的 scws2。nlohmann/json 随源码提供。
+编译需要 C++17 编译器、POSIX make、pkg-config、libevent 2.1+、SQLite3 3.24+、OpenSSL Crypto 3.0+、启用 scws2/inmemory 的 xapian-scws2，以及提供 `scws2_clone` 的 scws2。nlohmann/json 随源码提供。
+
+从 Git 取出的源码先执行准备脚本，额外需要 Autoconf 2.69+、Automake 1.16+、Libtool 2.4+ 和 Python 3.9+。脚本补齐 configure、Makefile.in、Libtool/Automake 支持文件，以及内嵌文档、Swagger 和拼音查找表；不下载依赖。
 
 ```sh
-cmake -S . -B build -DXAPIAN_ROOT=/usr/local/xapian2 -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j4
+./bootstrap
+mkdir -p build
+cd build
+../configure --enable-maintainer-mode --with-xapian=/usr/local/xapian2 --with-scws2=/usr/local/scws2
+make -j4
+cd ..
 ./build/xunsearch2 --data ./data --host 127.0.0.1 --port 8380
 ```
 
-`XAPIAN_ROOT` 指向安装前缀；省略时从 PATH 查找 `xapian-config`。scws2 位于其他安装目录时，添加 `-DSCWS2_ROOT=/path/to/scws2`，服务和 Xapian 应使用同一套 scws2 库。默认监听 `127.0.0.1:8380`，`--help` 或 `-h` 按功能分组说明全部启动参数。普通开发构建统一使用 `build/`，直接重新编译当前代码；`build-asan/` 仅用于 ASan/UBSan 检查。更新运行中的本地样例时，先停止服务，再直接重新编译 `build/` 并启动。
+普通开发统一使用 `build/`，原地重新编译；更新运行中的样例前先停止服务。`--enable-maintainer-mode` 使文档、词表和转换代码变化后自动重新生成资源；缺省关闭，供发布包普通编译使用。
+
+**release 源码包已包含全部准备产物**，解压后直接执行以下命令，不需要 Autoconf、Automake、Libtool 的开发工具或 Python 生成脚本：
+
+```sh
+./configure --prefix=/usr/local --with-xapian=/usr/local/xapian2 --with-scws2=/usr/local/scws2
+make -j4
+make install
+```
+
+`--with-xapian=DIR` 指向安装前缀，省略时从 PATH 查找 `xapian-config`，也可设置 `XAPIAN_CONFIG`。`--with-scws2=DIR` 指定配套 scws2 安装位置；省略时尝试从 Xapian 的链接参数查找。二者应使用同一套 scws2 库。其他库通过 pkg-config 查找，可设置 `PKG_CONFIG_PATH`。支持 `--prefix`、`--bindir`、`--sysconfdir`、`--localstatedir` 和 `DESTDIR` 分阶段安装。
+
+`make install` 安装服务、`xunsearch2ctl`、默认配置和可选备份工具 `xs-backup`；已有管理员配置不会被覆盖。备份工具运行时需要 Python 3，服务与控制脚本运行时不需要 Python。`--help` 或 `-h` 分组说明全部启动参数。
+
+## 安装后的服务管理
+
+默认配置为 `PREFIX/etc/xunsearch2.conf`，使用 POSIX shell 语法，包含数据目录、监听地址/端口、日志、启动/停止等待时间及额外服务参数。`set --` 可逐项安全配置全部启动参数；全局凭据和 TZ 通过配置中的 export 设置。默认数据保存在 `PREFIX/var/lib/xunsearch2`，使用有该目录权限的账号运行。
+
+```sh
+xunsearch2ctl start
+xunsearch2ctl status
+xunsearch2ctl reload
+xunsearch2ctl stop
+# 多实例使用不同配置、数据目录和 PID_FILE：
+xunsearch2ctl -c /path/to/instance.conf start
+```
+
+`start` 等待 master 和全部 HTTP worker 就绪；`stop` 向核验过的 master 发送 SIGTERM，并等待退出，超时返回错误。`restart`/`reload` 都重新读取配置并优雅重启整个服务，监听会短暂中断，新的启动参数和全局凭据随新进程生效。状态码：运行中为 0，已停止为 3，发现不是本脚本启动的服务为 4。记录包含 PID 与进程启动时间，并核对 master 标题，过期记录不用于发送信号。
+
+脚本只管理由它启动的服务；手动运行的服务先按原方式停止，再改用控制脚本。修改数据目录或 PID_FILE 前也应先停止原实例。配置属于管理员可信脚本；设置密码后应保持文件仅管理员可读。控制脚本不自动切换用户，不安装 systemd 文件。
+
+## 发布源码包
+
+```sh
+make -C build dist
+# 完整的解包、独立构建、安装与卸载检查：
+make -C build distcheck DISTCHECK_CONFIGURE_FLAGS='--with-xapian=/usr/local/xapian2 --with-scws2=/usr/local/scws2'
+```
+
+发布者需要 Python 3.9+；`make dist` 会重新生成当前资源后收入 `xunsearch2-0.1.0.tar.gz`。生成文件不进入 Git；发布包中的普通构建默认不运行资源脚本或 Autotools 重生成规则。
 
 服务运行后可访问：
 
@@ -51,13 +96,18 @@ cmake --build build -j4
 ## 验证与开发
 
 ```sh
-ctest --test-dir build --output-on-failure
+make -C build -j4 check
+make -C build check-http
+make -C build check-backup
+make -C build check-controller
+make -C build check-dist
 
-cmake -S . -B build-asan -DXAPIAN_ROOT=/usr/local/xapian2 -DXS_SANITIZE=ON -DCMAKE_BUILD_TYPE=Debug
-cmake --build build-asan -j4
-ctest --test-dir build-asan --output-on-failure
-
+mkdir -p build-asan
+cd build-asan
+../configure --enable-maintainer-mode --enable-sanitize --with-xapian=/usr/local/xapian2 --with-scws2=/usr/local/scws2 CXXFLAGS='-O1 -g'
+make -j4 check
+cd ..
 python3 tests/load_smoke.py build/xunsearch2 --concurrency 64 --requests 1200
 ```
 
-测试使用临时数据。验证范围及实际边界见[验证记录](docs/validation.md)，不构成生产容量承诺；后续工作见 [TODO](TODO.md)。手册源码为 [HTTP 帮助](docs/http-help.html)，接口源码规范为 [OpenAPI](docs/openapi.json)。
+`make check` 包含原生检查；发现 Python 3.9+ 时再运行相关资源检查。HTTP、备份和控制脚本测试需要 Python，但不是发布包编译依赖。测试使用临时数据，不构成生产容量承诺；验证范围见 [验证记录](docs/validation.md)，后续工作见 [TODO](TODO.md)。手册为 [HTTP 帮助](docs/http-help.html)，接口规范为 [OpenAPI](docs/openapi.json)。

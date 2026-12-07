@@ -4,7 +4,40 @@ __pycache__/
 *.pyc
 .DS_Store
 
-# Generated pinyin resources (release packaging may stage these here).
-/third_party/pinyin/table.inc
-/third_party/pinyin/table.json
-/third_party/pinyin/pinyin_data.hpp
+
+# Autotools and prepared resources; bootstrap/make dist recreate them.
+/generated/
+/autom4te.cache/
+/aclocal.m4
+/configure
+/configure~
+/Makefile.in
+/Makefile
+/config.log
+/config.status
+/libtool
+/build-aux/
+/m4/libtool.m4
+/m4/lt*.m4
+/etc/xunsearch2.conf
+/tools/xunsearch2ctl
+*.o
+*.lo
+*.la
+.deps/
+.libs/
+/test-suite.log
+*.log
+*.trs
+/*_test
+/index_fixture
+/xunsearch2
+/xunsearch2-*.tar.*
+
+# In-source developer builds and interrupted distribution staging.
+/config.cache
+/conftest*
+.dirstamp
+/pinyin_bench
+/storage_bench
+/xunsearch2-*/

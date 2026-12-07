@@ -1,35 +1,47 @@
 # 本机验证记录
 
-验证日期：2026-12-03。本文记录当前实现的验证范围、复现命令及实际限制；API 契约见 HTTP 手册与 OpenAPI。
+构建发布验证日期：2026-12-07。本文记录当前实现的验证范围、复现命令及实际限制；API 契约见 HTTP 手册与 OpenAPI。
 
 ## 环境与构建
 
-- macOS arm64；AppleClang 21.0.0，C++17；CMake 3.31.10。
+- macOS arm64；AppleClang 21.0.0，C++17；Autoconf 2.72、Automake 1.18.1、GNU Libtool 2.5.4。
 - xapian-scws2 2.1.0：`/usr/local/xapian2`；scws2：`/usr/local/scws2`，提供 `scws2_clone`。
 - libevent 2.1.12；OpenSSL Crypto 4.0.3（构建要求 3.0+）；系统 SQLite3，所选 SDK 头文件版本为 3.54.0；nlohmann/json 3.12.0。
-- 本机 CMake、clang-format 位于 `/private/tmp/xunsearch2-build-tools/bin/`；正常构建只要求工具可用，不依赖该临时目录。
+- Git 准备及维护者生成使用 Python 3.9+；发布包默认编译不执行资源脚本。
 
 ```sh
-cmake -S . -B build -DXAPIAN_ROOT=/usr/local/xapian2 -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j4
-ctest --test-dir build --output-on-failure
-
-cmake -S . -B build-asan -DXAPIAN_ROOT=/usr/local/xapian2 -DXS_SANITIZE=ON -DCMAKE_BUILD_TYPE=Debug
-cmake --build build-asan -j4
-ctest --test-dir build-asan --output-on-failure
+./bootstrap
+mkdir -p build
+cd build
+../configure --enable-maintainer-mode --with-xapian=/usr/local/xapian2 --with-scws2=/usr/local/scws2
+make -j4 check
+make check-http check-backup check-controller
+make dist
+make distcheck DISTCHECK_CONFIGURE_FLAGS='--with-xapian=/usr/local/xapian2 --with-scws2=/usr/local/scws2'
+cd ..
+python3 tests/distribution.py build/xunsearch2-0.1.0.tar.gz --controller-tests
 ```
 
 ASan/UBSan 覆盖本项目编译的代码；外部已安装库未重新插桩。当前没有使用线程竞态或泄漏检测器。
 
+## 构建与发布验收
+
+- 无生成文件的源码副本执行 bootstrap 后，Autotools 支持文件、内嵌文档/Swagger 和拼音表齐全，可在独立 build 目录配置。
+- 普通及 ASan/UBSan 构建各通过 7 项原生/资源检查；实际程序资源指纹与生成头文件一致。
+- 普通构建完整 HTTP 回归 195 项通过；控制脚本及停机备份分别 7 项通过。
+- make distcheck 覆盖发布包解包、独立构建、测试、安装/卸载和 distclean；发布包另在屏蔽 Python/Autotools 重生成命令后验证普通编译。
+- 安装按 DESTDIR 暂存验证；控制脚本在安装路径运行，默认配置为 0600，重新安装保留管理员修改，未修改的默认配置可随卸载移除。
+- 本机仅验证 macOS；Linux 真实构建、进程及存储故障验收仍需 Linux 环境，不以构建脚本可移植性代替实测。
+
 ## 本轮验证结果
 
-- Release：全量回归与各批受影响场景的定向复核通过；具体范围见下文，6 项原生测试通过。
+- Release：全量回归与各批受影响场景的定向复核通过；具体范围见下文，7 项原生检查通过。
 - ASan/UBSan：候选、拼音、日志、权限、队列及并发发布等重点 HTTP 场景和 6 项原生测试通过；具体批次范围见下文。
 - OpenAPI JSON、手册 Swagger 链接、本地 8380 样例及离线 Swagger UI 已核验。
 
 ## 地理距离排序
 
-- Release 共覆盖 29 项不同 HTTP 场景，ASan/UBSan 覆盖 9 项不同 HTTP 场景；两种构建各 6 项原生测试通过。
+- Release 共覆盖 29 项不同 HTTP 场景，ASan/UBSan 覆盖 9 项不同 HTTP 场景；两种构建各 7 项原生检查通过。
 - 使用两个 numeric/sortable 字段，查询时通过临时排序键适配 Xapian 大圆距离；未增加业务字段、value slot 或基础类型。
 - 距离为米，验证零距离、经线 ±180°、极区与对跖点；精确同坐标时按后续字段打破并列，不将浮点近似相等当成精确相等。
 - 升降序、字段优先/相关度优先、字段混合顺序、分页、纯计数及未启用时响应不增加项；缺失/null/越界坐标在此距离排序项中保持最后。

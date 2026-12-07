@@ -16,7 +16,7 @@ import tempfile
 
 MANIFEST = 'backup-manifest.json'
 INCOMPLETE = '.restore-incomplete'
-RUNTIME = {'control.sock', 'processes.json', 'processes.json.tmp', 'server.log'}
+RUNTIME = {'control.sock', 'processes.json', 'processes.json.tmp', 'server.log', 'server.ctl.pid'}
 
 
 def digest(path):

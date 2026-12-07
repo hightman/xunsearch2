@@ -35,7 +35,7 @@ master（监听 socket、子进程监督、信号和停机）
 
 已实现默认 2 个 HTTP worker，每 worker 4 查询线程和 2 IPC 转发线程，协调进程 1 串行写线程与独立调度线程，最多 4 个 importer。源数据与 WAL 格式未迁移，SQLite 是否改为追加日志仍是待评估事项。SQLite 不承担全局顺序的定义，顺序由协调进程定义。
 
-初版已采用 C++17、CMake、libevent2 evhttp、SQLite3 配置/队列和固定版本 nlohmann/json，支持 XAPIAN_ROOT 指定安装前缀；当前不引入 Autotools/Libtool，后续可接入 Autoconf。Linux 生产、macOS 开发是建议目标，目前只验证本机 macOS。
+采用 C++17、Autoconf/Automake/Libtool、libevent2 evhttp、SQLite3 配置/队列和固定版本 nlohmann/json；通过 --with-xapian 指定安装前缀，Git 源码由 bootstrap 补齐构建与资源生成文件，发布包直接 configure/make。Linux 生产、macOS 开发是建议目标，目前只验证本机 macOS。
 
 HTTP 事件线程只处理连接、路由和响应；查询和 IPC 转发分别在线程池执行。协调进程的串行写线程执行落盘/配置事务。结果通过通知队列回到所属 event_base 发送。master 无工作线程，fork HTTP worker 后才创建事件循环/线程/词典模板；已多线程的协调进程采用 posix_spawn 启动 importer。
 
@@ -177,7 +177,7 @@ Basic 不提供传输加密；部署文档需如实说明其边界，可由内�
 7. **重建实现细节**：在线重建保留旧库查询，完成后平滑切换；字段重置立即隔离旧数据、工作进程和队列，VNO 重新分配。两者均保留全局同义词与元信息，区别处理取消、失败及词典激活，不提供历史版本回滚。
 8. **查询体验**：默认 AND/OR、空查询、文本语法与 DSL、默认排序、计数/facets 精确度、分页深度、高亮与词典。
 9. **权限与部署**：Basic 两级管理员和默认监听地址已确定；配置文件格式、热重载及备份恢复边界按实际需要继续评估。
-10. **持久队列与工程发布**：SQLite 队列与追加日志取舍、独立请求组提交、持久幂等键；C++17/CMake、依赖获取方式、Linux/macOS、Docker/systemd 优先级、许可证、首批 SDK 语言。
+10. **持久队列与工程发布**：SQLite 队列与追加日志取舍、独立请求组提交、持久幂等键；C++17/Autotools、依赖获取方式、Linux/macOS、Docker/systemd 优先级、许可证、首批 SDK 语言。
 11. **规模目标**：典型项目数、文档量/平均大小、峰值查询与写入、内存预算、可见性延迟；用于选定队列、线程、句柄缓存等参数。
 
 ## 分阶段交付建议

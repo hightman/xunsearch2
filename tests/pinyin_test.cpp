@@ -19,6 +19,10 @@ void expect(const std::string &input, const std::string &full, const std::string
 } // namespace
 int main(int argc, char **argv) {
     try {
+        if (argc == 2 && std::string(argv[1]) == "--recipe") {
+            std::cout << xs::auxiliary_recipe() << '\n';
+            return 0;
+        }
         if (argc == 2 && std::string(argv[1]) == "--probe") {
             std::string text;
             while (std::getline(std::cin, text)) {

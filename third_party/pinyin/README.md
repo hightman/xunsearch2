@@ -21,11 +21,11 @@
 
 Git 只维护词表源数据、来源清单和生成脚本；table.inc、table.json 及 pinyin_data.hpp 是构建产物，不进入 Git。
 
-当前从 Git 源码进行开发构建需要 Python 3.9+ 标准库。正常执行 CMake 构建时，先按依赖生成 build/generated/pinyin/ 下的表、统计和资源指纹头文件，再编译进程序；输入不变的增量构建不会重新生成。修改源词表、来源清单、生成脚本或转换代码后自动更新。生成过程离线进行，严格校验 sources.json 中的 SHA-256。
+当前从 Git 源码进行开发构建需要 Python 3.9+ 标准库。先执行 ./bootstrap 在源码 generated/pinyin/ 下补齐表、统计和资源指纹头文件，供配置检测和发布包使用；开发构建启用 --enable-maintainer-mode 后，make 按依赖在 build/generated/pinyin/ 更新发生变化的资源，再编译进程序。输入不变的增量构建不会重新生成。修改源词表、来源清单、生成脚本或转换代码后自动更新。生成过程离线进行，严格校验 sources.json 中的 SHA-256。
 
 ```sh
-cmake --build build
-python3 scripts/generate_pinyin.py --output-dir build/generated/pinyin --check
+make -C build
+python3 scripts/generate_pinyin.py --output-dir generated/pinyin --check
 ```
 
 手动生成到其他开发目录时，使用明确的 --output-dir，避免将产物写回词表源目录：
@@ -36,7 +36,7 @@ python3 scripts/generate_pinyin.py --output-dir /tmp/xs-pinyin
 
 更新输入时一并更新 sources.json 的来源提交和 SHA-256。相同输入的产物不包含时间戳或平台相关字节。生成器保证读音和词长对齐、字段范围有效，输出按 Unicode 码点排序的紧凑节点、连续子节点范围、根节点页索引、去重读音池及音节表。节点均为四个 uint32_t，不持有指针。
 
-后续引入 Autoconf/Libtool 时，生成步骤归入开发者/maintainer 构建及发布打包流程，release 源码包携带生成好的查找表；发布包的普通编译不要求 Python 或重新生成词表。该发布打包规则尚待 Autoconf 改造实施。服务运行时不生成、不校验外部词表，直接访问可执行文件内的只读数据。
+生成步骤由 bootstrap、维护者构建及 make dist 执行；release 源码包携带生成好的查找表与指纹头文件，默认关闭 maintainer 重生成规则。普通发布包编译不要求 Python 或重新生成词表。服务运行时不生成、不校验外部词表，直接访问可执行文件内的只读数据。
 
 当前产物包含 44,440 个单字映射、64,724 个词组、155,157 个节点和 425 个音节，数据共 3,255,042 字节（约 3.10 MiB，不含段对齐）。table.json 记录产物校验值和容量。开发构建的生成步骤将表 SHA-256 与 src/pinyin.cpp SHA-256 一并组成候选资源指纹；表或转换逻辑变化后自动完整校准候选派生词与 spelling，不重置业务文档、来源频次或真实搜索次数。
 
@@ -64,9 +64,9 @@ python3 scripts/generate_pinyin.py --output-dir /tmp/xs-pinyin
 本地重复测量：
 
 ```sh
-cmake --build build --target pinyin_bench
+make -C build pinyin_bench
 ./build/pinyin_bench 20000
-ctest --test-dir build -R '^pinyin' --output-on-failure
+make -C build check
 ```
 
-pinyin_bench 是 EXCLUDE_FROM_ALL 的开发测量目标，不作为业务命令行导入或检索工具安装。macOS 的 heap_delta 使用分配器已使用字节，其他平台未提供此项时返回 0；RSS 按平台统一转换为字节。吞吐、驻留页及首次访问受优化参数、系统缓存和机器负载影响，应在目标环境重新测量。
+pinyin_bench 是显式构建的开发测量目标，不作为业务命令行导入或检索工具安装。macOS 的 heap_delta 使用分配器已使用字节，其他平台未提供此项时返回 0；RSS 按平台统一转换为字节。吞吐、驻留页及首次访问受优化参数、系统缓存和机器负载影响，应在目标环境重新测量。
