@@ -705,16 +705,16 @@ apple NOT green                → apple</code></pre>
 <pre><code>./bootstrap
 mkdir -p build
 cd build
-../configure --enable-maintainer-mode --with-xapian=/usr/local/xapian2 --with-scws2=/usr/local/scws2
+../configure --enable-maintainer-mode --with-xapian=/usr/local/xapian2
 make -j4
 cd ..
 ./build/xunsearch2 --data ./data --host 127.0.0.1 --port 8380</code></pre>
 <h3>发布包编译与安装</h3>
 <p>release 源码包已带齐 configure、构建支持文件和预生成资源，解压后直接编译，不需要 Autotools 开发工具或 Python 生成步骤：</p>
-<pre><code>./configure --prefix=/usr/local --with-xapian=/usr/local/xapian2 --with-scws2=/usr/local/scws2
+<pre><code>./configure --prefix=/usr/local --with-xapian=/usr/local/xapian2
 make -j4
 make install</code></pre>
-<p>--with-xapian 指定安装前缀；省略时从 PATH 查找 xapian-config，也可设置 XAPIAN_CONFIG。--with-scws2 指定配套库的位置，服务和 Xapian 应使用同一套 scws2。其他依赖通过 pkg-config 查找，非标准路径可设置 PKG_CONFIG_PATH。支持标准 --prefix、--sysconfdir、--localstatedir 和 DESTDIR 安装选项。</p>
+<p>--with-xapian 指定安装前缀；省略时从 PATH 查找 xapian-config，也可设置 XAPIAN_CONFIG。所选库必须实际启用 scws2，普通 Xapian 不可用。configure 根据其编译/链接参数和实际 scws2 库目录查找 scws2.h，不依赖目录名称，也支持共用安装前缀；缺少头文件、必要接口或未启用 scws2 时直接报错。其他依赖通过 pkg-config 查找，非标准路径可设置 PKG_CONFIG_PATH。支持标准 --prefix、--sysconfdir、--localstatedir 和 DESTDIR 安装选项。</p>
 <p>直接启动时，--data 指定数据目录，--host/--port 指定监听入口；默认仅监听本机 127.0.0.1:8380。/docs/ 提供离线手册，/docs/api/ 调试接口；--help 或 -h 分组解释完整参数。</p>
 <h3 id="server-control">安装后的启动、停止与配置重载</h3>
 <p>make install 安装 xunsearch2ctl 和默认配置 PREFIX/etc/xunsearch2.conf；已有管理员配置保留，当前配置示例另存于 PREFIX/share/xunsearch2/xunsearch2.conf。用拥有数据目录权限的账号运行控制脚本，不自动切换用户。</p>

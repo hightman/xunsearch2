@@ -13,11 +13,11 @@
 ./bootstrap
 mkdir -p build
 cd build
-../configure --enable-maintainer-mode --with-xapian=/usr/local/xapian2 --with-scws2=/usr/local/scws2
+../configure --enable-maintainer-mode --with-xapian=/usr/local/xapian2
 make -j4 check
 make check-http check-backup check-controller
 make dist
-make distcheck DISTCHECK_CONFIGURE_FLAGS='--with-xapian=/usr/local/xapian2 --with-scws2=/usr/local/scws2'
+make distcheck DISTCHECK_CONFIGURE_FLAGS='--with-xapian=/usr/local/xapian2'
 cd ..
 python3 tests/distribution.py build/xunsearch2-0.1.0.tar.gz --controller-tests
 ```
@@ -32,6 +32,20 @@ ASan/UBSan 覆盖本项目编译的代码；外部已安装库未重新插桩。
 - make distcheck 覆盖发布包解包、独立构建、测试、安装/卸载和 distclean；发布包另在屏蔽 Python/Autotools 重生成命令后验证普通编译。
 - 安装按 DESTDIR 暂存验证；控制脚本在安装路径运行，默认配置为 0600，重新安装保留管理员修改，未修改的默认配置可随卸载移除。
 - 本机仅验证 macOS；Linux 真实构建、进程及存储故障验收仍需 Linux 环境，不以构建脚本可移植性代替实测。
+
+## Xapian 与 scws2 依赖选择
+
+构建入口只通过 --with-xapian 或 XAPIAN_CONFIG 选择 Xapian。scws2 的头文件和链接参数来自该安装的 xapian-config 与实际库目录，不按安装路径名称识别，也不独立选择另一套 scws2。共享库未报告私有依赖时，向同一 xapian-config 查询完整依赖参数。
+
+- 12 组隔离配置检查通过：本机安装、任意名称的共用前缀、独立前缀、lib64、多架构库目录、分离的 -I/-L 参数、库文件绝对路径，以及私有依赖查询。
+- 缺少配套头文件、未报告 scws2 依赖、无 Xapian 扩展接口的头文件夹具、保留接口但禁用实现的夹具均被拒绝；不仅检查函数声明，还执行上下文接管/克隆检查，且不要求在配置时加载默认词典。
+- 普通和 ASan/UBSan 构建各通过 7 项原生/资源检查，普通构建通过 7 项 HTTP 诊断与恢复专项。
+- 发布包在屏蔽 Python/Autotools 重生成工具后完成独立配置、编译、检查、安装、控制脚本及卸载验证；不传入单独的 scws2 目录。
+
+```sh
+make -C build check-configure
+make -C build check-dist
+```
 
 ## 运行诊断与磁盘写满恢复
 

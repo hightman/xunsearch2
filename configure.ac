@@ -40,59 +40,127 @@ AS_IF([test -z "$XAPIAN_CHECK"], [
   AS_IF([test -x "$xs_xapian_bindir/xapian-check"], [XAPIAN_CHECK="$xs_xapian_bindir/xapian-check"], [AC_PATH_PROG([XAPIAN_CHECK], [xapian-check], [no])])
 ])
 XAPIAN_CXXFLAGS=`"$XAPIAN_CONFIG" --cxxflags` || AC_MSG_ERROR([xapian-config --cxxflags failed])
-xs_xapian_libs=`"$XAPIAN_CONFIG" --libs` || AC_MSG_ERROR([xapian-config --libs failed])
-XAPIAN_LIBS=
-XS_RPATH=
-for xs_flag in $xs_xapian_libs; do
-  AS_CASE([$xs_flag], [-lscws2], [], [
-    XAPIAN_LIBS="$XAPIAN_LIBS $xs_flag"
+XAPIAN_LIBS=`"$XAPIAN_CONFIG" --libs` || AC_MSG_ERROR([xapian-config --libs failed])
+# Shared-library configurations can omit private dependencies. Ask the same
+# selected installation for its complete flags rather than selecting another scws2.
+xs_has_scws2=no
+for xs_flag in $XAPIAN_LIBS; do
+  AS_CASE([$xs_flag], [-lscws2|-l:libscws2.*|*/libscws2.*], [xs_has_scws2=yes])
+done
+AS_IF([test "x$xs_has_scws2" = xno], [
+  XAPIAN_LIBS=`"$XAPIAN_CONFIG" --libs --static` || AC_MSG_ERROR([cannot obtain scws2 dependencies from the selected xapian-config])
+  for xs_flag in $XAPIAN_LIBS; do
+    AS_CASE([$xs_flag], [-lscws2|-l:libscws2.*|*/libscws2.*], [xs_has_scws2=yes])
+  done
+])
+AS_IF([test "x$xs_has_scws2" = xno], [AC_MSG_ERROR([invalid Xapian installation: xapian-scws2 with scws2 enabled is required; the selected xapian-config reports no scws2 dependency])])
+
+# Resolve the scws2 library in linker search order. Directory names have no
+# meaning: Xapian and scws2 may share one prefix, including lib64/multiarch layouts.
+xs_scws2_libdir=
+for xs_flag in $XAPIAN_LIBS; do
+  AS_CASE([$xs_flag], [*/libscws2.*], [
+    AS_IF([test -f "$xs_flag"], [xs_scws2_libdir=`dirname "$xs_flag"`; break])
   ])
 done
-AC_ARG_VAR([SCWS2_CFLAGS], [scws2 include flags])
-AC_ARG_VAR([SCWS2_LIBS], [scws2 link flags])
-SCWS2_LDFLAGS=
-SCWS2_PREFIX=
-AC_ARG_WITH([scws2], AS_HELP_STRING([--with-scws2=DIR], [scws2 installation prefix, matching the library used by Xapian]), [
-  AS_IF([test "x$withval" = xyes || test "x$withval" = xno], [AC_MSG_ERROR([--with-scws2 requires an installation directory])])
-  SCWS2_PREFIX=$withval
-  SCWS2_CFLAGS="-I$withval/include"
-  SCWS2_LDFLAGS="-L$withval/lib"
-  SCWS2_LIBS="-lscws2"
-], [
-  AS_IF([test -z "$SCWS2_CFLAGS"], [
-    for xs_flag in $xs_xapian_libs; do
-      AS_CASE([$xs_flag], [-L*], [
-        xs_libdir=`echo "$xs_flag" | sed 's/^-L//'`
-        AS_IF([test -f "$xs_libdir/../include/scws2.h"], [SCWS2_CFLAGS="$SCWS2_CFLAGS -I$xs_libdir/../include"])
-      ])
-    done
-  ])
-  AS_IF([test -z "$SCWS2_LIBS"], [SCWS2_LIBS=-lscws2])
+AS_IF([test -z "$xs_scws2_libdir"], [
+  xs_next_libdir=no
+  for xs_flag in $XAPIAN_LIBS; do
+    xs_libdir=
+    AS_IF([test "x$xs_next_libdir" = xyes], [xs_libdir=$xs_flag; xs_next_libdir=no], [
+      AS_CASE([$xs_flag], [-L], [xs_next_libdir=yes], [-L*], [xs_libdir=`echo "$xs_flag" | sed 's/^-L//'`])
+    ])
+    AS_IF([test -n "$xs_libdir"], [
+      for xs_library in "$xs_libdir/libscws2.so" "$xs_libdir/libscws2.dylib" "$xs_libdir/libscws2.a"; do
+        AS_IF([test -f "$xs_library"], [xs_scws2_libdir=$xs_libdir; break])
+      done
+      AS_IF([test -n "$xs_scws2_libdir"], [break])
+    ])
+  done
 ])
+XS_SCWS2_CPPFLAGS=
+xs_scws2_include=
+AS_IF([test -n "$xs_scws2_libdir"], [
+  for xs_include in "$xs_scws2_libdir/../include" "$xs_scws2_libdir/../../include"; do
+    AS_IF([test -f "$xs_include/scws2.h"], [xs_scws2_include=`cd "$xs_include" && pwd -P`; break])
+  done
+])
+AS_IF([test -z "$xs_scws2_include"], [
+  xs_next_include=no
+  for xs_flag in $XAPIAN_CXXFLAGS; do
+    xs_include=
+    AS_IF([test "x$xs_next_include" = xyes], [xs_include=$xs_flag; xs_next_include=no], [
+      AS_CASE([$xs_flag], [-I|-isystem], [xs_next_include=yes], [-I*], [xs_include=`echo "$xs_flag" | sed 's/^-I//'`])
+    ])
+    AS_IF([test -n "$xs_include" && test -f "$xs_include/scws2.h"], [xs_scws2_include=$xs_include; break])
+  done
+])
+AS_IF([test -n "$xs_scws2_include"], [
+  XS_SCWS2_CPPFLAGS="-I$xs_scws2_include"
+], [
+  AS_IF([test -n "$xs_scws2_libdir"], [AC_MSG_ERROR([invalid or incomplete Xapian installation: cannot find scws2.h from the selected Xapian flags or its scws2 library directory])])
+])
+AC_MSG_NOTICE([scws2 headers: ${xs_scws2_include:-compiler default include directories}])
+XS_RPATH=
 PKG_CHECK_MODULES([LIBEVENT], [libevent >= 2.1])
 PKG_CHECK_MODULES([SQLITE], [sqlite3 >= 3.24])
 PKG_CHECK_MODULES([CRYPTO], [libcrypto >= 3.0])
-for xs_flag in $SCWS2_LDFLAGS $XAPIAN_LIBS $SCWS2_LIBS $LIBEVENT_LIBS $SQLITE_LIBS $CRYPTO_LIBS; do
-  AS_CASE([$xs_flag], [-L*], [
-    xs_libdir=`echo "$xs_flag" | sed 's/^-L//'`
+xs_next_libdir=no
+for xs_flag in $XAPIAN_LIBS $LIBEVENT_LIBS $SQLITE_LIBS $CRYPTO_LIBS; do
+  xs_libdir=
+  AS_IF([test "x$xs_next_libdir" = xyes], [xs_libdir=$xs_flag; xs_next_libdir=no], [
+    AS_CASE([$xs_flag], [-L], [xs_next_libdir=yes], [-L*], [xs_libdir=`echo "$xs_flag" | sed 's/^-L//'`])
+  ])
+  AS_IF([test -n "$xs_libdir"], [
     case " $XS_RPATH " in
       *" -Wl,-rpath,$xs_libdir "*) ;;
       *) XS_RPATH="$XS_RPATH -Wl,-rpath,$xs_libdir" ;;
     esac
   ])
 done
+AS_IF([test -n "$xs_scws2_libdir"], [
+  case " $XS_RPATH " in
+    *" -Wl,-rpath,$xs_scws2_libdir "*) ;;
+    *) XS_RPATH="$XS_RPATH -Wl,-rpath,$xs_scws2_libdir" ;;
+  esac
+])
 xs_saved_CPPFLAGS=$CPPFLAGS
 xs_saved_LDFLAGS=$LDFLAGS
 xs_saved_LIBS=$LIBS
-CPPFLAGS="$CPPFLAGS $XAPIAN_CXXFLAGS $SCWS2_CFLAGS"
-LDFLAGS="$LDFLAGS $SCWS2_LDFLAGS"
-LIBS="$XAPIAN_LIBS $SCWS2_LIBS $LIBS"
-AC_MSG_CHECKING([for matching scws2 headers and scws2_clone])
-AC_LINK_IFELSE([AC_LANG_PROGRAM([[#include <scws2.h>]], [[scws2_t s=scws2_new(); scws2_t c=scws2_clone(s); scws2_free(c); scws2_free(s);]])],
- [AC_MSG_RESULT([yes])], [AC_MSG_ERROR([scws2_clone is required; use --with-scws2=DIR and the same library as xapian-scws2])])
+CPPFLAGS="$XS_SCWS2_CPPFLAGS $XAPIAN_CXXFLAGS $CPPFLAGS"
+LDFLAGS="$LDFLAGS $XS_RPATH"
+LIBS="$XAPIAN_LIBS $LIBS"
 AC_MSG_CHECKING([for xapian-scws2 query and synonym APIs])
 AC_LINK_IFELSE([AC_LANG_PROGRAM([[#include <xapian.h>]], [[Xapian::QueryParser q; q.set_scws2_scale(1); q.set_syn_scale(1); q.set_synonym_flags(Xapian::QueryParser::SYNONYM_GLOBAL | Xapian::QueryParser::SYNONYM_MULTIWORD); q.clear(); Xapian::TermGenerator t; t.load_scws2();]])],
- [AC_MSG_RESULT([yes])], [AC_MSG_ERROR([xapian-scws2 APIs unavailable in the selected installation])])
+ [AC_MSG_RESULT([yes])], [AC_MSG_ERROR([invalid Xapian installation: required xapian-scws2 APIs are unavailable; ordinary Xapian is not supported])])
+AC_MSG_CHECKING([for scws2.h and scws2_clone from the selected Xapian])
+AC_LINK_IFELSE([AC_LANG_PROGRAM([[#include <scws2.h>]], [[scws2_t s=scws2_new(); scws2_t c=scws2_clone(s); scws2_free(c); scws2_free(s);]])],
+ [AC_MSG_RESULT([yes])], [AC_MSG_ERROR([invalid or incomplete Xapian installation: matching scws2.h and scws2_clone are required from its scws2 dependency])])
+# Patched builds can retain the public APIs while disabling their implementation.
+# Test context adoption rather than loading a default dictionary at configure time.
+AC_MSG_CHECKING([whether the selected Xapian actually enables scws2])
+AC_RUN_IFELSE([AC_LANG_PROGRAM([[#include <xapian.h>
+#include <scws2.h>]], [[
+  scws2_t source = scws2_new();
+  if (!source) return 1;
+  try {
+    Xapian::TermGenerator generator;
+    generator.set_scws2(source);
+    source = nullptr;
+    scws2_t context = static_cast<scws2_t>(generator.get_scws2());
+    if (!context) return 1;
+    scws2_t clone = scws2_clone(context);
+    if (!clone) return 1;
+    Xapian::QueryParser parser;
+    parser.set_scws2(clone);
+    if (parser.get_scws2() != clone) return 1;
+  } catch (...) {
+    scws2_free(source);
+    return 1;
+  }
+]])], [AC_MSG_RESULT([yes])],
+ [AC_MSG_ERROR([invalid Xapian installation: scws2 is disabled or its contexts cannot be used])],
+ [AC_MSG_ERROR([cannot verify xapian-scws2 while cross compiling; a native configure check is required])])
 AC_MSG_CHECKING([for the Xapian inmemory backend])
 AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[#include <xapian.h>
 #if !XAPIAN_HAS_INMEMORY_BACKEND
@@ -117,10 +185,7 @@ AC_SUBST([XS_LDFLAGS])
 AC_SUBST([XS_RPATH])
 AC_SUBST([XAPIAN_CXXFLAGS])
 AC_SUBST([XAPIAN_LIBS])
-AC_SUBST([SCWS2_CFLAGS])
-AC_SUBST([SCWS2_LIBS])
-AC_SUBST([SCWS2_LDFLAGS])
-AC_SUBST([SCWS2_PREFIX])
+AC_SUBST([XS_SCWS2_CPPFLAGS])
 AC_CONFIG_FILES([Makefile etc/xunsearch2.conf])
 AC_CONFIG_FILES([tools/xunsearch2ctl], [chmod +x tools/xunsearch2ctl])
 AC_OUTPUT

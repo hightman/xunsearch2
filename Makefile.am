@@ -2,10 +2,10 @@ ACLOCAL_AMFLAGS = -I m4
 AM_CPPFLAGS = -I$(top_srcdir)/src -I$(top_srcdir)/third_party \
   -I$(top_builddir)/generated -I$(top_srcdir)/generated \
   -I$(top_builddir)/generated/pinyin -I$(top_srcdir)/generated/pinyin \
-  $(XAPIAN_CXXFLAGS) $(SCWS2_CFLAGS) $(LIBEVENT_CFLAGS) $(SQLITE_CFLAGS) $(CRYPTO_CFLAGS)
+  $(XS_SCWS2_CPPFLAGS) $(XAPIAN_CXXFLAGS) $(LIBEVENT_CFLAGS) $(SQLITE_CFLAGS) $(CRYPTO_CFLAGS)
 AM_CXXFLAGS = $(XS_CXXFLAGS)
-AM_LDFLAGS = $(XS_LDFLAGS) $(SCWS2_LDFLAGS) $(XS_RPATH)
-LDADD = libxs.la $(XAPIAN_LIBS) $(SCWS2_LIBS) $(LIBEVENT_LIBS) $(SQLITE_LIBS) $(CRYPTO_LIBS)
+AM_LDFLAGS = $(XS_LDFLAGS) $(XS_RPATH)
+LDADD = libxs.la $(XAPIAN_LIBS) $(LIBEVENT_LIBS) $(SQLITE_LIBS) $(CRYPTO_LIBS)
 bin_PROGRAMS = xunsearch2
 xunsearch2_SOURCES = src/main.cpp
 noinst_LTLIBRARIES = libxs.la
@@ -69,7 +69,7 @@ PREPARED = generated/resources.hpp generated/pinyin/table.inc \
   generated/pinyin/table.json generated/pinyin/pinyin_data.hpp
 EXTRA_DIST = bootstrap README.md TODO.md $(WEB_INPUTS) $(PINYIN_INPUTS) $(PREPARED) \
   scripts/generate_resources.py scripts/generate_pinyin.py \
-  tools/xs-backup.py tests/controller.py tests/distribution.py tests/scws_context.py tests/pinyin_resources.py \
+  tools/xs-backup.py tests/controller.py tests/distribution.py tests/configure.py tests/scws_context.py tests/pinyin_resources.py \
   tests/integration.py tests/diagnostics.py tests/stability.py tests/filesystem_fault.py tests/backup.py tests/load_smoke.py tests/data/pinyin-cases.tsv \
   tests/fixtures/README.md tests/fixtures/scws2-clone.xdb.gz tests/fixtures/scws2-clone.tsv \
   third_party/pinyin/README.md third_party/pinyin/pinyin-data.LICENSE \
@@ -143,7 +143,7 @@ check-http: $(check_PROGRAMS)
 	$(PYTHON) $(srcdir)/tests/integration.py $(abs_builddir)/xunsearch2
 check-dist: dist
 	@test "x$(PYTHON)" != xno || { echo 'Distribution validation requires Python 3.9+' >&2; exit 1; }
-	$(PYTHON) $(srcdir)/tests/distribution.py $(abs_builddir)/$(PACKAGE)-$(VERSION).tar.gz --xapian-config="$(XAPIAN_CONFIG)" --scws2="$(SCWS2_PREFIX)" --controller-tests
+	$(PYTHON) $(srcdir)/tests/distribution.py $(abs_builddir)/$(PACKAGE)-$(VERSION).tar.gz --xapian-config="$(XAPIAN_CONFIG)" --controller-tests
 check-controller: xunsearch2 tools/xunsearch2ctl
 	@test "x$(PYTHON)" != xno || { echo 'Controller tests require Python 3.9+' >&2; exit 1; }
 	$(PYTHON) $(srcdir)/tests/controller.py $(abs_builddir)/tools/xunsearch2ctl $(abs_builddir)/xunsearch2
@@ -171,3 +171,8 @@ check-filesystem: $(check_PROGRAMS)
 
 # Custom HTTP/fault checks must exercise the current server, even when invoked directly.
 check-http check-backup check-diagnostics check-stability check-filesystem: xunsearch2
+
+check-configure:
+	@test "x$(PYTHON)" != xno || { echo 'Configure validation requires Python 3.9+' >&2; exit 1; }
+	$(PYTHON) $(srcdir)/tests/configure.py $(abs_srcdir) --xapian-config="$(XAPIAN_CONFIG)"
+.PHONY: check-configure

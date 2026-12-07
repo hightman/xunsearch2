@@ -14,7 +14,6 @@ def main():
     parser.add_argument('archive', type=Path)
     parser.add_argument('--controller-tests', action='store_true', help='Also exercise the installed controller (requires local sockets)')
     parser.add_argument('--xapian', default='/usr/local/xapian2')
-    parser.add_argument('--scws2', default=None)
     parser.add_argument('--xapian-config', help='Use this exact xapian-config instead of --xapian')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='xs2-release-', dir='/tmp') as temp:
@@ -56,8 +55,6 @@ def main():
             env['XAPIAN_CONFIG'] = str(Path(args.xapian_config).resolve())
         else:
             options.append('--with-xapian=' + args.xapian)
-        if args.scws2:
-            options.append('--with-scws2=' + args.scws2)
         run(options)
         run(['make', '-j4'])
         run(['make', '-j4', 'check'])

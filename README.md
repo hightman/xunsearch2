@@ -24,7 +24,7 @@
 ./bootstrap
 mkdir -p build
 cd build
-../configure --enable-maintainer-mode --with-xapian=/usr/local/xapian2 --with-scws2=/usr/local/scws2
+../configure --enable-maintainer-mode --with-xapian=/usr/local/xapian2
 make -j4
 cd ..
 ./build/xunsearch2 --data ./data --host 127.0.0.1 --port 8380
@@ -35,12 +35,12 @@ cd ..
 **release 源码包已包含全部准备产物**，解压后直接执行以下命令，不需要 Autoconf、Automake、Libtool 的开发工具或 Python 生成脚本：
 
 ```sh
-./configure --prefix=/usr/local --with-xapian=/usr/local/xapian2 --with-scws2=/usr/local/scws2
+./configure --prefix=/usr/local --with-xapian=/usr/local/xapian2
 make -j4
 make install
 ```
 
-`--with-xapian=DIR` 指向安装前缀，省略时从 PATH 查找 `xapian-config`，也可设置 `XAPIAN_CONFIG`。`--with-scws2=DIR` 指定配套 scws2 安装位置；省略时尝试从 Xapian 的链接参数查找。二者应使用同一套 scws2 库。其他库通过 pkg-config 查找，可设置 `PKG_CONFIG_PATH`。支持 `--prefix`、`--bindir`、`--sysconfdir`、`--localstatedir` 和 `DESTDIR` 分阶段安装。
+`--with-xapian=DIR` 指向安装前缀，省略时从 PATH 查找 `xapian-config`，也可设置 `XAPIAN_CONFIG`。所选库必须是实际启用了 scws2 的 xapian-scws2，普通 Xapian 不可用。configure 从其编译/链接参数及实际 scws2 库目录查找配套头文件，不依赖目录名称，也支持两者共用安装前缀；缺失头文件、必要接口或 scws2 支持时直接报错。其他库通过 pkg-config 查找，可设置 `PKG_CONFIG_PATH`。支持 `--prefix`、`--bindir`、`--sysconfdir`、`--localstatedir` 和 `DESTDIR` 分阶段安装。
 
 `make install` 安装服务、`xunsearch2ctl`、默认配置和可选备份工具 `xs-backup`；已有管理员配置不会被覆盖。备份工具运行时需要 Python 3，服务与控制脚本运行时不需要 Python。`--help` 或 `-h` 分组说明全部启动参数。
 
@@ -66,7 +66,7 @@ xunsearch2ctl -c /path/to/instance.conf start
 ```sh
 make -C build dist
 # 完整的解包、独立构建、安装与卸载检查：
-make -C build distcheck DISTCHECK_CONFIGURE_FLAGS='--with-xapian=/usr/local/xapian2 --with-scws2=/usr/local/scws2'
+make -C build distcheck DISTCHECK_CONFIGURE_FLAGS='--with-xapian=/usr/local/xapian2'
 ```
 
 发布者需要 Python 3.9+；`make dist` 会重新生成当前资源后收入 `xunsearch2-0.1.0.tar.gz`。生成文件不进入 Git；发布包中的普通构建默认不运行资源脚本或 Autotools 重生成规则。
@@ -97,6 +97,7 @@ make -C build distcheck DISTCHECK_CONFIGURE_FLAGS='--with-xapian=/usr/local/xapi
 
 ```sh
 make -C build -j4 check
+make -C build check-configure
 make -C build check-http
 make -C build check-diagnostics
 make -C build check-backup
@@ -105,7 +106,7 @@ make -C build check-dist
 
 mkdir -p build-asan
 cd build-asan
-../configure --enable-maintainer-mode --enable-sanitize --with-xapian=/usr/local/xapian2 --with-scws2=/usr/local/scws2 CXXFLAGS='-O1 -g'
+../configure --enable-maintainer-mode --enable-sanitize --with-xapian=/usr/local/xapian2 CXXFLAGS='-O1 -g'
 make -j4 check
 cd ..
 python3 tests/load_smoke.py build/xunsearch2 --concurrency 64 --requests 1200
