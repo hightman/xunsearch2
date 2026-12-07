@@ -1,0 +1,286 @@
+{
+  "kind": "local_capacity_and_consistency_not_production_limit",
+  "date": "2026-12-07",
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "architecture": "arm64",
+  "logical_cpus": 15,
+  "binary_sha256": "16e55a15fa79b8cd41cef53291f4422edbe15a4b16d55a2b0b9efd38eb80e31e",
+  "configuration": {
+    "workers": 2,
+    "query_threads_per_worker": 4,
+    "projects": 4,
+    "seed_documents_per_project": 25000,
+    "archive_documents": 5000,
+    "mix": "80% search, 15% upsert, 5% delete; clients and server on same host"
+  },
+  "seed_seconds": 5.739,
+  "phases": [
+    {
+      "concurrency": 16,
+      "seconds": 60.031,
+      "requests": 102942,
+      "requests_per_second": 1714.81,
+      "latency_ms": {
+        "200": {
+          "p50": 3.532,
+          "p95": 9.154,
+          "p99": 11.214,
+          "max": 36.468
+        },
+        "202": {
+          "p50": 27.278,
+          "p95": 76.471,
+          "p99": 97.109,
+          "max": 126.758
+        },
+        "503": {
+          "p50": 0.929,
+          "p95": 0.929,
+          "p99": 0.929,
+          "max": 0.929
+        }
+      },
+      "statuses": {
+        "200": 82356,
+        "202": 20585,
+        "503": 1
+      },
+      "accepted_writes_drained": true
+    },
+    {
+      "concurrency": 64,
+      "seconds": 60.207,
+      "requests": 117937,
+      "requests_per_second": 1958.85,
+      "latency_ms": {
+        "200": {
+          "p50": 3.456,
+          "p95": 7.338,
+          "p99": 16.588,
+          "max": 40.653
+        },
+        "202": {
+          "p50": 170.472,
+          "p95": 209.296,
+          "p99": 259.658,
+          "max": 313.036
+        },
+        "503": {
+          "p50": 0.617,
+          "p95": 0.617,
+          "p99": 0.617,
+          "max": 0.617
+        }
+      },
+      "statuses": {
+        "200": 94331,
+        "202": 23605,
+        "503": 1
+      },
+      "accepted_writes_drained": true
+    },
+    {
+      "concurrency": 128,
+      "seconds": 60.501,
+      "requests": 102857,
+      "requests_per_second": 1700.08,
+      "latency_ms": {
+        "200": {
+          "p50": 2.953,
+          "p95": 7.134,
+          "p99": 35.651,
+          "max": 238.976
+        },
+        "202": {
+          "p50": 391.662,
+          "p95": 528.283,
+          "p99": 576.926,
+          "max": 648.853
+        },
+        "503": {
+          "p50": 0.527,
+          "p95": 0.527,
+          "p99": 0.527,
+          "max": 0.527
+        }
+      },
+      "statuses": {
+        "200": 82242,
+        "202": 20614,
+        "503": 1
+      },
+      "accepted_writes_drained": true
+    }
+  ],
+  "maintenance": [
+    {
+      "cycle": 0,
+      "rebuild_documents": 300,
+      "reset_documents": 0
+    },
+    {
+      "cycle": 1,
+      "rebuild_documents": 300,
+      "reset_documents": 0
+    },
+    {
+      "cycle": 2,
+      "rebuild_documents": 300,
+      "reset_documents": 0
+    }
+  ],
+  "coordinator_crash_accepted_write_recovered": true,
+  "verification": {
+    "load0": {
+      "documents": 29331,
+      "sha256": "93ec7e3d4e02efef7c33482d01fb4ab2b7654792b5f11951529926cf213e3aa7",
+      "all_original_fields_equal": true
+    },
+    "load1": {
+      "documents": 29401,
+      "sha256": "18fc0f2bc1a75bf0b04348c5d3f4f8081483a7039921c670e5766b7ba79a06eb",
+      "all_original_fields_equal": true
+    },
+    "load2": {
+      "documents": 29352,
+      "sha256": "125dd9247595647670fff7ee669d6859a67d753171c63016a05b960b0cc088dc",
+      "all_original_fields_equal": true
+    },
+    "load3": {
+      "documents": 29371,
+      "sha256": "be19a0b5d244e27a93afc6d8ad46851d31f27163b5d745fe39c3756b8dfcba0c",
+      "all_original_fields_equal": true
+    }
+  },
+  "observed": {
+    "max_pending_documents_per_project": 281,
+    "max_pending_oldest_age_ms": 2860,
+    "max_worker_peak_rss_bytes": 14876672,
+    "max_query_queued_per_worker": 48,
+    "max_control_queued_per_worker": 124,
+    "final_index_bytes": 120038363,
+    "archive_count": 12
+  },
+  "sampling_errors": [],
+  "hardware": {
+    "cpu": "Apple M5 Pro",
+    "memory_bytes": 51539607552
+  },
+  "supervision": {
+    "coordinator_restarts": 1,
+    "forced_worker_kills": 0,
+    "restart_failures": 0,
+    "worker_restarts": 0,
+    "worker_retirements": 3
+  },
+  "http_counters": {
+    "client_disconnects": 0,
+    "discarded_results": 0,
+    "received": 326486,
+    "responses_2xx": 326482,
+    "responses_3xx": 0,
+    "responses_4xx": 0,
+    "responses_5xx": 3,
+    "responses_other": 0,
+    "timeouts": 0
+  },
+  "imports": {
+    "completed": 520,
+    "failed": 0,
+    "obsolete": 4,
+    "spawn_failed": 0,
+    "started": 528
+  },
+  "index_results": {
+    "load0": {
+      "documents": 29331,
+      "bytes": 30171385,
+      "archive_count": 3,
+      "processing": {
+        "batches": 452,
+        "bytes": 29038118,
+        "document_operations": 41261,
+        "failures": 0,
+        "last_batch": {
+          "at_ms": 1796620707538,
+          "bytes": 768,
+          "document_operations": 1,
+          "elapsed_ms": 1.937,
+          "operations": 1,
+          "sequence": 16361
+        },
+        "last_failure": null,
+        "operations": 16361,
+        "since_ms": 1796620517349
+      }
+    },
+    "load1": {
+      "documents": 29401,
+      "bytes": 30163191,
+      "archive_count": 3,
+      "processing": {
+        "batches": 430,
+        "bytes": 28977493,
+        "document_operations": 41173,
+        "failures": 0,
+        "last_batch": {
+          "at_ms": 1796620706129,
+          "bytes": 4442,
+          "document_operations": 6,
+          "elapsed_ms": 8.635,
+          "operations": 6,
+          "sequence": 16273
+        },
+        "last_failure": null,
+        "operations": 16273,
+        "since_ms": 1796620518355
+      }
+    },
+    "load2": {
+      "documents": 29352,
+      "bytes": 29524209,
+      "archive_count": 3,
+      "processing": {
+        "batches": 444,
+        "bytes": 28959917,
+        "document_operations": 41153,
+        "failures": 0,
+        "last_batch": {
+          "at_ms": 1796620706144,
+          "bytes": 18700,
+          "document_operations": 25,
+          "elapsed_ms": 6.425,
+          "operations": 25,
+          "sequence": 16253
+        },
+        "last_failure": null,
+        "operations": 16253,
+        "since_ms": 1796620518176
+      }
+    },
+    "load3": {
+      "documents": 29371,
+      "bytes": 30179578,
+      "archive_count": 3,
+      "processing": {
+        "batches": 446,
+        "bytes": 29007192,
+        "document_operations": 41218,
+        "failures": 0,
+        "last_batch": {
+          "at_ms": 1796620706148,
+          "bytes": 22492,
+          "document_operations": 30,
+          "elapsed_ms": 6.404,
+          "operations": 30,
+          "sequence": 16318
+        },
+        "last_failure": null,
+        "operations": 16318,
+        "since_ms": 1796620519371
+      }
+    }
+  },
+  "scope": "One local run; client and server share this macOS host. Not a production limit, long soak, Linux, or power-loss result.",
+  "confirmed_business_operations": 65205
+}

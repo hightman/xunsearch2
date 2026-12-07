@@ -1,5 +1,6 @@
 #include "storage.hpp"
 #include "runtime.hpp"
+#include "diagnostics.hpp"
 #include "index_storage.hpp"
 #include "search_log.hpp"
 #include "candidates.hpp"
@@ -47,6 +48,7 @@ class Imports {
         std::string project, db, identity, writer_nonce, previous_writer;
         std::int64_t epoch;
         bool obsolete = false, archiver = false, candidate_full = false;
+        std::uint64_t started_ms = 0, kind = 0;
     };
     std::map<pid_t, Child> children_;
     std::map<std::pair<std::string, std::string>,
@@ -56,7 +58,8 @@ class Imports {
         while (!failures_.empty() && report_(failures_.front()))
             failures_.pop_front();
     }
-    void mark_failed(const Child &child, const std::string &message) {
+    void mark_failed(const Child &child, const std::string &message,
+                     const std::string &kind = "process_exit") {
         failures_.push_back({{"type", "failed"},
                              {"project", child.project},
                              {"database", child.db},
@@ -65,7 +68,8 @@ class Imports {
                              {"identity", child.identity},
                              {"writer_nonce", child.writer_nonce},
                              {"previous_writer", child.previous_writer},
-                             {"error", message}});
+                             {"error", message},
+                             {"failure_type", kind}});
         flush_failures();
     }
     bool paused(const std::string &project) {
@@ -112,6 +116,8 @@ class Imports {
                     continue;
                 }
                 backoff_.erase({it->second.project, it->second.db});
+                if (config_.runtime)
+                    config_.runtime->count(Runtime::importer_obsolete);
                 it = children_.erase(it);
             }
             if (!stopped) {
@@ -149,13 +155,22 @@ class Imports {
                 ++it;
                 continue;
             }
+            if (pid > 0 && config_.runtime)
+                config_.runtime->count(it->second.obsolete ? Runtime::importer_obsolete
+                                       : (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+                                           ? Runtime::importer_completed
+                                           : Runtime::importer_failed);
             if (pid > 0 && !it->second.obsolete &&
                 (!WIFEXITED(status) || WEXITSTATUS(status) != 0)) {
                 auto child = it->second;
                 backoff_[{child.project, child.db}] = {
                     child.epoch, std::chrono::steady_clock::now() + std::chrono::seconds(5)};
                 try {
-                    mark_failed(child, "Importer exited abnormally; retry after inspecting logs");
+                    mark_failed(
+                        child,
+                        WIFSIGNALED(status)
+                            ? "Importer terminated by signal " + std::to_string(WTERMSIG(status))
+                            : "Importer exited with status " + std::to_string(WEXITSTATUS(status)));
                 } catch (const std::exception &e) {
                     std::cerr << "cannot persist importer failure: " << e.what() << '\n';
                 }
@@ -416,19 +431,40 @@ class Imports {
                                 int code = posix_spawn(&pid, config_.executable.c_str(), nullptr,
                                                        nullptr, args.data(), environ);
                                 if (code) {
+                                    if (config_.runtime)
+                                        config_.runtime->count(Runtime::importer_spawn_failed);
                                     backoff_[{child.project, child.db}] = {
                                         child.epoch,
                                         std::chrono::steady_clock::now() + std::chrono::seconds(5)};
                                     mark_failed(child,
-                                                "Cannot spawn importer: " + std::to_string(code));
-                                } else
+                                                "Cannot spawn importer: " + std::to_string(code) +
+                                                    " (" + std::strerror(code) + ")",
+                                                "spawn_error");
+                                } else {
+                                    child.started_ms = monotonic_ms();
+                                    child.kind = child.archiver     ? 2
+                                                 : allow_candidates ? (child.candidate_full ? 3 : 4)
+                                                 : child.db == "log" ? 1
+                                                                     : 0;
+                                    if (config_.runtime)
+                                        config_.runtime->count(Runtime::importer_started);
                                     children_[pid] = std::move(child);
+                                }
                             }
                         } catch (const std::exception &e) {
                             std::cerr << "project scheduler " << project << ": " << e.what()
                                       << '\n';
                         }
                     }
+                }
+                if (config_.runtime) {
+                    std::vector<Runtime::ImporterSample> samples;
+                    for (const auto &entry : children_)
+                        if (!entry.second.obsolete)
+                            samples.push_back({static_cast<std::uint64_t>(entry.first),
+                                               entry.second.started_ms, entry.second.kind,
+                                               entry.second.identity});
+                    config_.runtime->sample_importers(samples);
                 }
                 if (std::chrono::steady_clock::now() >= next_cleanup) {
                     prune_queue_snapshots(config_.root);
@@ -673,6 +709,8 @@ json apply_message(const Config &config, const json &message) {
         return {{"status", 200}, {"publication", plan}};
     }
     if (type == "failed") {
+        if (state["error"] == "")
+            note_import_failure(store, name, message);
         auto s = store.sql("UPDATE databases SET error=? WHERE project=? AND name=? AND error='' "
                            "AND retry_epoch=?");
         s.bind(1, str(message, "error")).bind(2, project).bind(3, name).bind(4, epoch).step();
@@ -683,6 +721,7 @@ json apply_message(const Config &config, const json &message) {
                                  "IN ('publish','cancel') LIMIT 1");
         barrier.bind(1, project).bind(2, name).bind(3, id);
         require(!barrier.step(), "Progress cannot skip a control operation");
+        note_import_batch(store, project, name, id, message.value("batch_elapsed_ms", 0.0));
         auto s = store.sql("DELETE FROM queue WHERE project=? AND db=? AND id<=? AND kind NOT IN "
                            "('publish','cancel')");
         s.bind(1, project).bind(2, name).bind(3, id).step();
@@ -767,6 +806,7 @@ struct IpcServer {
     event *notify_event = nullptr, *timer = nullptr, *term_event = nullptr, *int_event = nullptr;
     int sockets[2] = {-1, -1};
     bool stopping = false;
+    std::uint64_t last_sample_ms = 0;
     std::mutex mutex;
     std::deque<Completed> completed;
     std::map<bufferevent *, std::shared_ptr<Connection>> connections;
@@ -961,6 +1001,11 @@ struct IpcServer {
         if (s.config.supervisor_pid && getppid() != s.config.supervisor_pid)
             stop(0, 0, arg);
         s.finish();
+        const auto now = monotonic_ms();
+        if (s.config.runtime && now - s.last_sample_ms >= 1000) {
+            s.config.runtime->sample_coordinator(s.connections.size(), s.writer.snapshot());
+            s.last_sample_ms = now;
+        }
     }
 };
 } // namespace

@@ -5,6 +5,8 @@
 #include <sys/file.h>
 #include <unistd.h>
 #include <iostream>
+#include <future>
+#include <numeric>
 namespace {
 void check(bool value, const char *message) {
     if (!value)
@@ -41,6 +43,58 @@ int main() {
         config.root = temporary;
         config.runtime = std::make_shared<xs::Runtime>();
         config.worker_watch = 3;
+        // Hold one running task and one queued task: snapshots must distinguish
+        // both, reject overload, then count every completion exactly once.
+        xs::Pool pool(1, 1);
+        std::promise<void> entered, release;
+        auto released = release.get_future().share();
+        check(pool.submit(
+                  [&] {
+                      entered.set_value();
+                      released.wait();
+                  },
+                  10),
+              "First task rejected");
+        entered.get_future().wait();
+        check(pool.submit([] {}, 20), "Waiting task rejected");
+        check(!pool.submit([] {}, 30), "Overload accepted");
+        auto busy = pool.snapshot();
+        check(busy.running == 1 && busy.queued == 1 && busy.bytes == 20 && busy.rejected == 1,
+              "Running and waiting gauges disagree");
+        release.set_value();
+        pool.join();
+        const auto drained = pool.snapshot();
+        check(drained.completed == 2 && drained.accepted == 2 && drained.running == 0 &&
+                  drained.bytes == 0 && drained.wait.count == 2 && drained.execution.count == 2 &&
+                  std::accumulate(drained.execution.buckets.begin(),
+                                  drained.execution.buckets.end(), std::uint64_t{0}) == 2,
+              "Completion timing lost or double-counted a task");
+        const std::string identity(32, 'a'), other(32, 'b');
+        const auto sampler = fork();
+        if (sampler == 0) {
+            config.runtime->count(xs::Runtime::http_received, 7);
+            config.runtime->response(504);
+            config.runtime->sample_worker(3, 0, 1, 20, 2, drained, drained);
+            config.runtime->sample_importers(
+                {{123, xs::monotonic_ms(), 0, identity}, {456, xs::monotonic_ms(), 1, other}});
+            _exit(0);
+        }
+        int sampler_status;
+        check(sampler > 0 && waitpid(sampler, &sampler_status, 0) == sampler &&
+                  WIFEXITED(sampler_status) && WEXITSTATUS(sampler_status) == 0,
+              "Diagnostic child failed");
+        auto diagnostic = config.runtime->diagnostics(config);
+        check(diagnostic["http"]["received"] == 7 && diagnostic["http"]["timeouts"] == 1 &&
+                  diagnostic["workers"][0]["pid"] == sampler,
+              "Diagnostic sampling was not process-shared");
+        auto active = config.runtime->importer_activity(identity);
+        check(active["available"] == true && active["items"].size() == 1 &&
+                  active["items"][0]["pid"] == 123,
+              "Project importer samples leaked another project");
+        config.runtime->reset_worker(3);
+        diagnostic = config.runtime->diagnostics(config);
+        check(diagnostic["workers"].empty() && diagnostic["http"]["received"] == 7,
+              "Worker replacement cleared master counters or retained dead gauges");
         auto budget = std::make_shared<xs::QueryBudget>(60000);
         {
             xs::QueryExecution execution(config, 7, budget);

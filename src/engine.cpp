@@ -385,8 +385,11 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
             close(lock);
             return 0;
         }
+        auto batch_started_us = monotonic_us();
         auto rpc = [&](const std::string &type, std::int64_t sequence,
                        json extra = json::object()) {
+            if (type == "applied")
+                extra["batch_elapsed_ms"] = (monotonic_us() - batch_started_us) / 1000.0;
             extra.update({{"type", type},
                           {"project", project},
                           {"database", name},
@@ -411,6 +414,7 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
         std::string loaded_dictionary;
         // Bound each run so a busy library cannot monopolize an importer slot.
         for (int batch = 0; batch < 8 && current(); ++batch) {
+            batch_started_us = monotonic_us();
             auto state = store.database(project, name);
             if (state["layout"].contains("publication")) {
                 publish(state["layout"]["publication"]);
@@ -752,14 +756,14 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
         std::cerr << "importer xapian: " << e.get_description() << '\n';
         try {
             report_import(root, project, name, "failed", 0, epoch, identity, writer_nonce,
-                          e.get_description());
+                          e.get_description(), e.get_type());
         } catch (...) {
         }
     } catch (const std::exception &e) {
         std::cerr << "importer: " << e.what() << '\n';
         try {
-            report_import(root, project, name, "failed", 0, epoch, identity, writer_nonce,
-                          e.what());
+            report_import(root, project, name, "failed", 0, epoch, identity, writer_nonce, e.what(),
+                          "exception");
         } catch (...) {
         }
     }

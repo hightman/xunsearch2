@@ -1,0 +1,126 @@
+{
+  "kind": "isolated_real_ENOSPC_not_power_loss",
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "filesystem": "HFS+ disposable 64 MiB image",
+  "available_bytes_when_full": 12288,
+  "accepted_body_bytes": 239999,
+  "accepted_sequence": 2,
+  "delete_sequence": 3,
+  "failed_batch_not_acknowledged": true,
+  "service_status_readable_when_full": true,
+  "failure": {
+    "at_ms": 1796620739834,
+    "kind": "DatabaseError",
+    "message": "DatabaseError: Error writing block 5 (No space left on device)"
+  },
+  "explicit_retry": true,
+  "accepted_original_restored": true,
+  "queued_delete_preserved": true,
+  "diagnostic": {
+    "active_importers": {
+      "available": true,
+      "items": [
+        {
+          "elapsed_ms": 117,
+          "kind": "index",
+          "pid": 43061
+        },
+        {
+          "elapsed_ms": 117,
+          "kind": "candidate_full",
+          "pid": 43062
+        }
+      ],
+      "sample_age_ms": 117
+    },
+    "filesystem": {
+      "available": true,
+      "available_bytes": 63729664,
+      "capacity_bytes": 67067904,
+      "free_bytes": 63729664
+    },
+    "index": {
+      "available": true,
+      "bytes": 1335401,
+      "bytes_complete": true,
+      "components": 1,
+      "documents": 1,
+      "sampled_at_ms": 1796620740840
+    },
+    "processing": {
+      "index": {
+        "batches": 2,
+        "bytes": 241500,
+        "document_operations": 3,
+        "failures": 1,
+        "last_batch": {
+          "at_ms": 1796620740789,
+          "bytes": 240988,
+          "document_operations": 2,
+          "elapsed_ms": 37.677,
+          "operations": 2,
+          "sequence": 3
+        },
+        "last_failure": {
+          "at_ms": 1796620739834,
+          "kind": "DatabaseError",
+          "message": "DatabaseError: Error writing block 5 (No space left on device)"
+        },
+        "operations": 3,
+        "since_ms": 1796620738735
+      },
+      "search_log": {
+        "batches": 0,
+        "bytes": 0,
+        "document_operations": 0,
+        "failures": 0,
+        "last_batch": null,
+        "last_failure": null,
+        "operations": 0,
+        "since_ms": null
+      }
+    },
+    "status": {
+      "accepted": 3,
+      "applied": 3,
+      "archive": {
+        "count": 0,
+        "due": false,
+        "limits": {
+          "bytes": 0,
+          "documents": 0
+        },
+        "realtime_bytes": 1335401,
+        "realtime_documents": 1
+      },
+      "error": "",
+      "import_trigger": {
+        "eligible": false,
+        "limits": {
+          "bytes": 1048576,
+          "documents": 1000,
+          "idle_ms": 0,
+          "max_wait_ms": 5000
+        },
+        "reason": ""
+      },
+      "mode": "normal",
+      "pending": {
+        "bytes": 0,
+        "documents": 0,
+        "idle_ms": 0,
+        "oldest_age_ms": 0,
+        "operations": 0
+      },
+      "search_log": {
+        "created": true,
+        "failed": false,
+        "flush_seconds": 1,
+        "pending_batches": 0,
+        "retention_days": 30
+      }
+    }
+  },
+  "xapian_check_passed": true,
+  "failure_log": "importer xapian: DatabaseError: Error writing block 5 (No space left on device)\n"
+}

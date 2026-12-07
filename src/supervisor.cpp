@@ -131,6 +131,7 @@ struct Master {
                       << ")\n";
             kill(-entry.first, SIGKILL);
             role.kill_sent = true;
+            config.runtime->count(Runtime::forced_worker_kills);
         }
     }
     void start(Child role) {
@@ -291,6 +292,8 @@ struct Master {
                 }
                 auto role = it->second;
                 auto old = it->first;
+                if (role.watch >= 0)
+                    config.runtime->clear_worker(role.watch);
                 it = children.erase(it);
                 kill(-old, SIGKILL);
                 if (role.retiring) {
@@ -298,6 +301,8 @@ struct Master {
                     registry();
                     continue;
                 }
+                config.runtime->count(role.coordinator ? Runtime::coordinator_restarts
+                                                       : Runtime::worker_restarts);
                 std::cerr << (role.coordinator ? "coordinator" : "HTTP worker")
                           << " exited; restarting\n";
                 registry();
@@ -321,6 +326,7 @@ struct Master {
                     !config.runtime->worker_overdue(role.watch, now))
                     continue;
                 role.retiring = true;
+                config.runtime->count(Runtime::worker_retirements);
                 role.retire_deadline = now + config.worker_drain_ms;
                 config.runtime->retire_worker(role.watch, 2);
                 ++draining;
@@ -340,6 +346,7 @@ struct Master {
                 } catch (const std::exception &e) {
                     if (stopping)
                         break;
+                    config.runtime->count(Runtime::restart_failures);
                     std::cerr << "restart failed; retrying: " << e.what() << '\n';
                     it->due = std::chrono::steady_clock::now() +
                               std::chrono::seconds(std::min(++it->attempts, 5));

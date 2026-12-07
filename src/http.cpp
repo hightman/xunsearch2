@@ -67,7 +67,7 @@ struct Server {
     std::deque<Completion> completions;
     std::atomic<std::size_t> response_bytes{0};
     std::map<std::uint64_t, std::unique_ptr<Pending>> pending;
-    std::uint64_t next = 0;
+    std::uint64_t next = 0, last_sample_ms = 0;
     bool stopping = false;
     std::map<bufferevent *, Ingress *> ingress;
     explicit Server(const Config &c)
@@ -215,21 +215,26 @@ struct Server {
             evhttp_add_header(headers, "Connection", "close");
         auto *buffer = evbuffer_new();
         if (!buffer) {
+            config.runtime->response(500);
             evhttp_send_error(req, 500, nullptr);
             return;
         }
         if (evbuffer_add(buffer, reply.body.data(), reply.body.size()) < 0) {
             evbuffer_free(buffer);
+            config.runtime->response(500);
             evhttp_send_error(req, 500, nullptr);
             return;
         }
         if (reply.status == 200 && !reply.search_log.is_null())
             search_logs.record(reply.search_log);
+        config.runtime->response(reply.status);
         evhttp_send_reply(req, reply.status, nullptr, buffer);
         evbuffer_free(buffer);
     }
     static void closed(evhttp_connection *, void *arg) {
         auto &task = *static_cast<Pending *>(arg);
+        if (!task.closed)
+            task.server->config.runtime->count(Runtime::http_disconnected);
         task.closed = true;
         if (task.budget)
             task.budget->cancelled.store(true);
@@ -277,6 +282,7 @@ struct Server {
         for (auto &result : ready) {
             auto it = pending.find(result.id);
             if (it == pending.end() || it->second->done) {
+                config.runtime->count(Runtime::discarded_results);
                 response_bytes.fetch_sub(result.reply.body.size());
                 continue;
             }
@@ -368,6 +374,14 @@ struct Server {
         if (s.config.worker_watch >= 0 && s.config.runtime->retirement(s.config.worker_watch) == 2)
             s.begin_drain();
         s.finish();
+        const auto now = monotonic_ms();
+        if (now - s.last_sample_ms >= 1000 && s.config.worker_watch >= 0) {
+            s.config.runtime->sample_worker(s.config.worker_watch, s.config.worker_slot,
+                                            s.pending.size(), s.response_bytes.load(),
+                                            s.ingress.size(), s.query_pool.snapshot(),
+                                            s.control_pool.snapshot());
+            s.last_sample_ms = now;
+        }
     }
     void begin_drain() {
         if (stopping)
@@ -393,10 +407,58 @@ struct Server {
     }
     static void receive(evhttp_request *req, void *arg) {
         auto &server = *static_cast<Server *>(arg);
+        server.config.runtime->count(Runtime::http_received);
         try {
             if (server.config.worker_watch >= 0 &&
                 server.config.runtime->retirement(server.config.worker_watch) == 2)
                 server.begin_drain();
+            // A bounded, shared-memory-only status read remains available even
+            // when both task pools are saturated. Draining keepalives still reject.
+            if (!server.stopping && evhttp_request_get_command(req) == EVHTTP_REQ_GET &&
+                std::string(evhttp_request_get_uri(req)) == "/status") {
+                Request probe;
+                if (const auto *header =
+                        evhttp_find_header(evhttp_request_get_input_headers(req), "Authorization"))
+                    probe.authorization = header;
+                if (probe.authorization.size() > 4096)
+                    throw Error(401, "unauthorized", "Authorization header exceeds its limit");
+                authorize_service(server.config, probe);
+                // Reserve a bounded extra set of output slots so saturated query
+                // tasks cannot hide status, while slow readers cannot retain an
+                // unlimited number of diagnostic responses.
+                const auto capacity = static_cast<std::size_t>(server.config.capacity * 2 +
+                                                               server.config.query_threads +
+                                                               server.config.control_threads + 64);
+                if (server.pending.size() >= capacity) {
+                    server.send(req, failure(Error(503, "server_busy",
+                                                   "Diagnostic output slots are full")));
+                    return;
+                }
+                auto reply = Reply::data(200, server.config.runtime->diagnostics(server.config));
+                {
+                    std::lock_guard<std::mutex> lock(server.completions_mutex);
+                    if (server.response_bytes.load() + reply.body.size() > 32 * 1024 * 1024) {
+                        server.send(req, failure(Error(503, "response_capacity",
+                                                       "Response byte budget exhausted")));
+                        return;
+                    }
+                    server.response_bytes.fetch_add(reply.body.size());
+                }
+                const auto id = ++server.next;
+                auto task = std::make_unique<Pending>();
+                task->server = &server;
+                task->id = id;
+                task->request = req;
+                task->done = true;
+                task->output_bytes = reply.body.size();
+                auto *raw = task.get();
+                server.pending[id] = std::move(task);
+                evhttp_request_own(req);
+                evhttp_connection_set_closecb(evhttp_request_get_connection(req), closed, raw);
+                evhttp_request_set_on_complete_cb(req, sent, raw);
+                server.send(req, reply);
+                return;
+            }
             Request request;
             auto *bev = evhttp_connection_get_bufferevent(evhttp_request_get_connection(req));
             auto captured = server.ingress.find(bev);

@@ -2554,6 +2554,82 @@
           }
         }
       }
+    },
+    "/status": {
+      "get": {
+        "summary": "服务运行诊断",
+        "operationId": "getServiceStatus",
+        "tags": [
+          "服务"
+        ],
+        "description": "快速读取服务级运行采样，不进入查询线程池。字段、单位与计数生命周期见 /docs/#runtime-diagnostics。全局 Basic 开启时必须使用全局凭据。 输出预算耗尽时仍可能返回 503。",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "诊断快照；检查各 available 和 error 字段。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceDiagnostics"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "认证、请求或服务错误。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project}/diagnostics": {
+      "get": {
+        "summary": "项目容量与导入诊断",
+        "operationId": "getProjectDiagnostics",
+        "tags": [
+          "重建与进度"
+        ],
+        "description": "按需读取项目索引容量、导入批次和最近失败原因；日常高频轮询进度建议使用 /status 子接口。说明见 /docs/#runtime-diagnostics。",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "demo"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "诊断快照；检查各 available 和 error 字段。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectDiagnostics"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "认证、请求或服务错误。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -4448,6 +4524,879 @@
           }
         ],
         "description": "GET 项目详情，不含 result/discarded。返回字段默认值省略；只读 vno/prefix 可用于诊断，无需由调用方分配。"
+      },
+      "DiagnosticTiming": {
+        "type": "object",
+        "description": "每 PID 累计的任务耗时；固定 15 桶。采样期间各项允许有少量时差，不用于精确对账。",
+        "required": [
+          "count",
+          "total_ms",
+          "mean_ms",
+          "max_ms",
+          "histogram"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "已采集任务数；等待耗时在开始执行时计数，执行耗时在执行结束时计数。"
+          },
+          "total_ms": {
+            "type": "number",
+            "minimum": 0,
+            "description": "累计毫秒。"
+          },
+          "mean_ms": {
+            "type": "number",
+            "minimum": 0,
+            "description": "平均毫秒；无样本时为 0。"
+          },
+          "max_ms": {
+            "type": "number",
+            "minimum": 0,
+            "description": "最大毫秒。"
+          },
+          "histogram": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "",
+              "required": [
+                "upper_ms",
+                "count"
+              ],
+              "properties": {
+                "upper_ms": {
+                  "type": "number",
+                  "nullable": true,
+                  "description": "本桶上界，单位毫秒，包含边界；null 为最后的无上界桶。"
+                },
+                "count": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0,
+                  "description": "本桶计数；非累计桶。"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      },
+      "DiagnosticPool": {
+        "type": "object",
+        "description": "本进程线程池任务计数，替换进程后归零。包含搜索、读取及其它分配到该池的任务；不是业务搜索次数。",
+        "required": [
+          "queued",
+          "running",
+          "queued_bytes",
+          "threads",
+          "capacity",
+          "accepted",
+          "completed",
+          "rejected",
+          "wait_ms",
+          "execution_ms"
+        ],
+        "properties": {
+          "queued": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "等待任务数，不含正在执行的任务。"
+          },
+          "running": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "正在执行的任务数。"
+          },
+          "queued_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "等待任务的计费字节数；不包含所有进程内存。"
+          },
+          "threads": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "线程数。"
+          },
+          "capacity": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "等待任务条数上限。"
+          },
+          "accepted": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "成功入队累计任务数。"
+          },
+          "completed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "执行结束累计任务数；包含业务报错任务。"
+          },
+          "rejected": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "因条数、字节预算或停机而拒绝入队的任务数。"
+          },
+          "wait_ms": {
+            "$ref": "#/components/schemas/DiagnosticTiming"
+          },
+          "execution_ms": {
+            "$ref": "#/components/schemas/DiagnosticTiming"
+          }
+        }
+      },
+      "DiagnosticWorker": {
+        "type": "object",
+        "description": "",
+        "required": [
+          "pid",
+          "sample_age_ms",
+          "connections",
+          "cpu_user_ms",
+          "cpu_system_ms",
+          "peak_rss_bytes",
+          "state",
+          "slot",
+          "in_flight",
+          "response_bytes",
+          "query_pool",
+          "control_pool"
+        ],
+        "properties": {
+          "pid": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "采样进程 PID。"
+          },
+          "sample_age_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "距最近一次采样的毫秒数。通常每秒采样；持续增长表示采样停止或进程繁忙，不能据此断言进程存活。"
+          },
+          "connections": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "采样时当前连接数。"
+          },
+          "cpu_user_ms": {
+            "type": "number",
+            "minimum": 0,
+            "description": "此进程累计用户态 CPU 毫秒。"
+          },
+          "cpu_system_ms": {
+            "type": "number",
+            "minimum": 0,
+            "description": "此进程累计内核态 CPU 毫秒。"
+          },
+          "peak_rss_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "此进程历史峰值 RSS 字节；不是当前 RSS，不宜跨进程相加为物理内存。"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "active",
+              "retiring",
+              "draining"
+            ],
+            "description": "active 正常受理；retiring 请求退役；draining 停止受理并排空。"
+          },
+          "slot": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "逻辑 worker 编号，从 1 开始；退役和替补进程可能暂时相同。"
+          },
+          "in_flight": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "等待执行、执行中及等待发送结果的请求数。"
+          },
+          "response_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "已计费、尚未释放的响应字节数。"
+          },
+          "query_pool": {
+            "$ref": "#/components/schemas/DiagnosticPool"
+          },
+          "control_pool": {
+            "$ref": "#/components/schemas/DiagnosticPool"
+          }
+        }
+      },
+      "DiagnosticCoordinator": {
+        "type": "object",
+        "description": "",
+        "required": [
+          "pid",
+          "sample_age_ms",
+          "connections",
+          "cpu_user_ms",
+          "cpu_system_ms",
+          "peak_rss_bytes",
+          "writer_pool"
+        ],
+        "properties": {
+          "pid": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "采样进程 PID。"
+          },
+          "sample_age_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "距最近一次采样的毫秒数。通常每秒采样；持续增长表示采样停止或进程繁忙，不能据此断言进程存活。"
+          },
+          "connections": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "采样时当前连接数。"
+          },
+          "cpu_user_ms": {
+            "type": "number",
+            "minimum": 0,
+            "description": "此进程累计用户态 CPU 毫秒。"
+          },
+          "cpu_system_ms": {
+            "type": "number",
+            "minimum": 0,
+            "description": "此进程累计内核态 CPU 毫秒。"
+          },
+          "peak_rss_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "此进程历史峰值 RSS 字节；不是当前 RSS，不宜跨进程相加为物理内存。"
+          },
+          "writer_pool": {
+            "$ref": "#/components/schemas/DiagnosticPool"
+          }
+        },
+        "nullable": true
+      },
+      "ImporterActivity": {
+        "type": "object",
+        "description": "按约一秒采样，短任务可能未出现在活动列表中。项目诊断只列本项目任务；不返回其它项目身份。",
+        "required": [
+          "available",
+          "sample_age_ms",
+          "items"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "description": "本次是否读到完整的活动采样；false 时 items 为空，请稍后再读。"
+          },
+          "sample_age_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "采样年龄毫秒；尚未采样时 null。",
+            "nullable": true
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "",
+              "required": [
+                "pid",
+                "kind",
+                "elapsed_ms"
+              ],
+              "properties": {
+                "pid": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0,
+                  "description": "importer PID。"
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "index",
+                    "log",
+                    "archive",
+                    "candidate_full",
+                    "candidate_incremental"
+                  ],
+                  "description": "业务索引、日志、归档、候选全量或增量维护。"
+                },
+                "elapsed_ms": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0,
+                  "description": "自启动至读取时经过的毫秒数，不是 CPU 耗时。"
+                }
+              }
+            },
+            "description": ""
+          }
+        }
+      },
+      "ServiceDiagnostics": {
+        "type": "object",
+        "description": "无磁盘扫描的服务级运行采样；全局 Basic 启用时仅全局管理员可读。约一秒更新，各项为近似并发快照。",
+        "required": [
+          "session",
+          "master_pid",
+          "started_at_ms",
+          "uptime_ms",
+          "http",
+          "process_events",
+          "workers",
+          "coordinator",
+          "importers",
+          "limits"
+        ],
+        "properties": {
+          "session": {
+            "type": "string",
+            "description": "本次 master 会话标识；重启 master 后改变。"
+          },
+          "master_pid": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "master PID。"
+          },
+          "started_at_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "master 启动的 Unix 时间戳，毫秒。"
+          },
+          "uptime_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "master 本次运行时长，毫秒，采用单调时钟。"
+          },
+          "http": {
+            "type": "object",
+            "description": "master 会话内累计；worker 替换不清零。响应计数不代表客户端已收到；进程被杀时未观察到的事件不计数。包含状态请求本身。",
+            "required": [
+              "received",
+              "responses_2xx",
+              "responses_3xx",
+              "responses_4xx",
+              "responses_5xx",
+              "responses_other",
+              "timeouts",
+              "client_disconnects",
+              "discarded_results"
+            ],
+            "properties": {
+              "received": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "进入 HTTP 请求回调的累计次数；不包括回调前的协议错误。"
+              },
+              "responses_2xx": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "累计准备发送的 2xx 响应。"
+              },
+              "responses_3xx": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "累计准备发送的 3xx 响应。"
+              },
+              "responses_4xx": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "累计准备发送的 4xx 响应。"
+              },
+              "responses_5xx": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "累计准备发送的 5xx 响应。"
+              },
+              "responses_other": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "其它响应状态累计次数。"
+              },
+              "timeouts": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "累计准备发送的 504 响应。"
+              },
+              "client_disconnects": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "观察到的处理中客户端断开次数。"
+              },
+              "discarded_results": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "因超时、断开或请求已结束而丢弃的迟到结果数。"
+              }
+            }
+          },
+          "process_events": {
+            "type": "object",
+            "description": "",
+            "required": [
+              "worker_restarts",
+              "coordinator_restarts",
+              "worker_retirements",
+              "forced_worker_kills",
+              "restart_failures"
+            ],
+            "properties": {
+              "worker_restarts": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "意外退出后安排替补的 worker 次数。"
+              },
+              "coordinator_restarts": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "意外退出后安排替补的 coordinator 次数。"
+              },
+              "worker_retirements": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "已授权平滑退役次数。"
+              },
+              "forced_worker_kills": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "退役排空到期后发出强制终止的次数。"
+              },
+              "restart_failures": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "替补进程启动失败次数。"
+              }
+            }
+          },
+          "workers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiagnosticWorker"
+            },
+            "description": "已采样的活跃及退役 worker；初次采样前不出现。"
+          },
+          "coordinator": {
+            "$ref": "#/components/schemas/DiagnosticCoordinator"
+          },
+          "importers": {
+            "type": "object",
+            "description": "master 会话内的调度观察计数，不是持久审计；coordinator 被杀时可能无法记录其子进程结局。",
+            "required": [
+              "started",
+              "completed",
+              "failed",
+              "obsolete",
+              "spawn_failed",
+              "activity"
+            ],
+            "properties": {
+              "started": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "成功启动次数。"
+              },
+              "completed": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "正常完成并被调度器回收次数。"
+              },
+              "failed": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "失败退出并被调度器回收次数。"
+              },
+              "obsolete": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "因项目删除、重置等停止或失效的次数。"
+              },
+              "spawn_failed": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "无法启动次数。"
+              },
+              "activity": {
+                "$ref": "#/components/schemas/ImporterActivity"
+              }
+            }
+          },
+          "limits": {
+            "type": "object",
+            "description": "",
+            "required": [
+              "workers",
+              "query_threads_per_worker",
+              "control_threads_per_worker",
+              "queue_capacity_per_pool",
+              "queue_bytes_per_pool",
+              "response_bytes_per_worker",
+              "importers"
+            ],
+            "properties": {
+              "workers": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "配置的活跃 HTTP worker 数。"
+              },
+              "query_threads_per_worker": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "每 worker 查询线程数。"
+              },
+              "control_threads_per_worker": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "每 worker 控制线程数。"
+              },
+              "queue_capacity_per_pool": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "每个任务池等待条数上限。"
+              },
+              "queue_bytes_per_pool": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "每池等待任务字节预算。"
+              },
+              "response_bytes_per_worker": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "每 worker 响应字节预算。"
+              },
+              "importers": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "全服务 importer 并行上限。"
+              }
+            }
+          }
+        }
+      },
+      "DiagnosticFailure": {
+        "type": "object",
+        "description": "",
+        "required": [
+          "kind",
+          "message",
+          "at_ms"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "失败分类：Xapian 异常类别、exception、process_exit 或 spawn_error。"
+          },
+          "message": {
+            "type": "string",
+            "description": "最近失败说明，最多 2048 UTF-8 字节左右；不包含请求正文。"
+          },
+          "at_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "记录失败的 Unix 时间戳，毫秒。"
+          }
+        },
+        "nullable": true
+      },
+      "ImportDiagnostics": {
+        "type": "object",
+        "description": "随项目保存，master 重启及 reset/rebuild 保留，删除并新建项目归零。仅计已确认队列记录，重放不重复计数；被 reset 丢弃的队列不计入成功。last_failure 重试成功后仍保留，当前是否失败以 status.error 为准。",
+        "required": [
+          "since_ms",
+          "batches",
+          "operations",
+          "document_operations",
+          "bytes",
+          "failures",
+          "last_batch",
+          "last_failure"
+        ],
+        "properties": {
+          "since_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "本项目开始记录此库统计的 Unix 时间戳，毫秒；无记录为 null。",
+            "nullable": true
+          },
+          "batches": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "已持久确认、包含队列操作的导入批次数。"
+          },
+          "operations": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "累计已确认队列操作数；一个批量 HTTP 提交可能是一条操作。"
+          },
+          "document_operations": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "累计已确认文档操作量；不是当前有效文档数，也不是全是新增文档。"
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "累计已确认队列编码字节数。"
+          },
+          "failures": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "累计导入失败次数；同一挂起错误仅记录一次。"
+          },
+          "last_batch": {
+            "type": "object",
+            "description": "",
+            "required": [
+              "at_ms",
+              "sequence",
+              "operations",
+              "document_operations",
+              "bytes",
+              "elapsed_ms"
+            ],
+            "properties": {
+              "at_ms": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "确认时的 Unix 时间戳，毫秒。"
+              },
+              "sequence": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "确认至的队列序号。"
+              },
+              "operations": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "本次确认的操作数。"
+              },
+              "document_operations": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "本次确认的文档操作量。"
+              },
+              "bytes": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "本次确认的队列编码字节数。"
+              },
+              "elapsed_ms": {
+                "type": "number",
+                "minimum": 0,
+                "description": "importer 本批工作至提交耗时，包含本批锁等待，不含 coordinator 确认往返；不含排队等待和进程启动。"
+              }
+            },
+            "nullable": true
+          },
+          "last_failure": {
+            "$ref": "#/components/schemas/DiagnosticFailure"
+          }
+        }
+      },
+      "ProjectDiagnostics": {
+        "type": "object",
+        "description": "按需读取本项目状态与容量，需项目或全局管理员权限。索引读取失败仍可 HTTP 200 返回，检查 index.available 与 status.error；受正常查询队列和超时约束。",
+        "required": [
+          "status",
+          "index",
+          "filesystem",
+          "processing",
+          "active_importers"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/ProjectStatus"
+          },
+          "index": {
+            "type": "object",
+            "required": [
+              "available",
+              "sampled_at_ms"
+            ],
+            "properties": {
+              "available": {
+                "type": "boolean",
+                "description": "是否能读取当前可检索索引；false 时查看 error。"
+              },
+              "sampled_at_ms": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "本次读取开始时的 Unix 时间戳，毫秒。"
+              },
+              "documents": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "当前可检索的文档数；重建未完成时仍为旧数据集。"
+              },
+              "bytes": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "当前可检索索引组件的普通文件逻辑大小合计；不是 JSON 数据大小或磁盘物理占用。"
+              },
+              "bytes_complete": {
+                "type": "boolean",
+                "description": "是否扫描完固定限额内的文件；false 时 bytes 只是部分合计。"
+              },
+              "components": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "本次读取的索引组件数。"
+              },
+              "error": {
+                "type": "object",
+                "description": "",
+                "required": [
+                  "kind",
+                  "message"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "description": "读取错误分类。"
+                  },
+                  "message": {
+                    "type": "string",
+                    "description": "可供管理员定位的简短原因。"
+                  }
+                }
+              }
+            }
+          },
+          "filesystem": {
+            "type": "object",
+            "required": [
+              "available"
+            ],
+            "properties": {
+              "available": {
+                "type": "boolean",
+                "description": "是否成功读取项目所在文件系统容量。"
+              },
+              "capacity_bytes": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "文件系统总容量，不是项目配额。"
+              },
+              "free_bytes": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "文件系统空闲字节数。"
+              },
+              "available_bytes": {
+                "type": "integer",
+                "format": "int64",
+                "minimum": 0,
+                "description": "当前运行用户可用字节数。"
+              },
+              "error": {
+                "type": "object",
+                "description": "",
+                "required": [
+                  "kind",
+                  "message"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "description": "错误分类。"
+                  },
+                  "message": {
+                    "type": "string",
+                    "description": "原因。"
+                  }
+                }
+              }
+            }
+          },
+          "processing": {
+            "type": "object",
+            "description": "",
+            "required": [
+              "index",
+              "search_log"
+            ],
+            "properties": {
+              "index": {
+                "$ref": "#/components/schemas/ImportDiagnostics"
+              },
+              "search_log": {
+                "$ref": "#/components/schemas/ImportDiagnostics"
+              }
+            }
+          },
+          "active_importers": {
+            "$ref": "#/components/schemas/ImporterActivity"
+          }
+        }
       }
     }
   },

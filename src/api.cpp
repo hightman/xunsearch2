@@ -1,5 +1,6 @@
 #include "storage.hpp"
 #include "runtime.hpp"
+#include "diagnostics.hpp"
 #include "resources.hpp"
 #include "ipc.hpp"
 #include "fields.hpp"
@@ -289,6 +290,8 @@ Reply execute(const Config &config, const Request &request) {
             return {200, swagger_ui_css, "text/css; charset=utf-8"};
         if (method == "GET" && path == std::vector<std::string>{"openapi.json"})
             return {200, openapi_json, "application/json; charset=utf-8"};
+        if (method == "GET" && path == std::vector<std::string>{"status"})
+            return Reply::data(200, config.runtime->diagnostics(config));
         if (method == "GET" && path == std::vector<std::string>{"health", "live"})
             return Reply::data(200, {{"status", "live"}});
         if (method == "GET" && path == std::vector<std::string>{"health", "ready"}) {
@@ -644,6 +647,15 @@ Reply execute(const Config &config, const Request &request) {
                         throw;
                 }
             }
+        }
+        if (path.size() == 5 && path[4] == "diagnostics" && method == "GET") {
+            store.begin(false);
+            auto data = project_diagnostics(config, project, directory, store);
+            auto scope = reply_scope(config, project, directory, store);
+            store.commit();
+            auto reply = Reply::data(200, data);
+            reply.scope = std::move(scope);
+            return reply;
         }
         if (path.size() == 5 && path[4] == "status" && method == "GET") {
             store.begin(false);

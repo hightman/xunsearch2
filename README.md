@@ -98,6 +98,7 @@ make -C build distcheck DISTCHECK_CONFIGURE_FLAGS='--with-xapian=/usr/local/xapi
 ```sh
 make -C build -j4 check
 make -C build check-http
+make -C build check-diagnostics
 make -C build check-backup
 make -C build check-controller
 make -C build check-dist
@@ -108,6 +109,12 @@ cd build-asan
 make -j4 check
 cd ..
 python3 tests/load_smoke.py build/xunsearch2 --concurrency 64 --requests 1200
+# 4 项目、合计 10 万篇文档；逐级并发、重建/退役、故障与逐篇核对
+make -C build check-stability
+# macOS：仅向脚本自行创建的 64 MiB 镜像卷写满；需要挂载权限
+make -C build check-filesystem
 ```
+
+服务运行后可读取 `GET /status` 查看进程、线程池排队与耗时；`GET /api/v1/projects/{project}/diagnostics` 提供索引容量、导入批次和最近失败原因。权限、单位、采样周期和计数生命周期见 [运行诊断](docs/http-help.html#runtime-diagnostics)。
 
 `make check` 包含原生检查；发现 Python 3.9+ 时再运行相关资源检查。HTTP、备份和控制脚本测试需要 Python，但不是发布包编译依赖。测试使用临时数据，不构成生产容量承诺；验证范围见 [验证记录](docs/validation.md)，后续工作见 [TODO](TODO.md)。手册为 [HTTP 帮助](docs/http-help.html)，接口规范为 [OpenAPI](docs/openapi.json)。

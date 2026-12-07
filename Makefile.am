@@ -16,6 +16,7 @@ libxs_la_SOURCES = src/api.cpp \
   src/candidates.cpp \
   src/coordinator.cpp \
   src/dictionary.cpp \
+  src/diagnostics.cpp \
   src/document_index.cpp \
   src/engine.cpp \
   src/facets.cpp \
@@ -40,6 +41,7 @@ libxs_la_SOURCES = src/api.cpp \
   src/candidates.hpp \
   src/core.hpp \
   src/dictionary.hpp \
+  src/diagnostics.hpp \
   src/document_index.hpp \
   src/facets.hpp \
   src/fields.hpp \
@@ -68,13 +70,14 @@ PREPARED = generated/resources.hpp generated/pinyin/table.inc \
 EXTRA_DIST = bootstrap README.md TODO.md $(WEB_INPUTS) $(PINYIN_INPUTS) $(PREPARED) \
   scripts/generate_resources.py scripts/generate_pinyin.py \
   tools/xs-backup.py tests/controller.py tests/distribution.py tests/scws_context.py tests/pinyin_resources.py \
-  tests/integration.py tests/backup.py tests/load_smoke.py tests/data/pinyin-cases.tsv \
+  tests/integration.py tests/diagnostics.py tests/stability.py tests/filesystem_fault.py tests/backup.py tests/load_smoke.py tests/data/pinyin-cases.tsv \
   tests/fixtures/README.md tests/fixtures/scws2-clone.xdb.gz tests/fixtures/scws2-clone.tsv \
   third_party/pinyin/README.md third_party/pinyin/pinyin-data.LICENSE \
   third_party/pinyin/phrase-pinyin-data.LICENSE \
   third_party/nlohmann/json.hpp third_party/nlohmann/LICENSE.MIT \
   third_party/swagger-ui/LICENSE third_party/swagger-ui/NOTICE \
-  third_party/swagger-ui/swagger-ui-bundle.js.LICENSE.txt docs/validation.md docs/design-discussion.md
+  third_party/swagger-ui/swagger-ui-bundle.js.LICENSE.txt docs/validation.md docs/design-discussion.md \
+  docs/capacity-2026-12-07.json docs/enospc-2026-12-07.json
 
 if MAINTAINER_MODE
 BUILT_SOURCES = generated/resources.hpp generated/pinyin/pinyin_data.hpp generated/pinyin/table.inc generated/pinyin/table.json
@@ -149,3 +152,22 @@ check-backup: $(check_PROGRAMS)
 	@test "x$(XAPIAN_CHECK)" != xno || { echo 'Backup validation requires xapian-check' >&2; exit 1; }
 	$(PYTHON) $(srcdir)/tests/backup.py $(abs_builddir)/xunsearch2 $(XAPIAN_CHECK)
 .PHONY: check-http check-backup check-controller check-dist
+
+check-diagnostics: $(check_PROGRAMS)
+	@test "x$(PYTHON)" != xno || { echo 'Diagnostic tests require Python 3.9+' >&2; exit 1; }
+	$(PYTHON) $(srcdir)/tests/diagnostics.py $(abs_builddir)/xunsearch2
+.PHONY: check-diagnostics
+
+check-stability: $(check_PROGRAMS)
+	@test "x$(PYTHON)" != xno || { echo 'Stability validation requires Python 3.9+' >&2; exit 1; }
+	$(PYTHON) $(srcdir)/tests/stability.py $(abs_builddir)/xunsearch2 --output $(abs_builddir)/stability.json
+.PHONY: check-stability
+
+check-filesystem: $(check_PROGRAMS)
+	@test "x$(PYTHON)" != xno || { echo 'Filesystem fault validation requires Python 3.9+' >&2; exit 1; }
+	@test "x$(XAPIAN_CHECK)" != xno || { echo 'Filesystem fault validation requires xapian-check' >&2; exit 1; }
+	$(PYTHON) $(srcdir)/tests/filesystem_fault.py $(abs_builddir)/xunsearch2 --xapian-check="$(XAPIAN_CHECK)" --output $(abs_builddir)/filesystem-fault.json
+.PHONY: check-filesystem
+
+# Custom HTTP/fault checks must exercise the current server, even when invoked directly.
+check-http check-backup check-diagnostics check-stability check-filesystem: xunsearch2
