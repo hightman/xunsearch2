@@ -168,14 +168,24 @@ class OfflineBackup(unittest.TestCase):
         original = manifest_path.read_text()
         for relative in ('projects/demo/metadata.sqlite3', 'projects/demo/db/postlist.glass'):
             with self.subTest(path=relative):
-                path = self.archive / relative; saved = path.read_bytes()
-                path.write_bytes(b'invalid database')
-                manifest = json.loads(original)
-                manifest['files'][relative] = {'size': path.stat().st_size, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
-                manifest_path.write_text(json.dumps(manifest))
-                result = self.tool('verify', expected=1, backup=self.archive)
-                self.assertNotIn('checksum mismatch', result)
-                path.write_bytes(saved); manifest_path.write_text(original)
+                path = self.archive / relative
+                saved = {path: path.read_bytes()}
+                wal = Path(str(path) + '-wal')
+                # A valid WAL can repair a damaged main database. Corrupt both
+                # inputs so this checks semantic failure rather than recovery.
+                if wal.exists():saved[wal] = wal.read_bytes()
+                try:
+                    manifest = json.loads(original)
+                    for target in saved:
+                        target.write_bytes(b'invalid database')
+                        name = target.relative_to(self.archive).as_posix()
+                        manifest['files'][name] = {'size': target.stat().st_size, 'sha256': hashlib.sha256(target.read_bytes()).hexdigest()}
+                    manifest_path.write_text(json.dumps(manifest))
+                    result = self.tool('verify', expected=1, backup=self.archive)
+                    self.assertNotIn('checksum mismatch', result)
+                finally:
+                    for target, contents in saved.items():target.write_bytes(contents)
+                    manifest_path.write_text(original)
         self.tool('verify', backup=self.archive)
 
     def test_copy_failure_keeps_restore_marker_and_blocks_server(self):

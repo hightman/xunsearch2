@@ -4527,7 +4527,7 @@
       },
       "DiagnosticTiming": {
         "type": "object",
-        "description": "每 PID 累计的任务耗时；固定 15 桶。采样期间各项允许有少量时差，不用于精确对账。",
+        "description": "固定 15 桶的累计耗时；生命周期由所属指标说明。并发读取各项允许有少量时差，不用于精确对账。",
         "required": [
           "count",
           "total_ms",
@@ -4671,7 +4671,8 @@
           "in_flight",
           "response_bytes",
           "query_pool",
-          "control_pool"
+          "control_pool",
+          "dictionary_templates"
         ],
         "properties": {
           "pid": {
@@ -4740,6 +4741,12 @@
           },
           "control_pool": {
             "$ref": "#/components/schemas/DiagnosticPool"
+          },
+          "dictionary_templates": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8,
+            "description": "当前缓存的自定义词典模板数，不含内置词典。快照消失后后台回收；已借出的克隆不计入此数。"
           }
         }
       },
@@ -4869,7 +4876,8 @@
           "workers",
           "coordinator",
           "importers",
-          "limits"
+          "limits",
+          "write_stages_ms"
         ],
         "properties": {
           "session": {
@@ -5121,6 +5129,9 @@
                 "description": "全服务 importer 并行上限。"
               }
             }
+          },
+          "write_stages_ms": {
+            "$ref": "#/components/schemas/WriteStageTimings"
           }
         }
       },
@@ -5397,6 +5408,68 @@
             "$ref": "#/components/schemas/ImporterActivity"
           }
         }
+      },
+      "WriteStageTimings": {
+        "type": "object",
+        "required": [
+          "http_ipc",
+          "coordinator_http",
+          "metadata_open",
+          "transaction_begin",
+          "transaction_commit",
+          "metadata_close"
+        ],
+        "properties": {
+          "http_ipc": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DiagnosticTiming"
+              }
+            ],
+            "description": "HTTP worker 转交变更请求的 IPC 往返，包含连接/编解码、协调队列等待、执行及读取响应，不含 worker 控制池排队和转交前检查。"
+          },
+          "coordinator_http": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DiagnosticTiming"
+              }
+            ],
+            "description": "协调进程实际执行转交 HTTP 变更的耗时，不含协调队列等待。"
+          },
+          "metadata_open": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DiagnosticTiming"
+              }
+            ],
+            "description": "仅在上述协调 HTTP 变更内打开项目元数据的耗时，含 SQLite 连接和 PRAGMA 配置；一项请求可能打开多次。"
+          },
+          "transaction_begin": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DiagnosticTiming"
+              }
+            ],
+            "description": "上述任务的 SQLite BEGIN 耗时，包含事务锁等待。"
+          },
+          "transaction_commit": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DiagnosticTiming"
+              }
+            ],
+            "description": "上述任务的 SQLite COMMIT 耗时，包含同步持久化等待；这是接收队列的提交，原生索引导入另见项目 processing。"
+          },
+          "metadata_close": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DiagnosticTiming"
+              }
+            ],
+            "description": "上述变更任务关闭元数据连接的耗时，包含未提交事务的回滚以及 SQLite 连接关闭可能触发的收尾/检查点。"
+          }
+        },
+        "description": "master 会话内累计，worker/coordinator 替换不清零。包含失败尝试，计数不是文档数；各阶段的对象、次数和并行范围不同，不能直接相加或相减各阶段 P95。只保存耗时汇总，不保存请求正文。"
       }
     }
   },

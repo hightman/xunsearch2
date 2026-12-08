@@ -27,9 +27,19 @@ parser.add_argument('--documents', type=int, default=25000, help='seed documents
 parser.add_argument('--seconds', type=float, default=30, help='duration per concurrency level')
 parser.add_argument('--concurrency', type=int, nargs='+', default=[16, 64, 128])
 parser.add_argument('--output', required=True)
+parser.add_argument('--workers', type=int, default=2)
+parser.add_argument('--query-threads', type=int, default=4)
+parser.add_argument('--control-threads', type=int, default=2)
+parser.add_argument('--importers', type=int, default=4)
+parser.add_argument('--archive-documents', type=int, default=5000)
+parser.add_argument('--hot-project-share', type=float, default=0, help='Fraction of clients calls directed to the first project')
+parser.add_argument('--no-retire-workers', action='store_true')
+parser.add_argument('--no-maintenance', action='store_true')
 args = parser.parse_args()
-if not (1 <= args.projects <= 32 and 100 <= args.documents <= 1000000 and args.seconds > 0 and
-        all(1 <= n <= 512 for n in args.concurrency)):
+if not (1 <= args.projects <= 64 and 100 <= args.documents <= 1000000 and args.seconds > 0 and
+        all(1 <= n <= 512 for n in args.concurrency) and 0 <= args.hot_project_share <= .95 and
+        1 <= args.workers <= 32 and 1 <= args.query_threads <= 64 and 1 <= args.control_threads <= 32 and
+        1 <= args.importers <= 32 and args.archive_documents >= 0):
     parser.error('Invalid workload bounds')
 sys.argv = [sys.argv[0]]
 import integration
@@ -46,16 +56,31 @@ def digest(items):
     return hashlib.sha256(json.dumps(sorted(items.items()), ensure_ascii=False,
                                      separators=(',', ':'), sort_keys=True).encode()).hexdigest()
 
+def timing_delta(before, after):
+    count = after['count'] - before['count']
+    total = after['total_ms'] - before['total_ms']
+    buckets = [{'upper_ms': b['upper_ms'], 'count': max(0, b['count'] - a['count'])}
+               for a, b in zip(before['histogram'], after['histogram'])]
+    percentile_upper = None; seen = 0
+    for bucket in buckets:
+        seen += bucket['count']
+        if count and seen >= math.ceil(count * .95):
+            percentile_upper = bucket['upper_ms']; break
+    return {'count': count, 'total_ms': round(total, 3),
+            'mean_ms': round(total / count, 4) if count else 0,
+            'p95_upper_ms': percentile_upper, 'histogram': buckets}
+
 with tempfile.TemporaryDirectory(prefix='xs2-stability-') as root:
-    server = integration.Service(root, '--workers', '2', '--query-threads', '4',
+    server = integration.Service(root, '--workers', str(args.workers), '--query-threads', str(args.query_threads),
+                                 '--control-threads', str(args.control_threads), '--importers', str(args.importers),
                                  '--import-idle-ms', '200', '--import-max-wait-ms', '1000',
-                                 '--archive-documents', '5000', '--archive-bytes', '0',
+                                 '--archive-documents', str(args.archive_documents), '--archive-bytes', '0',
                                  log_flush=60)
     projects = ['load' + str(i) for i in range(args.projects)]
     expected = {p: {} for p in projects}
     known_tags = {p: set() for p in projects}
     samples, phases, maintenance = [], [], []
-    stop_sampling = threading.Event(); sampling_errors = []
+    stop_sampling = threading.Event(); sampling_errors = []; fatal_sample = threading.Event()
     def base(project): return '/api/v1/projects/' + project
     def wait(project, timeout=120):
         until = time.monotonic() + timeout
@@ -69,9 +94,25 @@ with tempfile.TemporaryDirectory(prefix='xs2-stability-') as root:
         while not stop_sampling.is_set():
             try:
                 service = server.request('GET', '/status')
-                pending = {p: server.request('GET', base(p) + '/status')['pending'] for p in projects}
+                progress = {p: server.request('GET', base(p) + '/status') for p in projects}
+                pending = {p: value['pending'] for p, value in progress.items()}
+                if any(value['error'] for value in progress.values()):
+                    fatal_sample.set()
+                    raise AssertionError('Importer failure: ' + str(progress))
+                descriptors, resident_bytes = {}, {}
+                for process in [service['master_pid'], *[w['pid'] for w in service['workers']],
+                                *([service['coordinator']['pid']] if service['coordinator'] else [])]:
+                    directory = Path('/proc') / str(process) / 'fd'
+                    try:
+                        if directory.is_dir():
+                            descriptors[str(process)] = len(list(directory.iterdir()))
+                            status = (directory.parent / 'status').read_text()
+                            for line in status.splitlines():
+                                if line.startswith('VmRSS:'):resident_bytes[str(process)] = int(line.split()[1]) * 1024
+                    except (FileNotFoundError, PermissionError): pass
                 samples.append({'at_seconds': round(time.monotonic() - started, 3),
-                                'service': service, 'pending': pending})
+                                'service': service, 'pending': pending, 'descriptors': descriptors, 'resident_bytes': resident_bytes,
+                                'progress': {p: {'accepted': v['accepted'], 'applied': v['applied']} for p,v in progress.items()}})
             except Exception as error: sampling_errors.append(str(error))
             stop_sampling.wait(1)
     def document(i, tag):
@@ -113,9 +154,10 @@ with tempfile.TemporaryDirectory(prefix='xs2-stability-') as root:
                 maintenance.append({'cycle': cycle, 'rebuild_documents': 300, 'reset_documents': 0})
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as background:
-            rebuilding = background.submit(rebuild_and_reset)
+            rebuilding = background.submit(rebuild_and_reset) if not args.no_maintenance else None
             for phase, concurrency in enumerate(args.concurrency):
                 print(f'Concurrency {concurrency}: starting {args.seconds:g}s phase', file=sys.stderr, flush=True)
+                before_phase = server.request('GET', '/status')
                 phase_start = time.monotonic(); deadline = phase_start + args.seconds
                 # Apply successful mutations by the returned admission sequence when
                 # deriving final state, including repeated IDs and archive updates.
@@ -123,8 +165,11 @@ with tempfile.TemporaryDirectory(prefix='xs2-stability-') as root:
                 def lane(client):
                     events = []; counter = 0
                     while time.monotonic() < deadline:
+                        if fatal_sample.is_set(): raise AssertionError('A sampled importer failed')
                         i = counter * concurrency + client; counter += 1
                         p = projects[i % len(projects)]
+                        if args.hot_project_share and len(projects) > 1:
+                            p = projects[0] if i % 100 < int(args.hot_project_share * 100) else projects[1 + (i % (len(projects) - 1))]
                         choice = (i // len(projects)) % 20
                         if choice < 16:
                             method, path = 'POST', base(p) + '/search'
@@ -155,7 +200,7 @@ with tempfile.TemporaryDirectory(prefix='xs2-stability-') as root:
                         if status not in (200, 202, 503): raise AssertionError((status, data))
                         if status == 200 and len(data['hits']) != min(5, max(0, args.documents - 1)):
                             raise AssertionError(('Search result changed under load', data))
-                        events.append((latency, status, method, p, change, data.get('sequence', 0)))
+                        events.append((latency, status, method, p, change, data.get('sequence', 0), data.get('error', {}).get('code') or 'unspecified'))
                     return events
                 with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
                     # A graceful retirement during each mixed phase must preserve
@@ -163,10 +208,15 @@ with tempfile.TemporaryDirectory(prefix='xs2-stability-') as root:
                     futures = [pool.submit(lane, c) for c in range(concurrency)]
                     time.sleep(min(1, args.seconds / 3))
                     registry = json.loads((Path(root) / 'processes.json').read_text())
-                    os.kill(registry['workers'][0], signal.SIGUSR1)
-                    events = [event for future in futures for event in future.result()]
+                    if not args.no_retire_workers: os.kill(registry['workers'][0], signal.SIGUSR1)
+                    events = []
+                    try:
+                        for future in concurrent.futures.as_completed(futures):events.extend(future.result())
+                    except BaseException:
+                        fatal_sample.set()
+                        raise
                 seconds = time.monotonic() - phase_start
-                for _, status, method, p, change, _ in sorted(events, key=lambda event: event[5]):
+                for _, status, method, p, change, _, _ in sorted(events, key=lambda event: event[5]):
                     if status == 202:
                         id, value = change
                         if value is None: expected[p].pop(id, None)
@@ -174,14 +224,31 @@ with tempfile.TemporaryDirectory(prefix='xs2-stability-') as root:
                             expected[p][id] = value
                             known_tags[p].add(value['tag'])
                 for p in projects: wait(p)
+                after_phase = server.request('GET', '/status')
+                stages = {name: timing_delta(before_phase['write_stages_ms'][name], value)
+                          for name, value in after_phase['write_stages_ms'].items()}
+                coordinator = {}
+                if before_phase['coordinator'] and after_phase['coordinator'] and before_phase['coordinator']['pid'] == after_phase['coordinator']['pid']:
+                    coordinator = {name: timing_delta(before_phase['coordinator']['writer_pool'][name], after_phase['coordinator']['writer_pool'][name])
+                                   for name in ['wait_ms', 'execution_ms']}
+                controls = []
+                for worker in after_phase['workers']:
+                    previous = next((w for w in before_phase['workers'] if w['pid'] == worker['pid']), None)
+                    if previous:
+                        controls.append({'pid': worker['pid'], **{name: timing_delta(previous['control_pool'][name], worker['control_pool'][name])
+                                                                  for name in ['wait_ms', 'execution_ms']}})
+                per_project = {p: sum(e[1] == 202 and e[3] == p for e in events) for p in projects}
+                if not all(per_project.values()): raise AssertionError(('A project made no write progress', per_project))
                 phases.append({'concurrency': concurrency, 'seconds': round(seconds, 3),
                                'requests': len(events), 'requests_per_second': round(len(events) / seconds, 2),
                                'latency_ms': {str(code): {key: percentile([e[0] for e in events if e[1] == code], q)
                                                        for key, q in [('p50', .5), ('p95', .95), ('p99', .99), ('max', 1)]}
                                               for code in sorted({e[1] for e in events})},
                                'statuses': {str(code): sum(e[1] == code for e in events) for code in sorted({e[1] for e in events})},
-                               'accepted_writes_drained': True})
-            rebuilding.result()
+                               'accepted_writes_drained': True, 'accepted_per_project': per_project,
+                               'write_stages_ms': stages, 'coordinator_pool': coordinator, 'surviving_control_pools': controls,
+                               'rejection_codes': {code: sum(e[6] == code for e in events if e[1] == 503) for code in sorted({e[6] for e in events if e[1] == 503})}})
+            if rebuilding: rebuilding.result()
 
         # Coordinator loss after durable queue acceptance, with the importer held
         # before native writes. All accepted operations must survive replacement.
@@ -239,20 +306,25 @@ with tempfile.TemporaryDirectory(prefix='xs2-stability-') as root:
                                   confirmed_operations, expected_operations))
         final_service = server.request('GET', '/status')
         events = final_service['process_events']
-        if events['worker_retirements'] < len(args.concurrency) or events['worker_restarts'] or events['restart_failures']:
+        if events['worker_retirements'] < (0 if args.no_retire_workers else len(args.concurrency)) or events['worker_restarts'] or events['restart_failures']:
             raise AssertionError(('Unexpected supervision counters', events))
         report = {'kind': 'local_capacity_and_consistency_not_production_limit',
                   'date': time.strftime('%Y-%m-%d'), 'platform': platform.platform(),
                   'architecture': platform.machine(), 'logical_cpus': os.cpu_count(),
                   'binary_sha256': hashlib.sha256(Path(integration.BINARY).read_bytes()).hexdigest(),
-                  'configuration': {'workers': 2, 'query_threads_per_worker': 4, 'projects': args.projects,
-                                    'seed_documents_per_project': args.documents, 'archive_documents': 5000,
+                  'configuration': {'workers': args.workers, 'query_threads_per_worker': args.query_threads,
+                                    'control_threads_per_worker': args.control_threads, 'importers': args.importers, 'hot_project_share': args.hot_project_share,
+                                    'worker_retirement': not args.no_retire_workers, 'maintenance': not args.no_maintenance, 'projects': args.projects,
+                                    'seed_documents_per_project': args.documents, 'archive_documents': args.archive_documents,
                                     'mix': '80% search, 15% upsert, 5% delete; clients and server on same host'},
                   'seed_seconds': round(seed_seconds, 3), 'phases': phases, 'final_service': final_service,
                   'confirmed_business_operations': confirmed_operations,
                   'maintenance': maintenance, 'coordinator_crash_accepted_write_recovered': True,
                   'initial': initial, 'final': final, 'verification': verification,
                   'observed': {
+                      'max_descriptors_per_process': max((v for sample in samples for v in sample['descriptors'].values()), default=None),
+                      'max_resident_bytes_per_process': max((v for sample in samples for v in sample['resident_bytes'].values()), default=None),
+                      'per_project_max_oldest_age_ms': {p: max((sample['pending'][p]['oldest_age_ms'] for sample in samples), default=0) for p in projects},
                       'max_pending_documents_per_project': max((v['documents'] for sample in samples for v in sample['pending'].values()), default=0),
                       'max_pending_oldest_age_ms': max((v['oldest_age_ms'] for sample in samples for v in sample['pending'].values()), default=0),
                       'max_worker_peak_rss_bytes': max((w['peak_rss_bytes'] for sample in samples for w in sample['service']['workers']), default=0),
@@ -264,6 +336,18 @@ with tempfile.TemporaryDirectory(prefix='xs2-stability-') as root:
         Path(args.output).write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
         print(json.dumps({k: v for k, v in report.items() if k not in ('initial', 'final', 'samples')},
                          ensure_ascii=False, indent=2), flush=True)
+    except BaseException as error:
+        # Failed capacity probes are evidence too; never label these as an
+        # accepted-write or full-original consistency pass.
+        stop_sampling.set()
+        if 'sampler' in locals():sampler.join(timeout=30)
+        failure = {'kind': 'failed_workload_not_consistency_validation',
+                   'error': repr(error), 'configuration': vars(args),
+                   'phases': phases, 'samples': samples, 'sampling_errors': sampling_errors}
+        try:failure['service'] = server.request('GET', '/status')
+        except Exception as probe:failure['status_error'] = str(probe)
+        Path(args.output).write_text(json.dumps(failure, ensure_ascii=False, indent=2) + '\n')
+        raise
     finally:
         stop_sampling.set()
         if 'sampler' in locals(): sampler.join(timeout=30)

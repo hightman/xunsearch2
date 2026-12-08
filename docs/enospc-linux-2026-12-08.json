@@ -1,0 +1,121 @@
+{
+  "kind": "isolated_real_ENOSPC_not_power_loss",
+  "platform": "Linux-4.4.0-210-generic-x86_64-with-glibc2.35",
+  "filesystem": "Linux tmpfs 64 MiB in disposable Docker container",
+  "available_bytes_when_full": 0,
+  "accepted_body_bytes": 239999,
+  "accepted_sequence": 2,
+  "delete_sequence": 3,
+  "failed_batch_not_acknowledged": true,
+  "service_status_readable_when_full": true,
+  "failure": {
+    "at_ms": 1796696157182,
+    "kind": "process_exit",
+    "message": "Importer exited with status 1"
+  },
+  "explicit_retry": true,
+  "accepted_original_restored": true,
+  "queued_delete_preserved": true,
+  "diagnostic": {
+    "active_importers": {
+      "available": true,
+      "items": [
+        {
+          "elapsed_ms": 191,
+          "kind": "index",
+          "pid": 48
+        }
+      ],
+      "sample_age_ms": 191
+    },
+    "filesystem": {
+      "available": true,
+      "available_bytes": 64512000,
+      "capacity_bytes": 67108864,
+      "free_bytes": 64512000
+    },
+    "index": {
+      "available": true,
+      "bytes": 1335401,
+      "bytes_complete": true,
+      "components": 1,
+      "documents": 1,
+      "sampled_at_ms": 1796696158375
+    },
+    "processing": {
+      "index": {
+        "batches": 2,
+        "bytes": 241500,
+        "document_operations": 3,
+        "failures": 1,
+        "last_batch": {
+          "at_ms": 1796696158301,
+          "bytes": 240988,
+          "document_operations": 2,
+          "elapsed_ms": 105.294,
+          "operations": 2,
+          "sequence": 3
+        },
+        "last_failure": {
+          "at_ms": 1796696157182,
+          "kind": "process_exit",
+          "message": "Importer exited with status 1"
+        },
+        "operations": 3,
+        "since_ms": 1796696155188
+      },
+      "search_log": {
+        "batches": 0,
+        "bytes": 0,
+        "document_operations": 0,
+        "failures": 0,
+        "last_batch": null,
+        "last_failure": null,
+        "operations": 0,
+        "since_ms": null
+      }
+    },
+    "status": {
+      "accepted": 3,
+      "applied": 3,
+      "archive": {
+        "count": 0,
+        "due": false,
+        "limits": {
+          "bytes": 0,
+          "documents": 0
+        },
+        "realtime_bytes": 1335401,
+        "realtime_documents": 1
+      },
+      "error": "",
+      "import_trigger": {
+        "eligible": false,
+        "limits": {
+          "bytes": 1048576,
+          "documents": 1000,
+          "idle_ms": 0,
+          "max_wait_ms": 5000
+        },
+        "reason": ""
+      },
+      "mode": "normal",
+      "pending": {
+        "bytes": 0,
+        "documents": 0,
+        "idle_ms": 0,
+        "oldest_age_ms": 0,
+        "operations": 0
+      },
+      "search_log": {
+        "created": true,
+        "failed": false,
+        "flush_seconds": 1,
+        "pending_batches": 0,
+        "retention_days": 30
+      }
+    }
+  },
+  "xapian_check_passed": true,
+  "failure_log": "importer xapian: DatabaseError: Error writing block 8 (No space left on device)\n"
+}

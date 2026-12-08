@@ -1,4 +1,5 @@
 #include "storage.hpp"
+#include "runtime.hpp"
 #include <cctype>
 #include <mutex>
 #include <map>
@@ -405,6 +406,7 @@ std::int64_t Statement::number(int i) const {
 }
 Store::Store(const fs::path &root, bool initialize, bool readonly)
     : directory_(fs::absolute(root)) {
+    StageTimer timing(Runtime::metadata_open);
     const bool project = directory_.parent_path().filename() == "projects";
     if (project)
         directory_token_ = filesystem_token(directory_);
@@ -479,6 +481,7 @@ Store::Store(const fs::path &root, bool initialize, bool readonly)
     }
 }
 Store::~Store() {
+    StageTimer timing(Runtime::metadata_close);
     if (db_) {
         if (transaction_)
             sqlite3_exec(db_, "ROLLBACK", nullptr, nullptr, nullptr);
@@ -490,7 +493,10 @@ void Store::exec(const char *sql) {
         sql_error(db_);
 }
 void Store::begin(bool write) {
-    exec(write ? "BEGIN IMMEDIATE" : "BEGIN");
+    {
+        StageTimer timing(Runtime::transaction_begin);
+        exec(write ? "BEGIN IMMEDIATE" : "BEGIN");
+    }
     transaction_ = true;
     write_transaction_ = write && !directory_token_.empty();
     if (write_transaction_) {
@@ -500,7 +506,10 @@ void Store::begin(bool write) {
 }
 void Store::commit() {
     const auto usage = write_transaction_ ? queue_usage() : Usage{};
-    exec("COMMIT");
+    {
+        StageTimer timing(Runtime::transaction_commit);
+        exec("COMMIT");
+    }
     transaction_ = false;
     if (write_transaction_)
         budget_snapshots().remember(directory_, directory_token_, usage, false);

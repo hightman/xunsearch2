@@ -6,6 +6,7 @@
 #include "worker_pool.hpp"
 #include "ipc.hpp"
 #include "search_log.hpp"
+#include "scws_context.hpp"
 #include "authorization.hpp"
 #include <event2/event.h>
 #include <event2/http.h>
@@ -67,7 +68,8 @@ struct Server {
     std::deque<Completion> completions;
     std::atomic<std::size_t> response_bytes{0};
     std::map<std::uint64_t, std::unique_ptr<Pending>> pending;
-    std::uint64_t next = 0, last_sample_ms = 0;
+    std::uint64_t next = 0, last_sample_ms = 0, last_scws_cleanup_ms = 0;
+    std::atomic<bool> scws_cleanup_pending{false};
     bool stopping = false;
     std::map<bufferevent *, Ingress *> ingress;
     explicit Server(const Config &c)
@@ -375,11 +377,32 @@ struct Server {
             s.begin_drain();
         s.finish();
         const auto now = monotonic_ms();
+        if (!s.stopping && now - s.last_scws_cleanup_ms >= 5000 && cached_scws2_sources() &&
+            !s.scws_cleanup_pending.exchange(true)) {
+            s.last_scws_cleanup_ms = now;
+            bool queued = false;
+            try {
+                queued = s.query_pool.submit(
+                    [&s] {
+                        try {
+                            auto budget = std::make_shared<QueryBudget>(5000);
+                            QueryExecution execution(s.config, Pool::thread_index(), budget);
+                            prune_scws2_sources();
+                        } catch (...) {
+                        }
+                        s.scws_cleanup_pending.store(false);
+                    },
+                    0);
+            } catch (...) {
+            }
+            if (!queued)
+                s.scws_cleanup_pending.store(false);
+        }
         if (now - s.last_sample_ms >= 1000 && s.config.worker_watch >= 0) {
             s.config.runtime->sample_worker(s.config.worker_watch, s.config.worker_slot,
                                             s.pending.size(), s.response_bytes.load(),
                                             s.ingress.size(), s.query_pool.snapshot(),
-                                            s.control_pool.snapshot());
+                                            s.control_pool.snapshot(), cached_scws2_sources());
             s.last_sample_ms = now;
         }
     }

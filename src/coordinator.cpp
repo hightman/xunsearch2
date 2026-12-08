@@ -48,7 +48,8 @@ class Imports {
         std::string project, db, identity, writer_nonce, previous_writer;
         std::int64_t epoch;
         bool obsolete = false, archiver = false, candidate_full = false;
-        std::uint64_t started_ms = 0, kind = 0;
+        std::uint64_t started_ms = 0, kind = 0, obsolete_since_ms = 0;
+        bool obsolete_kill_sent = false;
     };
     std::map<pid_t, Child> children_;
     std::map<std::pair<std::string, std::string>,
@@ -142,8 +143,17 @@ class Imports {
                 }
                 if (!current) {
                     it->second.obsolete = true;
+                    it->second.obsolete_since_ms = monotonic_ms();
                     kill(it->first, SIGTERM);
                 }
+            }
+            // SIGTERM remains pending for a SIGSTOP'ed process on Linux.
+            // Reclaim obsolete actors asynchronously so a replaced project is
+            // not blocked forever, without serial stop_child waits per actor.
+            if (it->second.obsolete && !it->second.obsolete_kill_sent &&
+                monotonic_ms() - it->second.obsolete_since_ms >= 250) {
+                kill(it->first, SIGKILL);
+                it->second.obsolete_kill_sent = true;
             }
             int status = 0;
             pid_t pid = waitpid(it->first, &status, WNOHANG);
@@ -488,7 +498,11 @@ class Imports {
                 std::cerr << "scheduler: " << e.what() << '\n';
             }
             std::unique_lock<std::mutex> lock(mutex_);
-            wake_.wait_for(lock, std::chrono::seconds(1),
+            const bool retiring =
+                std::any_of(children_.begin(), children_.end(), [](const auto &entry) {
+                    return entry.second.obsolete && !entry.second.obsolete_kill_sent;
+                });
+            wake_.wait_for(lock, std::chrono::milliseconds(retiring ? 250 : 1000),
                            [this] { return stopping_ || !pauses_.empty(); });
         }
         // Persisted queue remains recoverable. Allow current bounded batches to finish, then
@@ -570,6 +584,8 @@ json apply_message(const Config &config, const json &message) {
     if (type == "search_logs")
         return accept_search_counts(config, message);
     if (type == "http") {
+        StorageMeasurements measurements(config.runtime.get());
+        StageTimer http_timing(Runtime::coordinator_http, config.runtime.get());
         Request request{str(message, "method"),
                         str(message, "path"),
                         str(message, "body"),

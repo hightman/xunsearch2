@@ -4529,17 +4529,25 @@ class QueueBudgetIsolation(unittest.TestCase):
             shutil.rmtree(self.path())
             original.rename(self.path())
         self.put('restored-instance')
-        # Replacing only metadata must also invalidate the remembered identity.
+        # Replace the SQLite file family: a retained valid WAL can recover a
+        # damaged main file, which would legitimately provide fresh usage.
         metadata = self.path() / 'metadata.sqlite3'
-        held = self.path() / '.held-metadata.sqlite3'
-        metadata.rename(held)
-        metadata.write_bytes(b'not a database')
-        try:
-            rejected = self.put('unknown-metadata', expected=503)
-            self.assertEqual(rejected['error']['code'], 'write_budget_unknown')
-        finally:
-            metadata.unlink()
-            held.rename(metadata)
+        with (self.path() / 'publish.lock').open('r+b') as gate:
+            fcntl.flock(gate, fcntl.LOCK_EX)
+            saved = []
+            for suffix in ('', '-wal', '-shm'):
+                path = Path(str(metadata) + suffix)
+                if path.exists():
+                    held = path.with_name('.held-' + path.name)
+                    path.rename(held); saved.append((path, held))
+            metadata.write_bytes(b'not a database')
+            try:
+                rejected = self.put('unknown-metadata', expected=503)
+                self.assertEqual(rejected['error']['code'], 'write_budget_unknown')
+            finally:
+                for suffix in ('', '-wal', '-shm'):
+                    Path(str(metadata) + suffix).unlink(missing_ok=True)
+                for path, held in saved:held.rename(path)
         self.put('restored-metadata')
 
     def test_bounded_identity_cache_does_not_limit_normal_project_count(self):

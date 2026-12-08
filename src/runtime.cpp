@@ -8,6 +8,7 @@
 namespace xs {
 namespace {
 thread_local QueryBudget *current_query = nullptr;
+thread_local Runtime *storage_measurements = nullptr;
 std::string new_session() {
     std::random_device random;
     const char hex[] = "0123456789abcdef";
@@ -62,6 +63,34 @@ std::uint64_t Runtime::retirement(unsigned worker) const {
 }
 void Runtime::retire_worker(unsigned worker, std::uint64_t state) {
     clock_->workers[worker].retirement.store(state);
+}
+StorageMeasurements::StorageMeasurements(Runtime *runtime) : previous_(storage_measurements) {
+    storage_measurements = runtime;
+}
+StorageMeasurements::~StorageMeasurements() {
+    storage_measurements = previous_;
+}
+StageTimer::StageTimer(Runtime::Stage stage, Runtime *runtime)
+    : runtime_(runtime ? runtime : storage_measurements), stage_(stage),
+      began_(runtime_ ? monotonic_us() : 0) {
+}
+StageTimer::~StageTimer() {
+    if (runtime_)
+        runtime_->measure(stage_, monotonic_us() - began_);
+}
+void Runtime::AtomicTiming::record(std::uint64_t us) {
+    count.fetch_add(1, std::memory_order_relaxed);
+    total_us.fetch_add(us, std::memory_order_relaxed);
+    auto maximum = max_us.load(std::memory_order_relaxed);
+    while (maximum < us && !max_us.compare_exchange_weak(maximum, us, std::memory_order_relaxed)) {
+    }
+    const auto index =
+        std::lower_bound(Pool::timing_limits_us.begin(), Pool::timing_limits_us.end(), us) -
+        Pool::timing_limits_us.begin();
+    buckets[index].fetch_add(1, std::memory_order_relaxed);
+}
+void Runtime::measure(Stage stage, std::uint64_t elapsed_us) {
+    clock_->write_stages[stage].record(elapsed_us);
 }
 void Runtime::AtomicTiming::assign(const Pool::Timing &value) {
     count.store(value.count, std::memory_order_relaxed);
@@ -167,10 +196,12 @@ void Runtime::response(int status) {
 }
 void Runtime::sample_worker(unsigned worker, unsigned slot, std::uint64_t pending,
                             std::uint64_t responses, std::uint64_t connections,
-                            const Pool::Snapshot &query, const Pool::Snapshot &control) {
+                            const Pool::Snapshot &query, const Pool::Snapshot &control,
+                            std::uint64_t dictionary_templates) {
     auto &sample = clock_->workers[worker].sample;
     sample.slot.store(slot + 1, std::memory_order_relaxed);
     sample.pending.store(pending, std::memory_order_relaxed);
+    sample.dictionary_templates.store(dictionary_templates, std::memory_order_relaxed);
     sample.responses.store(responses, std::memory_order_relaxed);
     sample.connections.store(connections, std::memory_order_relaxed);
     sample.query.assign(query);
@@ -262,6 +293,8 @@ json Runtime::diagnostics(const Config &config) const {
         entry["slot"] = worker.sample.slot.load(std::memory_order_relaxed);
         entry["in_flight"] = worker.sample.pending.load(std::memory_order_relaxed);
         entry["response_bytes"] = worker.sample.responses.load(std::memory_order_relaxed);
+        entry["dictionary_templates"] =
+            worker.sample.dictionary_templates.load(std::memory_order_relaxed);
         entry["query_pool"] = pool_json(worker.sample.query.read());
         entry["control_pool"] = pool_json(worker.sample.control.read());
         if (worker.sample.pid.load(std::memory_order_acquire) == pid)
@@ -273,43 +306,51 @@ json Runtime::diagnostics(const Config &config) const {
         coordinator["writer_pool"] = pool_json(clock_->coordinator.control.read());
     }
     auto value = [&](Counter key) { return clock_->counters[key].load(std::memory_order_relaxed); };
-    return {{"session", session},
-            {"master_pid", clock_->master_pid},
-            {"started_at_ms", clock_->started_wall_ms},
-            {"uptime_ms", now - clock_->started_ms},
-            {"http",
-             {{"received", value(http_received)},
-              {"responses_2xx", value(http_2xx)},
-              {"responses_3xx", value(http_3xx)},
-              {"responses_4xx", value(http_4xx)},
-              {"responses_5xx", value(http_5xx)},
-              {"responses_other", value(http_other)},
-              {"timeouts", value(http_timeouts)},
-              {"client_disconnects", value(http_disconnected)},
-              {"discarded_results", value(discarded_results)}}},
-            {"process_events",
-             {{"worker_restarts", value(worker_restarts)},
-              {"coordinator_restarts", value(coordinator_restarts)},
-              {"worker_retirements", value(worker_retirements)},
-              {"forced_worker_kills", value(forced_worker_kills)},
-              {"restart_failures", value(restart_failures)}}},
-            {"workers", workers},
-            {"coordinator", coordinator},
-            {"importers",
-             {{"started", value(importer_started)},
-              {"completed", value(importer_completed)},
-              {"failed", value(importer_failed)},
-              {"obsolete", value(importer_obsolete)},
-              {"spawn_failed", value(importer_spawn_failed)},
-              {"activity", importer_activity()}}},
-            {"limits",
-             {{"workers", config.workers},
-              {"query_threads_per_worker", config.query_threads},
-              {"control_threads_per_worker", config.control_threads},
-              {"queue_capacity_per_pool", config.capacity},
-              {"queue_bytes_per_pool", 16 * 1024 * 1024},
-              {"response_bytes_per_worker", 32 * 1024 * 1024},
-              {"importers", config.importers}}}};
+    return {
+        {"session", session},
+        {"master_pid", clock_->master_pid},
+        {"started_at_ms", clock_->started_wall_ms},
+        {"uptime_ms", now - clock_->started_ms},
+        {"http",
+         {{"received", value(http_received)},
+          {"responses_2xx", value(http_2xx)},
+          {"responses_3xx", value(http_3xx)},
+          {"responses_4xx", value(http_4xx)},
+          {"responses_5xx", value(http_5xx)},
+          {"responses_other", value(http_other)},
+          {"timeouts", value(http_timeouts)},
+          {"client_disconnects", value(http_disconnected)},
+          {"discarded_results", value(discarded_results)}}},
+        {"process_events",
+         {{"worker_restarts", value(worker_restarts)},
+          {"coordinator_restarts", value(coordinator_restarts)},
+          {"worker_retirements", value(worker_retirements)},
+          {"forced_worker_kills", value(forced_worker_kills)},
+          {"restart_failures", value(restart_failures)}}},
+        {"write_stages_ms",
+         {{"http_ipc", timing_json(clock_->write_stages[http_ipc].read())},
+          {"coordinator_http", timing_json(clock_->write_stages[coordinator_http].read())},
+          {"metadata_open", timing_json(clock_->write_stages[metadata_open].read())},
+          {"metadata_close", timing_json(clock_->write_stages[metadata_close].read())},
+          {"transaction_begin", timing_json(clock_->write_stages[transaction_begin].read())},
+          {"transaction_commit", timing_json(clock_->write_stages[transaction_commit].read())}}},
+        {"workers", workers},
+        {"coordinator", coordinator},
+        {"importers",
+         {{"started", value(importer_started)},
+          {"completed", value(importer_completed)},
+          {"failed", value(importer_failed)},
+          {"obsolete", value(importer_obsolete)},
+          {"spawn_failed", value(importer_spawn_failed)},
+          {"activity", importer_activity()}}},
+        {"limits",
+         {{"workers", config.workers},
+          {"query_threads_per_worker", config.query_threads},
+          {"control_threads_per_worker", config.control_threads},
+          {"queue_capacity_per_pool", config.capacity},
+          {"queue_bytes_per_pool", 16 * 1024 * 1024},
+          {"response_bytes_per_worker", 32 * 1024 * 1024},
+          {"importers", config.importers}}}};
 }
 std::uint64_t monotonic_us() {
     return std::chrono::duration_cast<std::chrono::microseconds>(

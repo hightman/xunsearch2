@@ -100,6 +100,7 @@ make -C build -j4 check
 make -C build check-configure
 make -C build check-http
 make -C build check-diagnostics
+make -C build check-lifecycle
 make -C build check-backup
 make -C build check-controller
 make -C build check-dist

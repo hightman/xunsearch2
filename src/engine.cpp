@@ -513,7 +513,7 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
                     configure_scws2(indexer, dictionary_path(".", dictionary));
                     loaded_dictionary = dictionary;
                 }
-                auto last = std::stoll(db.get_metadata("xs.applied"));
+                std::int64_t last = std::stoll(db.get_metadata("xs.applied"));
                 if (!jobs.empty() || log_maintenance_due(state["layout"], log_retention_days)) {
                     db.begin_transaction();
                     const auto maintenance_day = log_day(wall_time_ms());
@@ -572,7 +572,7 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
                     targets.push_back(handles.back().get());
                     targets.back()->begin_transaction();
                 }
-                const auto checkpoint = std::stoll(targets.front()->get_metadata("xs.applied"));
+                const std::int64_t checkpoint = std::stoll(targets.front()->get_metadata("xs.applied"));
                 if (sequence > checkpoint)
                     apply_synonyms(targets, jobs[0]["payload"], current);
                 {
@@ -654,7 +654,7 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
             if (online && layout.contains("archive"))
                 archive = std::make_unique<Xapian::WritableDatabase>(
                     locate_index(".", online_components(state)[1]).string(), Xapian::DB_OPEN);
-            const auto applied = std::stoll(db.get_metadata("xs.applied"));
+            const std::int64_t applied = std::stoll(db.get_metadata("xs.applied"));
             auto last = applied;
             CandidateChanges changes(online && state["role"] == "primary",
                                      fs::exists(name + ".pending"));

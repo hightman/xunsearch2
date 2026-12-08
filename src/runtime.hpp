@@ -32,6 +32,15 @@ class Runtime {
         importer_spawn_failed,
         counter_count
     };
+    enum Stage {
+        http_ipc,
+        coordinator_http,
+        metadata_open,
+        transaction_begin,
+        transaction_commit,
+        metadata_close,
+        stage_count
+    };
     struct ImporterSample {
         std::uint64_t pid = 0, started_ms = 0, kind = 0;
         std::string identity;
@@ -41,6 +50,7 @@ class Runtime {
     struct AtomicTiming {
         std::atomic<std::uint64_t> count{0}, total_us{0}, max_us{0};
         std::atomic<std::uint64_t> buckets[Pool::timing_limits_us.size()]{};
+        void record(std::uint64_t us);
         void assign(const Pool::Timing &value);
         Pool::Timing read() const;
     };
@@ -53,7 +63,7 @@ class Runtime {
     };
     struct WorkerSample {
         std::atomic<std::uint64_t> pid{0}, slot{0}, sampled_ms{0}, pending{0}, responses{0},
-            connections{0}, cpu_user_us{0}, cpu_system_us{0}, peak_rss{0};
+            dictionary_templates{0}, connections{0}, cpu_user_us{0}, cpu_system_us{0}, peak_rss{0};
         AtomicPool query, control;
     };
     struct ImporterWatch {
@@ -70,6 +80,7 @@ class Runtime {
         std::atomic<std::uint64_t> counters[counter_count]{};
         std::uint64_t master_pid = 0, started_ms = 0, started_wall_ms = 0;
         WorkerSample coordinator;
+        AtomicTiming write_stages[stage_count];
         std::atomic<std::uint64_t> importer_version{0}, importer_sampled_ms{0};
         ImporterWatch importers[importer_watch_count];
     };
@@ -95,14 +106,38 @@ class Runtime {
         clock_->counters[counter].fetch_add(value, std::memory_order_relaxed);
     }
     void response(int status);
+    void measure(Stage stage, std::uint64_t elapsed_us);
     void sample_worker(unsigned worker, unsigned slot, std::uint64_t pending,
                        std::uint64_t responses, std::uint64_t connections,
-                       const Pool::Snapshot &query, const Pool::Snapshot &control);
+                       const Pool::Snapshot &query, const Pool::Snapshot &control,
+                       std::uint64_t dictionary_templates = 0);
     void sample_coordinator(std::uint64_t connections, const Pool::Snapshot &writer);
     void clear_worker(unsigned worker);
     void sample_importers(const std::vector<ImporterSample> &samples);
     json importer_activity(const std::string &identity = "") const;
     json diagnostics(const Config &config) const;
+};
+// Metadata measurements are enabled only inside a forwarded HTTP mutation.
+// Other coordinator reports and query readers do not mix into these stages.
+class StorageMeasurements {
+    Runtime *previous_;
+
+  public:
+    explicit StorageMeasurements(Runtime *runtime);
+    ~StorageMeasurements();
+    StorageMeasurements(const StorageMeasurements &) = delete;
+    StorageMeasurements &operator=(const StorageMeasurements &) = delete;
+};
+class StageTimer {
+    Runtime *runtime_;
+    Runtime::Stage stage_;
+    std::uint64_t began_;
+
+  public:
+    explicit StageTimer(Runtime::Stage stage, Runtime *runtime = nullptr);
+    ~StageTimer();
+    StageTimer(const StageTimer &) = delete;
+    StageTimer &operator=(const StageTimer &) = delete;
 };
 std::uint64_t monotonic_ms();
 std::uint64_t monotonic_us();

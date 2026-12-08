@@ -1,4 +1,5 @@
 #include "ipc.hpp"
+#include "runtime.hpp"
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <arpa/inet.h>
@@ -9,6 +10,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <iostream>
 namespace xs {
 fs::path coordinator_socket(const fs::path &root) {
     return root / "control.sock";
@@ -28,7 +30,9 @@ class Client {
             int result = poll(&item, 1, static_cast<int>(remaining));
             if (result < 0 && errno == EINTR)
                 continue;
-            if (result <= 0 || (item.revents & (POLLERR | POLLNVAL)))
+            if (result == 0)
+                throw std::runtime_error("IPC deadline expired");
+            if (result < 0 || (item.revents & (POLLERR | POLLNVAL)))
                 throw std::runtime_error("IPC unavailable");
             if (item.revents & (events | POLLHUP))
                 return;
@@ -123,13 +127,25 @@ json coordinator_call(const fs::path &root, json message, int timeout_ms) {
     thread_local Client client;
     try {
         return client.call(root, std::move(message), timeout_ms);
-    } catch (const std::exception &) {
+    } catch (const std::exception &error) {
+        // Only report fixed transport diagnostics, never reply text or payloads.
+        const char *reason = "Invalid IPC response or local processing failure";
+        for (const char *known :
+             {"IPC deadline expired", "IPC unavailable", "IPC connection closed",
+              "IPC socket path too long", "Cannot create IPC socket",
+              "Cannot connect to coordinator", "IPC response too large", "IPC response mismatch"})
+            if (std::strcmp(error.what(), known) == 0) {
+                reason = known;
+                break;
+            }
+        std::cerr << "coordinator IPC [" << getpid() << "]: " << reason << '\n';
         throw Error(503, "coordinator_unavailable",
                     "Coordinator unavailable; a sent write may have been accepted. Requests are "
                     "not automatically replayed.");
     }
 }
 Reply forward_request(const Config &config, const Request &request) {
+    StageTimer timing(Runtime::http_ipc, config.runtime.get());
     auto result = coordinator_call(config.root, {{"type", "http"},
                                                  {"method", request.method},
                                                  {"path", request.path},

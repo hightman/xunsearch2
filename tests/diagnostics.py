@@ -63,6 +63,10 @@ class Diagnostics(unittest.TestCase):
         self.assertEqual(before['session'], after['session'])
         self.assertGreater(after['http']['received'], before['http']['received'])
         self.assertGreaterEqual(after['http']['responses_4xx'], 1)
+        for stage in ['http_ipc', 'coordinator_http', 'metadata_open', 'metadata_close', 'transaction_begin', 'transaction_commit']:
+            value = after['write_stages_ms'][stage]
+            self.assertGreaterEqual(value['count'], 1, stage)
+            self.assertEqual(sum(bucket['count'] for bucket in value['histogram']), value['count'])
         self.assertNotIn('private-query-marker', json.dumps(after))
         pool = after['workers'][0]['query_pool']
         self.assertEqual(len(pool['execution_ms']['histogram']), 15)
@@ -131,6 +135,26 @@ class Diagnostics(unittest.TestCase):
         self.assertGreater(state['http']['received'], before['http']['received'])
         self.service.request('POST', self.base + '/documents', {'id': 'after', 'title': 'alpha'}, 202)
         self.assertEqual(self.wait()['index']['documents'], 1)
+
+    def test_ipc_timeout_is_logged_without_payload_and_control_pool_recovers(self):
+        self.start(); self.create(); self.wait()
+        pid = json.loads((self.root / 'processes.json').read_text())['coordinator']
+        os.kill(pid, signal.SIGSTOP)
+        try:
+            result = self.service.request('POST', self.base + '/documents',
+                                          {'id': 'unknown', 'title': 'private-ipc-payload-marker'}, 503)
+            self.assertEqual(result['error']['code'], 'coordinator_unavailable')
+            log = (self.root / 'server.log').read_text()
+            self.assertIn('coordinator IPC [', log)
+            self.assertIn('IPC deadline expired', log)
+            self.assertNotIn('private-ipc-payload-marker', log)
+        finally:
+            os.kill(pid, signal.SIGCONT)
+        # The timed-out write may have been accepted. Never replay it here.
+        self.service.request('POST', self.base + '/documents', {'id': 'probe', 'title': 'healthy'}, 202)
+        state = self.wait()
+        self.assertIn(state['index']['documents'], (1, 2))
+        self.assertEqual(self.service.request('GET', self.base + '/documents/probe')['id'], 'probe')
 
     def test_native_replay_after_lost_ack_does_not_double_count(self):
         import shutil

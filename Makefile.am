@@ -70,14 +70,17 @@ PREPARED = generated/resources.hpp generated/pinyin/table.inc \
 EXTRA_DIST = bootstrap README.md TODO.md $(WEB_INPUTS) $(PINYIN_INPUTS) $(PREPARED) \
   scripts/generate_resources.py scripts/generate_pinyin.py \
   tools/xs-backup.py tests/controller.py tests/distribution.py tests/configure.py tests/scws_context.py tests/pinyin_resources.py \
-  tests/integration.py tests/diagnostics.py tests/stability.py tests/filesystem_fault.py tests/backup.py tests/load_smoke.py tests/data/pinyin-cases.tsv \
+  tests/integration.py tests/lifecycle.py tests/diagnostics.py tests/stability.py tests/filesystem_fault.py tests/storage_fault_case.py tests/linux_tmpfs_fault.py tests/backup.py tests/load_smoke.py tests/data/pinyin-cases.tsv \
   tests/fixtures/README.md tests/fixtures/scws2-clone.xdb.gz tests/fixtures/scws2-clone.tsv \
   third_party/pinyin/README.md third_party/pinyin/pinyin-data.LICENSE \
   third_party/pinyin/phrase-pinyin-data.LICENSE \
   third_party/nlohmann/json.hpp third_party/nlohmann/LICENSE.MIT \
   third_party/swagger-ui/LICENSE third_party/swagger-ui/NOTICE \
   third_party/swagger-ui/swagger-ui-bundle.js.LICENSE.txt docs/validation.md docs/design-discussion.md \
-  docs/capacity-2026-12-07.json docs/enospc-2026-12-07.json
+  docs/capacity-2026-12-07.json docs/enospc-2026-12-07.json \
+  docs/capacity-32-macos-2026-12-08.json docs/write-profile-macos-2026-12-08.json \
+  docs/linux-2026-12-08.json docs/capacity-32-linux-2026-12-08.json docs/write-profile-linux-2026-12-08.json \
+  docs/enospc-linux-2026-12-08.json docs/overload-128-linux-2026-12-08.json
 
 if MAINTAINER_MODE
 BUILT_SOURCES = generated/resources.hpp generated/pinyin/pinyin_data.hpp generated/pinyin/table.inc generated/pinyin/table.json
@@ -176,3 +179,8 @@ check-configure:
 	@test "x$(PYTHON)" != xno || { echo 'Configure validation requires Python 3.9+' >&2; exit 1; }
 	$(PYTHON) $(srcdir)/tests/configure.py $(abs_srcdir) --xapian-config="$(XAPIAN_CONFIG)"
 .PHONY: check-configure
+
+check-lifecycle: xunsearch2 $(check_PROGRAMS)
+	@test "x$(PYTHON)" != xno || { echo 'Lifecycle validation requires Python 3.9+' >&2; exit 1; }
+	$(PYTHON) $(srcdir)/tests/lifecycle.py $(abs_builddir)/xunsearch2
+.PHONY: check-lifecycle

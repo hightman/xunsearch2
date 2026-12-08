@@ -1,0 +1,107 @@
+{
+  "date": "2026-12-08",
+  "kind": "isolated_linux_build_and_validation",
+  "host": "d6",
+  "kernel": "4.4.0-210-generic x86_64",
+  "host_os": "Ubuntu 16.04.1",
+  "container_os": "Ubuntu 22.04.5 LTS",
+  "base_image": "ubuntu:22.04",
+  "base_image_digest": "sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb",
+  "docker_version": "18.09.7",
+  "resources": {
+    "cpu_quota_cores": 4,
+    "memory_bytes": 6442450944,
+    "pids_limit": 1024,
+    "swap_limit_enforced": false
+  },
+  "application_uid": 1001,
+  "application_gid": 1002,
+  "application_filesystem": "ext4, data=ordered (private bind mount)",
+  "container_security_options": [
+    "seccomp=unconfined"
+  ],
+  "security_scope": "Exception applies only to this disposable validation container; old Docker default seccomp was incompatible with the modern userspace. No host-wide changes or published ports.",
+  "compiler": "GCC 11.4.0, C++17",
+  "python": "3.10.12",
+  "libevent": "2.1.12-stable",
+  "sqlite": "3.37.2",
+  "openssl": "3.0.2",
+  "xapian_scws2": "2.1.0",
+  "scws2": "0.1.4",
+  "dependency_archives_sha256": {
+    "scws2-0.1.4.tar.gz": "18ac6c5e2b41820e5810e8942179cf98aed15637ab236b6fa662306c0e0a4428",
+    "scws2-dict-20261126.tar.gz": "f022a0d88019021d9a24e798bcb3e4d2852d0d92f2393b0d6e70aece86a7b078",
+    "xapian-scws2-2.1.0.tar.gz": "49f939b8d7ff1f6e60a11d90d885e979c5c83b1efd3c4ac37a2708dae0d743c8"
+  },
+  "dictionary_sha256": "af9e223bb26f5474b81c236dea3592dcaf96659d32865ace39455db18ee25d9c",
+  "checks": {
+    "native": {
+      "passed": 7
+    },
+    "configure": {
+      "passed": 12
+    },
+    "lifecycle": {
+      "passed": 6
+    },
+    "diagnostics": {
+      "passed": 8
+    },
+    "controller": {
+      "passed": 7
+    },
+    "offline_backup": {
+      "passed": 7
+    },
+    "http_initial_full_run": {
+      "cases": 195,
+      "passed": 193,
+      "failures": [
+        {
+          "case": "AutoArchive.test_only_one_archive_actor_while_other_project_imports_continue",
+          "observed": "One coordinator_unavailable response; exact transport cause was not logged at the time."
+        },
+        {
+          "case": "QueueBudgetIsolation.test_directory_replacement_cannot_reuse_previous_instance_snapshot",
+          "cause": "Fixture kept a valid WAL which repaired the deliberately damaged main database; changed to replace the entire file family."
+        }
+      ]
+    },
+    "http_targeted_after_fixture_fix": {
+      "cases": 14,
+      "passed": 14,
+      "groups": [
+        "AutoArchive",
+        "QueueBudgetIsolation"
+      ]
+    },
+    "http_repeated_archive_case": {
+      "cases": 10,
+      "passed": 10
+    },
+    "http_distinct_cases_with_passing_runs": 195,
+    "release_distribution": {
+      "passed": true,
+      "developer_tools_blocked": true,
+      "coverage": [
+        "configure",
+        "build",
+        "native checks",
+        "DESTDIR install",
+        "installed controller tests",
+        "administrator config preservation",
+        "uninstall"
+      ]
+    },
+    "private_prefix_install": {
+      "passed": true,
+      "prefix": "/work/install"
+    }
+  },
+  "limits_of_evidence": [
+    "Validates modern compiler/userspace on the d6 Linux kernel; does not certify the host GCC 5.4 or old system dependencies.",
+    "The isolated tmpfs ENOSPC case does not simulate ext4 I/O faults or physical power loss.",
+    "One initial IPC 503 was not reproduced in the group rerun and ten repeats; its original cause remains unproven. Fixed-reason IPC logs and a deterministic IPC timeout/recovery test were added.",
+    "Existing host workloads remain active; synthetic capacity results are not a dedicated hardware or production capacity ceiling."
+  ]
+}

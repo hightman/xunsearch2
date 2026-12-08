@@ -697,6 +697,9 @@ apple NOT green                → apple</code></pre>
 <p>xs-backup 在服务停止后持有 server/coordinator 和项目锁，复制全部项目元数据、WAL、索引、词典及恢复产物，保留目录结构，生成文件大小与 SHA-256 清单。根目录 control.sock、processes.json 及其临时文件、server.ctl.pid 和 server.log 不进入备份。</p>
 <p>SQLite 校验在隔离副本上执行 quick_check，避免打开备份时改动其共享内存文件；正常 db/db_a/db_re/log 组件使用匹配版本的 xapian-check 检查。备份保留未发布 compact 产物和计划，启动按已有恢复机制处理，而非把半成品视作在线完成态。</p>
 <p>恢复只接受新目录，复制与核验完成前保留 .restore-incomplete；服务拒绝启动标记未清除的目录，也拒绝直接以备份目录启动。项目凭据随元数据恢复，全局环境凭据与可执行文件不在 data 内，需由部署配置另外恢复。操作命令见<a href="#backup">停机备份与恢复</a>。</p>
+<h3>IPC 失败与结果不确定性</h3><p>HTTP worker 转交写入后不会自动重放失败请求。传输异常返回 coordinator_unavailable，写入可能已经持久接受；调用方需先核对业务状态。server.log 记录固定的 IPC 连接失败、连接断开、等待超时或响应异常原因及进程 PID，不记录请求正文、响应内容或凭据。</p>
+<h3>项目移除后的进程回收</h3><p>importer 在取任务、处理批次及提交/发布前校验项目实例。协调进程约每秒发现目录移除或同名替换，先向失效进程发送 SIGTERM；250 ms 后仍未退出则异步发送 SIGKILL 并回收。停止期间不为同一库启动第二个写进程，回收后新实例才取得调度位置；旧实例的迟到确认不会作用于新实例。强制回收不能约束内核不可中断 I/O 的退出时间。</p>
+<h3>项目词典缓存的回收</h3><p>每个 HTTP worker 最多保留 8 个自定义词典模板。约每 5 秒向有界查询池安排一次合并的回收任务，移除已不再存在的快照模板；检查不在事件线程执行，任务有 5 秒协作执行预算，阻塞仍受主进程的退役保险保护。查询池繁忙时回收会延后，不无限积累维护任务。移除模板不破坏已借出的 scws2_clone，旧查询可完成，新请求仍按项目实例、字段版本和当前词典快照取得上下文。</p>
 <h3>诊断采样与资源开销</h3><p>master 创建固定大小的匿名共享内存，供本进程家族累积 HTTP/进程事件，并保存 worker、coordinator 与 importer 定时采样。服务 /status 在 HTTP 事件线程中检查全局鉴权后直接读取，不访问项目目录、不进入查询池，诊断响应仍计入发送字节预算，并限制额外的待发送数量。线程池沿用既有入队/完成互斥区更新计数，以单调时钟测量排队和执行耗时，采用固定 15 桶直方图，不保存每次查询或请求正文。采样字段为并发近似值，worker 更换后以 PID 区分；master 重启开启新会话。</p><p>coordinator 在确认队列和回收记录的同一事务中维护项目导入统计，使重放不会重复累计已确认操作。失败只保留最近一次有限长度的说明。项目容量诊断按需打开 db 与可选 db_a，读取文档数并有界枚举顶层索引文件，不遍历整个项目树；在正常查询线程池执行，仍受查询超时和项目视图校验保护。活动 importer 采用固定槽位与项目身份过滤，不在共享内存维护无限增长的项目指标表。</p>
 </section>
 <section id="operations"><h2><small>16</small>运行与排障</h2>
@@ -791,10 +794,11 @@ curl http://127.0.0.1:8380/api/v1/projects/catalog/diagnostics</code></pre>
 
 <h4>服务 /status 顶层</h4>
 <p>无磁盘扫描的服务级运行采样；全局 Basic 启用时仅全局管理员可读。约一秒更新，各项为近似并发快照。</p>
-<div class="table-wrap"><table><thead><tr><th>字段</th><th>含义与单位</th></tr></thead><tbody><tr><td><code>session</code></td><td>本次 master 会话标识；重启 master 后改变。</td></tr><tr><td><code>master_pid</code></td><td>master PID。</td></tr><tr><td><code>started_at_ms</code></td><td>master 启动的 Unix 时间戳，毫秒。</td></tr><tr><td><code>uptime_ms</code></td><td>master 本次运行时长，毫秒，采用单调时钟。</td></tr><tr><td><code>http</code></td><td>master 会话内累计；worker 替换不清零。响应计数不代表客户端已收到；进程被杀时未观察到的事件不计数。包含状态请求本身。</td></tr><tr><td><code>process_events</code></td><td></td></tr><tr><td><code>workers</code></td><td>已采样的活跃及退役 worker；初次采样前不出现。</td></tr><tr><td><code>coordinator</code></td><td>见下方 DiagnosticCoordinator 表。</td></tr><tr><td><code>importers</code></td><td>master 会话内的调度观察计数，不是持久审计；coordinator 被杀时可能无法记录其子进程结局。</td></tr><tr><td><code>limits</code></td><td></td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>字段</th><th>含义与单位</th></tr></thead><tbody><tr><td><code>session</code></td><td>本次 master 会话标识；重启 master 后改变。</td></tr><tr><td><code>master_pid</code></td><td>master PID。</td></tr><tr><td><code>started_at_ms</code></td><td>master 启动的 Unix 时间戳，毫秒。</td></tr><tr><td><code>uptime_ms</code></td><td>master 本次运行时长，毫秒，采用单调时钟。</td></tr><tr><td><code>http</code></td><td>master 会话内累计；worker 替换不清零。响应计数不代表客户端已收到；进程被杀时未观察到的事件不计数。包含状态请求本身。</td></tr><tr><td><code>process_events</code></td><td></td></tr><tr><td><code>write_stages_ms</code></td><td>变更请求的 IPC、协调执行和元数据连接/事务耗时，结构和口径见下表。</td></tr><tr><td><code>workers</code></td><td>已采样的活跃及退役 worker；初次采样前不出现。</td></tr><tr><td><code>coordinator</code></td><td>见下方 DiagnosticCoordinator 表。</td></tr><tr><td><code>importers</code></td><td>master 会话内的调度观察计数，不是持久审计；coordinator 被杀时可能无法记录其子进程结局。</td></tr><tr><td><code>limits</code></td><td></td></tr></tbody></table></div>
 <h4>workers[]：每个 HTTP worker</h4>
 <p></p>
 <div class="table-wrap"><table><thead><tr><th>字段</th><th>含义与单位</th></tr></thead><tbody><tr><td><code>pid</code></td><td>采样进程 PID。</td></tr><tr><td><code>sample_age_ms</code></td><td>距最近一次采样的毫秒数。通常每秒采样；持续增长表示采样停止或进程繁忙，不能据此断言进程存活。</td></tr><tr><td><code>connections</code></td><td>采样时当前连接数。</td></tr><tr><td><code>cpu_user_ms</code></td><td>此进程累计用户态 CPU 毫秒。</td></tr><tr><td><code>cpu_system_ms</code></td><td>此进程累计内核态 CPU 毫秒。</td></tr><tr><td><code>peak_rss_bytes</code></td><td>此进程历史峰值 RSS 字节；不是当前 RSS，不宜跨进程相加为物理内存。</td></tr><tr><td><code>state</code></td><td>active 正常受理；retiring 请求退役；draining 停止受理并排空。</td></tr><tr><td><code>slot</code></td><td>逻辑 worker 编号，从 1 开始；退役和替补进程可能暂时相同。</td></tr><tr><td><code>in_flight</code></td><td>等待执行、执行中及等待发送结果的请求数。</td></tr><tr><td><code>response_bytes</code></td><td>已计费、尚未释放的响应字节数。</td></tr><tr><td><code>query_pool</code></td><td>见下方 DiagnosticPool 表。</td></tr><tr><td><code>control_pool</code></td><td>见下方 DiagnosticPool 表。</td></tr></tbody></table></div>
+<p><code>workers[].dictionary_templates</code> 表示当前缓存的自定义词典模板数量（0～8），不含内置词典和已借出的克隆；用于观察快照移除后的后台回收。</p>
 <h4>coordinator：写入协调进程</h4>
 <p></p>
 <div class="table-wrap"><table><thead><tr><th>字段</th><th>含义与单位</th></tr></thead><tbody><tr><td><code>pid</code></td><td>采样进程 PID。</td></tr><tr><td><code>sample_age_ms</code></td><td>距最近一次采样的毫秒数。通常每秒采样；持续增长表示采样停止或进程繁忙，不能据此断言进程存活。</td></tr><tr><td><code>connections</code></td><td>采样时当前连接数。</td></tr><tr><td><code>cpu_user_ms</code></td><td>此进程累计用户态 CPU 毫秒。</td></tr><tr><td><code>cpu_system_ms</code></td><td>此进程累计内核态 CPU 毫秒。</td></tr><tr><td><code>peak_rss_bytes</code></td><td>此进程历史峰值 RSS 字节；不是当前 RSS，不宜跨进程相加为物理内存。</td></tr><tr><td><code>writer_pool</code></td><td>见下方 DiagnosticPool 表。</td></tr></tbody></table></div>
@@ -807,6 +811,16 @@ curl http://127.0.0.1:8380/api/v1/projects/catalog/diagnostics</code></pre>
 <h4>活动 importer 采样</h4>
 <p>按约一秒采样，短任务可能未出现在活动列表中。项目诊断只列本项目任务；不返回其它项目身份。</p>
 <div class="table-wrap"><table><thead><tr><th>字段</th><th>含义与单位</th></tr></thead><tbody><tr><td><code>available</code></td><td>本次是否读到完整的活动采样；false 时 items 为空，请稍后再读。</td></tr><tr><td><code>sample_age_ms</code></td><td>采样年龄毫秒；尚未采样时 null。</td></tr><tr><td><code>items</code></td><td></td></tr></tbody></table></div>
+<h4>write_stages_ms：写入接受阶段耗时</h4>
+<p>各项使用与 wait_ms/execution_ms 相同的 count、total_ms、mean_ms、max_ms 和直方图结构。计数随 master 会话累计，worker/coordinator 替换不清零，失败尝试也计入。它们用于区分控制队列、IPC 等待、协调执行和持久化耗时；各项次数和并行范围不同，不能直接相加或相减 P95。</p>
+<div class="table-wrap"><table><thead><tr><th>字段</th><th>含义</th></tr></thead><tbody>
+<tr><td><code>http_ipc</code></td><td>转交变更请求的往返，含连接与编解码、协调队列等待、执行及读取响应；不含 worker 控制池排队和转交前检查。</td></tr>
+<tr><td><code>coordinator_http</code></td><td>协调进程实际执行该类 HTTP 变更的耗时，不含其队列等待。</td></tr>
+<tr><td><code>metadata_open</code></td><td>这些变更任务内打开元数据的耗时，含 SQLite 连接与 PRAGMA 配置；一次请求可能打开多次。</td></tr>
+<tr><td><code>metadata_close</code></td><td>这些任务关闭元数据连接的耗时，含异常回滚和 SQLite 关闭可能触发的收尾/检查点。</td></tr>
+<tr><td><code>transaction_begin</code></td><td>这些任务中 SQLite BEGIN 的耗时，包含事务锁等待。</td></tr>
+<tr><td><code>transaction_commit</code></td><td>这些任务中 SQLite COMMIT 的耗时，包含同步持久化等待。此项对应写入接受与队列提交，索引导入耗时见项目 processing。</td></tr>
+</tbody></table></div>
 <h4>项目 diagnostics 顶层</h4>
 <p>按需读取本项目状态与容量，需项目或全局管理员权限。索引读取失败仍可 HTTP 200 返回，检查 index.available 与 status.error；受正常查询队列和超时约束。</p>
 <div class="table-wrap"><table><thead><tr><th>字段</th><th>含义与单位</th></tr></thead><tbody><tr><td><code>status</code></td><td>见下方 ProjectStatus 表。</td></tr><tr><td><code>index</code></td><td>见下方  表。</td></tr><tr><td><code>filesystem</code></td><td>见下方  表。</td></tr><tr><td><code>processing</code></td><td></td></tr><tr><td><code>active_importers</code></td><td>见下方 ImporterActivity 表。</td></tr></tbody></table></div>

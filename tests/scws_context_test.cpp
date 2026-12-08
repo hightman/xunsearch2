@@ -105,7 +105,20 @@ void overlay_cache() {
         std::filesystem::remove(path);
         segment(clone.get());
     }
+    auto last = xs::project_scws2(filename);
+    std::filesystem::remove(filename);
+    check(xs::cached_scws2_sources() > 0, "Expected a live template cache");
+    xs::prune_scws2_sources();
+    check(xs::cached_scws2_sources() == 0, "Removed snapshots retained templates");
     segment(survivor.get());
+    segment(last.get());
+    bool missing = false;
+    try {
+        auto stale = xs::project_scws2(filename);
+    } catch (const std::exception &) {
+        missing = true;
+    }
+    check(missing, "A new request reused a removed snapshot");
 }
 } // namespace
 int main(int argc, char **argv) {

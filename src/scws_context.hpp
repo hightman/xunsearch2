@@ -25,6 +25,8 @@ class ScwsSource {
     ScwsSource &operator=(const ScwsSource &) = delete;
 };
 void initialize_scws2();
+std::size_t cached_scws2_sources();
+void prune_scws2_sources();
 ScwsHandle project_scws2(const std::string &snapshot = "");
 void validate_dictionary(const std::string &path);
 void configure_scws2(Xapian::QueryParser &parser, const std::string &snapshot = "");

@@ -1,6 +1,11 @@
 #include "scws_context.hpp"
 #include <stdexcept>
 #include <list>
+#include <atomic>
+#include <algorithm>
+#include <filesystem>
+#include <vector>
+#include "runtime.hpp"
 
 namespace xs {
 ScwsSource::ScwsSource(const char *dictionary, bool memory) {
@@ -22,6 +27,15 @@ ScwsHandle ScwsSource::clone() {
     return result;
 }
 namespace {
+struct SourceCache {
+    std::mutex mutex;
+    std::list<std::pair<std::string, std::shared_ptr<ScwsSource>>> entries;
+    std::atomic<std::size_t> size{0};
+};
+SourceCache &sources() {
+    static SourceCache cache;
+    return cache;
+}
 ScwsSource &default_source() {
     // Initialized once, before HTTP worker creation. No mutable Xapian object is shared with
     // workers.
@@ -42,8 +56,9 @@ ScwsHandle project_scws2(const std::string &snapshot) {
         return default_source().clone();
     // Snapshot paths are immutable, UUID-named and project-scoped. Eviction only drops
     // the template; outstanding clones retain their reference-counted dictionaries.
-    static std::mutex mutex;
-    static std::list<std::pair<std::string, std::shared_ptr<ScwsSource>>> cache;
+    auto &state = sources();
+    auto &mutex = state.mutex;
+    auto &cache = state.entries;
     {
         std::lock_guard<std::mutex> lock(mutex);
         for (auto i = cache.begin(); i != cache.end(); ++i)
@@ -59,8 +74,41 @@ ScwsHandle project_scws2(const std::string &snapshot) {
         cache.emplace_front(snapshot, source);
         if (cache.size() > 8)
             cache.pop_back();
+        state.size.store(cache.size(), std::memory_order_relaxed);
     }
     return source->clone();
+}
+std::size_t cached_scws2_sources() {
+    return sources().size.load(std::memory_order_relaxed);
+}
+void prune_scws2_sources() {
+    auto &cache = sources();
+    std::vector<std::string> paths, missing;
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        for (const auto &entry : cache.entries)
+            paths.push_back(entry.first);
+    }
+    for (const auto &path : paths) {
+        query_checkpoint();
+        std::error_code error;
+        if (!std::filesystem::is_regular_file(path, error))
+            missing.push_back(path);
+    }
+    std::vector<std::shared_ptr<ScwsSource>> retired;
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        for (auto i = cache.entries.begin(); i != cache.entries.end();) {
+            if (std::find(missing.begin(), missing.end(), i->first) != missing.end()) {
+                retired.push_back(std::move(i->second));
+                i = cache.entries.erase(i);
+            } else
+                ++i;
+        }
+        cache.size.store(cache.entries.size(), std::memory_order_relaxed);
+    }
+    // Outstanding native clones retain their own dictionary references. Release
+    // obsolete templates outside the cache mutex, without waiting for readers.
 }
 void validate_dictionary(const std::string &path) {
     ScwsHandle context(scws2_new());
