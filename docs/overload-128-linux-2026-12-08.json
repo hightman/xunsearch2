@@ -1253,5 +1253,7 @@
     }
   },
   "data_directory": "/work/overload-data-128",
-  "limitation": "Retirement forced old worker at its configured deadline; client connections failed. Full document consistency was not checked."
+  "limitation": "Retirement forced old worker at its configured deadline; client connections failed. Full document consistency was not checked.",
+  "original_temporary_data_parent": "/tmp",
+  "original_application_filesystem": "Docker overlay2 on ext4; preserved data later moved to /work for inspection"
 }

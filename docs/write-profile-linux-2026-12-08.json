@@ -3880,5 +3880,7 @@
     "Clients and server share a container and host with existing workloads.",
     "Per-process descriptor/RSS samples cover master, coordinator and HTTP workers, not importer resource peaks.",
     "Finite-duration synthetic load, not a production capacity ceiling, leak detector or power-loss test."
-  ]
+  ],
+  "temporary_data_parent": "/tmp",
+  "application_filesystem": "Docker overlay2 on ext4; build workspace bind mount was not used for application data"
 }

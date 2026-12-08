@@ -2295,5 +2295,7 @@
       "rss_min_bytes": 6623232,
       "rss_max_bytes": 6623232
     }
-  ]
+  ],
+  "temporary_data_parent": "/tmp",
+  "application_filesystem": "Docker overlay2 on ext4; build workspace bind mount was not used for application data"
 }

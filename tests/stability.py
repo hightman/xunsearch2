@@ -27,6 +27,7 @@ parser.add_argument('--documents', type=int, default=25000, help='seed documents
 parser.add_argument('--seconds', type=float, default=30, help='duration per concurrency level')
 parser.add_argument('--concurrency', type=int, nargs='+', default=[16, 64, 128])
 parser.add_argument('--output', required=True)
+parser.add_argument('--client-timeout-seconds', type=float, default=90, help='Per-request client socket timeout; independent of server deadlines')
 parser.add_argument('--workers', type=int, default=2)
 parser.add_argument('--query-threads', type=int, default=4)
 parser.add_argument('--control-threads', type=int, default=2)
@@ -36,7 +37,7 @@ parser.add_argument('--hot-project-share', type=float, default=0, help='Fraction
 parser.add_argument('--no-retire-workers', action='store_true')
 parser.add_argument('--no-maintenance', action='store_true')
 args = parser.parse_args()
-if not (1 <= args.projects <= 64 and 100 <= args.documents <= 1000000 and args.seconds > 0 and
+if not (1 <= args.projects <= 64 and 100 <= args.documents <= 1000000 and args.seconds > 0 and 1 <= args.client_timeout_seconds <= 600 and
         all(1 <= n <= 512 for n in args.concurrency) and 0 <= args.hot_project_share <= .95 and
         1 <= args.workers <= 32 and 1 <= args.query_threads <= 64 and 1 <= args.control_threads <= 32 and
         1 <= args.importers <= 32 and args.archive_documents >= 0):
@@ -75,7 +76,7 @@ with tempfile.TemporaryDirectory(prefix='xs2-stability-') as root:
                                  '--control-threads', str(args.control_threads), '--importers', str(args.importers),
                                  '--import-idle-ms', '200', '--import-max-wait-ms', '1000',
                                  '--archive-documents', str(args.archive_documents), '--archive-bytes', '0',
-                                 log_flush=60)
+                                 log_flush=60, request_timeout=args.client_timeout_seconds)
     projects = ['load' + str(i) for i in range(args.projects)]
     expected = {p: {} for p in projects}
     known_tags = {p: set() for p in projects}
@@ -192,7 +193,7 @@ with tempfile.TemporaryDirectory(prefix='xs2-stability-') as root:
                         request = urllib.request.Request(f'http://127.0.0.1:{server.port}{path}', payload,
                                                          {'Content-Type': 'application/json'}, method=method)
                         begin = time.perf_counter()
-                        try: response = urllib.request.urlopen(request, timeout=30)
+                        try: response = urllib.request.urlopen(request, timeout=args.client_timeout_seconds)
                         except urllib.error.HTTPError as error: response = error
                         with response:
                             data = json.loads(response.read()); status = response.status
@@ -208,7 +209,10 @@ with tempfile.TemporaryDirectory(prefix='xs2-stability-') as root:
                     futures = [pool.submit(lane, c) for c in range(concurrency)]
                     time.sleep(min(1, args.seconds / 3))
                     registry = json.loads((Path(root) / 'processes.json').read_text())
-                    if not args.no_retire_workers: os.kill(registry['workers'][0], signal.SIGUSR1)
+                    retirement = None
+                    if not args.no_retire_workers:
+                        retirement = {'pid': registry['workers'][0], 'requested_at_seconds': round(time.monotonic() - started, 3)}
+                        os.kill(registry['workers'][0], signal.SIGUSR1)
                     events = []
                     try:
                         for future in concurrent.futures.as_completed(futures):events.extend(future.result())
@@ -245,7 +249,7 @@ with tempfile.TemporaryDirectory(prefix='xs2-stability-') as root:
                                                        for key, q in [('p50', .5), ('p95', .95), ('p99', .99), ('max', 1)]}
                                               for code in sorted({e[1] for e in events})},
                                'statuses': {str(code): sum(e[1] == code for e in events) for code in sorted({e[1] for e in events})},
-                               'accepted_writes_drained': True, 'accepted_per_project': per_project,
+                               'accepted_writes_drained': True, 'accepted_per_project': per_project, 'retirement': retirement,
                                'write_stages_ms': stages, 'coordinator_pool': coordinator, 'surviving_control_pools': controls,
                                'rejection_codes': {code: sum(e[6] == code for e in events if e[1] == 503) for code in sorted({e[6] for e in events if e[1] == 503})}})
             if rebuilding: rebuilding.result()
@@ -313,10 +317,11 @@ with tempfile.TemporaryDirectory(prefix='xs2-stability-') as root:
                   'architecture': platform.machine(), 'logical_cpus': os.cpu_count(),
                   'binary_sha256': hashlib.sha256(Path(integration.BINARY).read_bytes()).hexdigest(),
                   'configuration': {'workers': args.workers, 'query_threads_per_worker': args.query_threads,
-                                    'control_threads_per_worker': args.control_threads, 'importers': args.importers, 'hot_project_share': args.hot_project_share,
+                                    'control_threads_per_worker': args.control_threads, 'client_timeout_seconds': args.client_timeout_seconds, 'importers': args.importers, 'hot_project_share': args.hot_project_share,
                                     'worker_retirement': not args.no_retire_workers, 'maintenance': not args.no_maintenance, 'projects': args.projects,
                                     'seed_documents_per_project': args.documents, 'archive_documents': args.archive_documents,
                                     'mix': '80% search, 15% upsert, 5% delete; clients and server on same host'},
+                  'temporary_data_parent': str(Path(root).parent),
                   'seed_seconds': round(seed_seconds, 3), 'phases': phases, 'final_service': final_service,
                   'confirmed_business_operations': confirmed_operations,
                   'maintenance': maintenance, 'coordinator_crash_accepted_write_recovered': True,
@@ -342,7 +347,7 @@ with tempfile.TemporaryDirectory(prefix='xs2-stability-') as root:
         stop_sampling.set()
         if 'sampler' in locals():sampler.join(timeout=30)
         failure = {'kind': 'failed_workload_not_consistency_validation',
-                   'error': repr(error), 'configuration': vars(args),
+                   'error': repr(error), 'configuration': vars(args), 'temporary_data_parent': str(Path(root).parent),
                    'phases': phases, 'samples': samples, 'sampling_errors': sampling_errors}
         try:failure['service'] = server.request('GET', '/status')
         except Exception as probe:failure['status_error'] = str(probe)

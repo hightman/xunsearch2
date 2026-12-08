@@ -558,7 +558,7 @@ apple NOT green                → apple</code></pre>
 <div class="table-wrap"><table><thead><tr><th>组件</th><th>默认配置</th><th>负责什么</th></tr></thead><tbody>
 <tr><td>master</td><td>1 个进程</td><td>创建 TCP/Unix 监听资源、启动和监督子进程；不解析 HTTP 业务，也不写项目队列。</td></tr>
 <tr><td>HTTP worker</td><td>2 个进程</td><td>共用 HTTP 监听 socket，由操作系统分配被接受的连接；每个进程有自己的 libevent 事件循环和线程池。</td></tr>
-<tr><td>退役 HTTP worker</td><td>常态 0 个，最多 workers 个</td><td>停止新请求，限时完成已有请求；master 补充新 worker，旧进程排空即退出，默认 30 秒后强制回收。</td></tr>
+<tr><td>退役 HTTP worker</td><td>常态 0 个，最多 workers 个</td><td>停止新请求，限时完成已有请求；master 补充新 worker，旧进程排空即退出，默认 60 秒后强制回收。</td></tr>
 <tr><td>查询线程池</td><td>每 worker 4 线程</td><td>执行查询和读取。默认跨 worker 最多同时执行约 8 个查询类任务，更多请求进入有界队列；不等于只能维持 8 个网络连接。</td></tr>
 <tr><td>IPC 转发线程池</td><td>每 worker 2 线程</td><td>把配置/写入变更转交协调进程并等待结果，不阻塞 HTTP 事件循环。</td></tr>
 <tr><td>coordinator</td><td>1 个进程、1 个 SQLite 写线程</td><td>串行决定变更顺序，持久化 schema、状态与队列；调度 importer，接收提交/失败报告；另有独立文件回收线程，等待项目锁不占用调度线程。</td></tr>
@@ -679,19 +679,19 @@ apple NOT green                → apple</code></pre>
 <li>标记旧 worker 停止受理新请求：关闭其监听副本，keep-alive 或缓冲连接上的新请求返回 503 并带 Connection: close。</li>
 <li>master 立即安排同编号的新 worker，继续共用 HTTP 入口；已有连接不会迁移到新进程。新进程启动失败会退避重试，旧进程的退役截止时间不因此延长。</li>
 <li>旧 worker 继续处理已受理任务及内部结果校验，已有响应继续发送；新完成的响应带 Connection: close。请求、计算及输出全部排空就提前退出，不必等满退役时间。</li>
-<li>默认从标记退役起最多等 30 秒；届时仍未退出，由 master 用 SIGKILL 回收。即使旧进程事件循环或线程卡住、被 SIGSTOP 暂停，也不依赖它自行退出。替补启动的等待过程也会检查旧进程截止时间。</li>
+<li>默认从标记退役起最多等 60 秒；届时仍未退出，由 master 用 SIGKILL 回收。即使旧进程事件循环或线程卡住、被 SIGSTOP 暂停，也不依赖它自行退出。替补启动的等待过程也会检查旧进程截止时间。</li>
 </ol>
 <p>同一时刻退役 worker 最多为配置的 workers 数量，因此正常与退役 HTTP worker 合计最多 2 × workers；达到上限时暂缓下一次替补轮换，超时响应及有界排队继续生效，避免连续慢查询无限增加进程。普通超时若在取消等待期内收尾，不触发退役。</p>
 <div class="table-wrap"><table><thead><tr><th>启动参数</th><th>默认值</th><th>范围与含义</th></tr></thead><tbody>
 <tr><td>--query-timeout-ms</td><td>60000 ms</td><td>0～3600000；请求时限，0 关闭自动查询超时及其失控监测。</td></tr>
 <tr><td>--query-cancel-grace-ms</td><td>5000 ms</td><td>0～600000；请求到期后，仍在运行的计算可以正常收尾的等待期。</td></tr>
-<tr><td>--worker-drain-ms</td><td>30000 ms</td><td>1～600000；从标记退役开始到 master 强制回收的最长等待期，不是从查询开始计时。</td></tr>
+<tr><td>--worker-drain-ms</td><td>60000 ms</td><td>1～600000；从标记退役开始到 master 强制回收的最长等待期，不是从查询开始计时。</td></tr>
 </tbody></table></div>
 <pre><code>./build/xunsearch2 --data ./data --query-timeout-ms 60000 \
-  --query-cancel-grace-ms 5000 --worker-drain-ms 30000</code></pre>
+  --query-cancel-grace-ms 5000 --worker-drain-ms 60000</code></pre>
 <p>processes.json 的 workers 列出当前受理请求的进程，draining_workers 单独列出退役进程；后者标题带 draining。运维时可向 workers 中某个 HTTP worker 的 PID 发送 SIGUSR1，请求同样的平滑替换；不向 master 发送该信号。</p>
 <p>强制回收仅针对 HTTP 查询 worker，协调进程与 importer 继续运行。查询 worker 对业务元数据及索引只读；项目和索引读锁由该进程独立打开的文件描述符持有，退出后由内核关闭释放。分词模板等普通互斥锁是进程内状态，不留下半个线程供同进程继续使用；master 共享监测区只使用无锁原子变量。</p>
-<p>30 秒排空是保护正常在途请求的机会，不保证任意慢请求或慢客户端都能完成；最终强制回收会断开尚未结束的连接，事件循环失控时也可能无法先返回 JSON 超时。已由协调进程持久接受的写入不因连接断开撤销，结果未知时不要盲目重放。巡检与进程终止依赖操作系统调度；内核不可中断 I/O 等故障不能承诺严格的毫秒级回收。</p>
+<p>60 秒排空是保护正常在途请求的机会，不保证任意慢请求或慢客户端都能完成；最终强制回收会断开尚未结束的连接，事件循环失控时也可能无法先返回 JSON 超时。已由协调进程持久接受的写入不因连接断开撤销，结果未知时不要盲目重放。巡检与进程终止依赖操作系统调度；内核不可中断 I/O 等故障不能承诺严格的毫秒级回收。</p>
 
 <h3 id="backup-internals">停机备份的校验边界</h3>
 <p>xs-backup 在服务停止后持有 server/coordinator 和项目锁，复制全部项目元数据、WAL、索引、词典及恢复产物，保留目录结构，生成文件大小与 SHA-256 清单。根目录 control.sock、processes.json 及其临时文件、server.ctl.pid 和 server.log 不进入备份。</p>

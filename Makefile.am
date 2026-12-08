@@ -80,7 +80,8 @@ EXTRA_DIST = bootstrap README.md TODO.md $(WEB_INPUTS) $(PINYIN_INPUTS) $(PREPAR
   docs/capacity-2026-12-07.json docs/enospc-2026-12-07.json \
   docs/capacity-32-macos-2026-12-08.json docs/write-profile-macos-2026-12-08.json \
   docs/linux-2026-12-08.json docs/capacity-32-linux-2026-12-08.json docs/write-profile-linux-2026-12-08.json \
-  docs/enospc-linux-2026-12-08.json docs/overload-128-linux-2026-12-08.json
+  docs/enospc-linux-2026-12-08.json docs/overload-128-linux-2026-12-08.json \
+  docs/drain60-linux-2026-12-08.json
 
 if MAINTAINER_MODE
 BUILT_SOURCES = generated/resources.hpp generated/pinyin/pinyin_data.hpp generated/pinyin/table.inc generated/pinyin/table.json

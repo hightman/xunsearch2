@@ -16,7 +16,7 @@
   },
   "application_uid": 1001,
   "application_gid": 1002,
-  "application_filesystem": "ext4, data=ordered (private bind mount)",
+  "application_filesystem": "Initial temporary application data: container /tmp on Docker overlay2, backed by ext4. The /work build/dependency workspace is an ext4 bind mount; it was not the initial benchmark data directory.",
   "container_security_options": [
     "seccomp=unconfined"
   ],
@@ -102,6 +102,7 @@
     "Validates modern compiler/userspace on the d6 Linux kernel; does not certify the host GCC 5.4 or old system dependencies.",
     "The isolated tmpfs ENOSPC case does not simulate ext4 I/O faults or physical power loss.",
     "One initial IPC 503 was not reproduced in the group rerun and ten repeats; its original cause remains unproven. Fixed-reason IPC logs and a deterministic IPC timeout/recovery test were added.",
-    "Existing host workloads remain active; synthetic capacity results are not a dedicated hardware or production capacity ceiling."
+    "Existing host workloads remain active; synthetic capacity results are not a dedicated hardware or production capacity ceiling.",
+    "The initial Linux load measurements used overlay2 temporary data, not the ext4 bind mount. They do not establish native ext4 deployment capacity."
   ]
 }

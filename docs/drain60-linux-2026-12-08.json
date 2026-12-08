@@ -1,0 +1,858 @@
+{
+  "kind": "worker_drain_and_linux_filesystem_validation",
+  "date": "2026-12-08",
+  "server_binary_sha256": "591a56876ebb027a550ef0a5d7e6b92f6bf316fa9ff3be28393411472a5f7361",
+  "server_default_worker_drain_ms": 60000,
+  "checks": {
+    "macos_native_resources_passed": 7,
+    "macos_query_deadlines_passed": 8,
+    "linux_native_resources_passed": 7,
+    "helper_smoke_originals_equal": true
+  },
+  "environment_reference": "linux-2026-12-08.json",
+  "overlay_run": {
+    "kind": "failed_workload_not_consistency_validation",
+    "error": "TimeoutError('timed out')",
+    "application_filesystem": "Container /tmp on Docker overlay2 over ext4",
+    "main_client_timeout_seconds": 90,
+    "maintenance_client_timeout_seconds": 20,
+    "worker_drain_ms": 60000,
+    "main_phases": [
+      {
+        "concurrency": 128,
+        "seconds": 332.677,
+        "requests": 6425,
+        "requests_per_second": 19.31,
+        "latency_ms": {
+          "200": {
+            "p50": 4.815,
+            "p95": 164.538,
+            "p99": 371.132,
+            "max": 604.023
+          },
+          "202": {
+            "p50": 38256.495,
+            "p95": 50147.346,
+            "p99": 51356.152,
+            "max": 51969.243
+          }
+        },
+        "statuses": {
+          "200": 5140,
+          "202": 1285
+        },
+        "accepted_writes_drained": true,
+        "accepted_per_project": {
+          "load0": 1040,
+          "load1": 8,
+          "load2": 9,
+          "load3": 8,
+          "load4": 10,
+          "load5": 8,
+          "load6": 8,
+          "load7": 11,
+          "load8": 8,
+          "load9": 9,
+          "load10": 7,
+          "load11": 8,
+          "load12": 8,
+          "load13": 8,
+          "load14": 9,
+          "load15": 7,
+          "load16": 6,
+          "load17": 7,
+          "load18": 6,
+          "load19": 7,
+          "load20": 7,
+          "load21": 9,
+          "load22": 7,
+          "load23": 8,
+          "load24": 6,
+          "load25": 7,
+          "load26": 8,
+          "load27": 8,
+          "load28": 9,
+          "load29": 9,
+          "load30": 8,
+          "load31": 7
+        },
+        "retirement": {
+          "pid": 2163,
+          "requested_at_seconds": 71.831
+        },
+        "write_stages_ms": {
+          "coordinator_http": {
+            "count": 1288,
+            "total_ms": 259101.773,
+            "mean_ms": 201.166,
+            "p95_upper_ms": 500.0
+          },
+          "http_ipc": {
+            "count": 1288,
+            "total_ms": 1209699.532,
+            "mean_ms": 939.2077,
+            "p95_upper_ms": 5000.0
+          },
+          "metadata_close": {
+            "count": 42504,
+            "total_ms": 21655.196,
+            "mean_ms": 0.5095,
+            "p95_upper_ms": 0.5
+          },
+          "metadata_open": {
+            "count": 42504,
+            "total_ms": 7520.131,
+            "mean_ms": 0.1769,
+            "p95_upper_ms": 0.5
+          },
+          "transaction_begin": {
+            "count": 1288,
+            "total_ms": 126.673,
+            "mean_ms": 0.0983,
+            "p95_upper_ms": 0.1
+          },
+          "transaction_commit": {
+            "count": 1288,
+            "total_ms": 132498.006,
+            "mean_ms": 102.8711,
+            "p95_upper_ms": 250.0
+          }
+        },
+        "coordinator_pool": {
+          "wait_ms": {
+            "count": 2191,
+            "total_ms": 1600266.896,
+            "mean_ms": 730.382,
+            "p95_upper_ms": 5000.0
+          },
+          "execution_ms": {
+            "count": 2192,
+            "total_ms": 333317.888,
+            "mean_ms": 152.0611,
+            "p95_upper_ms": 500.0
+          }
+        },
+        "surviving_control_pools": [
+          {
+            "pid": 2171,
+            "wait_ms": {
+              "count": 453,
+              "total_ms": 6650524.928,
+              "mean_ms": 14681.0705,
+              "p95_upper_ms": null
+            },
+            "execution_ms": {
+              "count": 453,
+              "total_ms": 467533.688,
+              "mean_ms": 1032.0832,
+              "p95_upper_ms": 5000.0
+            }
+          }
+        ],
+        "rejection_codes": {}
+      }
+    ],
+    "process_events": {
+      "coordinator_restarts": 0,
+      "forced_worker_kills": 0,
+      "restart_failures": 0,
+      "worker_restarts": 0,
+      "worker_retirements": 1
+    },
+    "retired_worker_observed_exit_upper_seconds": 43.769,
+    "all_original_fields_verified": false,
+    "limitation": "Main phase completed and admissions drained, but the maintenance helper retained a 20-second timeout. Compound verification failed before original-field checking. Helper timeout is now unified."
+  },
+  "ext4_bind_run": {
+    "kind": "local_capacity_and_consistency_not_production_limit",
+    "date": "2026-12-08",
+    "platform": "Linux-4.4.0-210-generic-x86_64-with-glibc2.35",
+    "architecture": "x86_64",
+    "logical_cpus": 16,
+    "binary_sha256": "591a56876ebb027a550ef0a5d7e6b92f6bf316fa9ff3be28393411472a5f7361",
+    "configuration": {
+      "workers": 2,
+      "query_threads_per_worker": 4,
+      "control_threads_per_worker": 2,
+      "client_timeout_seconds": 90.0,
+      "importers": 4,
+      "hot_project_share": 0.8,
+      "worker_retirement": true,
+      "maintenance": true,
+      "projects": 32,
+      "seed_documents_per_project": 1000,
+      "archive_documents": 5000,
+      "mix": "80% search, 15% upsert, 5% delete; clients and server on same host",
+      "worker_drain_ms": 60000,
+      "worker_drain_selection": "server default, verified via --help; no CLI override"
+    },
+    "temporary_data_parent": "/work/tmp-ext4",
+    "seed_seconds": 18.364,
+    "phases": [
+      {
+        "concurrency": 128,
+        "seconds": 310.1,
+        "requests": 23180,
+        "requests_per_second": 74.75,
+        "latency_ms": {
+          "200": {
+            "p50": 3.835,
+            "p95": 8.23,
+            "p99": 217.665,
+            "max": 470.621
+          },
+          "202": {
+            "p50": 10690.861,
+            "p95": 13776.059,
+            "p99": 14405.923,
+            "max": 14921.809
+          },
+          "503": {
+            "p50": 0.66,
+            "p95": 0.66,
+            "p99": 0.66,
+            "max": 0.66
+          }
+        },
+        "statuses": {
+          "200": 18543,
+          "202": 4636,
+          "503": 1
+        },
+        "accepted_writes_drained": true,
+        "accepted_per_project": {
+          "load0": 3716,
+          "load1": 28,
+          "load2": 30,
+          "load3": 32,
+          "load4": 30,
+          "load5": 33,
+          "load6": 33,
+          "load7": 31,
+          "load8": 29,
+          "load9": 31,
+          "load10": 30,
+          "load11": 32,
+          "load12": 28,
+          "load13": 28,
+          "load14": 28,
+          "load15": 27,
+          "load16": 29,
+          "load17": 30,
+          "load18": 28,
+          "load19": 30,
+          "load20": 29,
+          "load21": 30,
+          "load22": 28,
+          "load23": 29,
+          "load24": 28,
+          "load25": 29,
+          "load26": 31,
+          "load27": 30,
+          "load28": 27,
+          "load29": 30,
+          "load30": 32,
+          "load31": 30
+        },
+        "retirement": {
+          "pid": 2727,
+          "requested_at_seconds": 19.562
+        },
+        "write_stages_ms": {
+          "coordinator_http": {
+            "count": 4651,
+            "total_ms": 301325.298,
+            "mean_ms": 64.7872,
+            "p95_upper_ms": 100.0
+          },
+          "http_ipc": {
+            "count": 4651,
+            "total_ms": 930721.726,
+            "mean_ms": 200.1122,
+            "p95_upper_ms": 500.0
+          },
+          "metadata_close": {
+            "count": 153387,
+            "total_ms": 11341.39,
+            "mean_ms": 0.0739,
+            "p95_upper_ms": 0.5
+          },
+          "metadata_open": {
+            "count": 153387,
+            "total_ms": 18908.278,
+            "mean_ms": 0.1233,
+            "p95_upper_ms": 0.5
+          },
+          "transaction_begin": {
+            "count": 4654,
+            "total_ms": 54.243,
+            "mean_ms": 0.0117,
+            "p95_upper_ms": 0.1
+          },
+          "transaction_commit": {
+            "count": 4654,
+            "total_ms": 6270.447,
+            "mean_ms": 1.3473,
+            "p95_upper_ms": 2.0
+          }
+        },
+        "coordinator_pool": {
+          "wait_ms": {
+            "count": 7225,
+            "total_ms": 1086190.972,
+            "mean_ms": 150.3379,
+            "p95_upper_ms": 500.0
+          },
+          "execution_ms": {
+            "count": 7225,
+            "total_ms": 309936.513,
+            "mean_ms": 42.8978,
+            "p95_upper_ms": 100.0
+          }
+        },
+        "surviving_control_pools": [
+          {
+            "pid": 2735,
+            "wait_ms": {
+              "count": 1314,
+              "total_ms": 1093143.344,
+              "mean_ms": 831.9204,
+              "p95_upper_ms": 30000.0
+            },
+            "execution_ms": {
+              "count": 1314,
+              "total_ms": 307137.831,
+              "mean_ms": 233.7426,
+              "p95_upper_ms": 500.0
+            }
+          }
+        ],
+        "rejection_codes": {
+          "server_busy": 1
+        }
+      }
+    ],
+    "final_service": {
+      "coordinator": {
+        "connections": 0,
+        "cpu_system_ms": 244.0,
+        "cpu_user_ms": 388.0,
+        "peak_rss_bytes": 7172096,
+        "pid": 3907,
+        "sample_age_ms": 592,
+        "writer_pool": {
+          "accepted": 2,
+          "capacity": 256,
+          "completed": 2,
+          "execution_ms": {
+            "count": 2,
+            "max_ms": 5.74,
+            "mean_ms": 4.7415,
+            "total_ms": 9.483
+          },
+          "queued": 0,
+          "queued_bytes": 0,
+          "rejected": 0,
+          "running": 0,
+          "threads": 1,
+          "wait_ms": {
+            "count": 2,
+            "max_ms": 0.047,
+            "mean_ms": 0.0285,
+            "total_ms": 0.057
+          }
+        }
+      },
+      "http": {
+        "client_disconnects": 0,
+        "discarded_results": 0,
+        "received": 33431,
+        "responses_2xx": 33429,
+        "responses_3xx": 0,
+        "responses_4xx": 0,
+        "responses_5xx": 1,
+        "responses_other": 0,
+        "timeouts": 0
+      },
+      "importers": {
+        "activity": {
+          "available": true,
+          "items": [],
+          "sample_age_ms": 235
+        },
+        "completed": 998,
+        "failed": 0,
+        "obsolete": 1,
+        "spawn_failed": 0,
+        "started": 1003
+      },
+      "limits": {
+        "control_threads_per_worker": 2,
+        "importers": 4,
+        "query_threads_per_worker": 4,
+        "queue_bytes_per_pool": 16777216,
+        "queue_capacity_per_pool": 256,
+        "response_bytes_per_worker": 33554432,
+        "workers": 2
+      },
+      "master_pid": 2722,
+      "process_events": {
+        "coordinator_restarts": 1,
+        "forced_worker_kills": 0,
+        "restart_failures": 0,
+        "worker_restarts": 0,
+        "worker_retirements": 1
+      },
+      "session": "132b79eb84abb4de82e5bcb15a30a9bc",
+      "started_at_ms": 1796704727100,
+      "uptime_ms": 333439,
+      "workers": [
+        {
+          "connections": 0,
+          "control_pool": {
+            "accepted": 1440,
+            "capacity": 256,
+            "completed": 1440,
+            "execution_ms": {
+              "count": 1440,
+              "max_ms": 522.556,
+              "mean_ms": 217.67855694444444,
+              "total_ms": 313457.122
+            },
+            "queued": 0,
+            "queued_bytes": 0,
+            "rejected": 0,
+            "running": 0,
+            "threads": 2,
+            "wait_ms": {
+              "count": 1440,
+              "max_ms": 9829.377,
+              "mean_ms": 759.1449368055555,
+              "total_ms": 1093168.709
+            }
+          },
+          "cpu_system_ms": 8996.0,
+          "cpu_user_ms": 22332.0,
+          "dictionary_templates": 0,
+          "in_flight": 0,
+          "peak_rss_bytes": 15605760,
+          "pid": 2735,
+          "query_pool": {
+            "accepted": 8418,
+            "capacity": 256,
+            "completed": 8418,
+            "execution_ms": {
+              "count": 8418,
+              "max_ms": 86.628,
+              "mean_ms": 3.4416597766690424,
+              "total_ms": 28971.892
+            },
+            "queued": 0,
+            "queued_bytes": 0,
+            "rejected": 0,
+            "running": 0,
+            "threads": 4,
+            "wait_ms": {
+              "count": 8418,
+              "max_ms": 178.476,
+              "mean_ms": 3.582498336897125,
+              "total_ms": 30157.471
+            }
+          },
+          "response_bytes": 0,
+          "sample_age_ms": 1030,
+          "slot": 2,
+          "state": "active"
+        },
+        {
+          "connections": 0,
+          "control_pool": {
+            "accepted": 3284,
+            "capacity": 256,
+            "completed": 3284,
+            "execution_ms": {
+              "count": 3284,
+              "max_ms": 375.154,
+              "mean_ms": 188.13534896467723,
+              "total_ms": 617836.486
+            },
+            "queued": 0,
+            "queued_bytes": 0,
+            "rejected": 0,
+            "running": 0,
+            "threads": 2,
+            "wait_ms": {
+              "count": 3284,
+              "max_ms": 14758.178,
+              "mean_ms": 11191.92660414129,
+              "total_ms": 36754286.968
+            }
+          },
+          "cpu_system_ms": 19624.0,
+          "cpu_user_ms": 48760.0,
+          "dictionary_templates": 0,
+          "in_flight": 0,
+          "peak_rss_bytes": 15015936,
+          "pid": 2944,
+          "query_pool": {
+            "accepted": 19494,
+            "capacity": 256,
+            "completed": 19494,
+            "execution_ms": {
+              "count": 19494,
+              "max_ms": 76.625,
+              "mean_ms": 3.038469221298861,
+              "total_ms": 59231.919
+            },
+            "queued": 0,
+            "queued_bytes": 0,
+            "rejected": 0,
+            "running": 0,
+            "threads": 4,
+            "wait_ms": {
+              "count": 19494,
+              "max_ms": 3.693,
+              "mean_ms": 0.024324715297014465,
+              "total_ms": 474.186
+            }
+          },
+          "response_bytes": 0,
+          "sample_age_ms": 916,
+          "slot": 1,
+          "state": "active"
+        }
+      ],
+      "write_stages_ms": {
+        "coordinator_http": {
+          "count": 4813,
+          "max_ms": 198.671,
+          "mean_ms": 64.1286789943902,
+          "total_ms": 308651.332
+        },
+        "http_ipc": {
+          "count": 4813,
+          "max_ms": 528.356,
+          "mean_ms": 195.07494140868482,
+          "total_ms": 938895.693
+        },
+        "metadata_close": {
+          "count": 157677,
+          "max_ms": 8.629,
+          "mean_ms": 0.07526706494923166,
+          "total_ms": 11867.885
+        },
+        "metadata_open": {
+          "count": 157677,
+          "max_ms": 24.233,
+          "mean_ms": 0.12449066128858362,
+          "total_ms": 19629.314
+        },
+        "transaction_begin": {
+          "count": 4816,
+          "max_ms": 0.063,
+          "mean_ms": 0.011654692691029901,
+          "total_ms": 56.129
+        },
+        "transaction_commit": {
+          "count": 4816,
+          "max_ms": 20.795,
+          "mean_ms": 1.3536613372093023,
+          "total_ms": 6519.233
+        }
+      }
+    },
+    "confirmed_business_operations": 4765,
+    "maintenance": [
+      {
+        "cycle": 0,
+        "rebuild_documents": 300,
+        "reset_documents": 0
+      },
+      {
+        "cycle": 1,
+        "rebuild_documents": 300,
+        "reset_documents": 0
+      },
+      {
+        "cycle": 2,
+        "rebuild_documents": 300,
+        "reset_documents": 0
+      }
+    ],
+    "coordinator_crash_accepted_write_recovered": true,
+    "verification": {
+      "load0": {
+        "documents": 2765,
+        "sha256": "8daf89673a73a13afacf26c4961088f6c2ef9c0dc518f9bfd3bb12ad0868d7b5",
+        "all_original_fields_equal": true
+      },
+      "load1": {
+        "documents": 1007,
+        "sha256": "86cccf1914b5a50dcace15c90497c061151e484ddbd633417a10a6f8575ac98f",
+        "all_original_fields_equal": true
+      },
+      "load2": {
+        "documents": 1005,
+        "sha256": "295a6770a54392f7ad5864412927746bb8cab71203b1849243373d03beecfdf2",
+        "all_original_fields_equal": true
+      },
+      "load3": {
+        "documents": 1007,
+        "sha256": "294077c0ea87688d3f9696c7365b6078b51943c6832c22e93dc83c8a5532871c",
+        "all_original_fields_equal": true
+      },
+      "load4": {
+        "documents": 1005,
+        "sha256": "183158067b673276e87323bccae36b203b7ebaf9cb6bd7822736faf5adaa850a",
+        "all_original_fields_equal": true
+      },
+      "load5": {
+        "documents": 1006,
+        "sha256": "063043b78ada26cbb1ed71a857906cd48f4bc0560ece940bbca8c4ddba27773b",
+        "all_original_fields_equal": true
+      },
+      "load6": {
+        "documents": 1005,
+        "sha256": "df5d24d1c90cf0388100618184a27732d376059cca0a717ce6caac2c459b083a",
+        "all_original_fields_equal": true
+      },
+      "load7": {
+        "documents": 1007,
+        "sha256": "de3c1bccde5a4a83c7e581b64abd6a5268b68f48b7e02db85a832b74e7a5bacd",
+        "all_original_fields_equal": true
+      },
+      "load8": {
+        "documents": 1009,
+        "sha256": "92014791bb0302852e0fb3a6e9730b2926a4547a359938412ad9d5f21bb3a570",
+        "all_original_fields_equal": true
+      },
+      "load9": {
+        "documents": 1005,
+        "sha256": "4982ebb434b493ffca5f72547e0052483fb50a909aecde5106bb98022b3bcab9",
+        "all_original_fields_equal": true
+      },
+      "load10": {
+        "documents": 1006,
+        "sha256": "fd93e8eefecd7aaf340fa8c3c02a86e0b0bc730315ea1346b080ec9771b98aa9",
+        "all_original_fields_equal": true
+      },
+      "load11": {
+        "documents": 1007,
+        "sha256": "0c6411fbbff6911d718c6b74998fc0f08ff1344a6a6676c86ad796c403de2dc8",
+        "all_original_fields_equal": true
+      },
+      "load12": {
+        "documents": 1007,
+        "sha256": "8c34cfd383d812080d2a1cc6fb932ae4c85fa389c2ddff89df1e672e4aaa4da6",
+        "all_original_fields_equal": true
+      },
+      "load13": {
+        "documents": 1008,
+        "sha256": "421ac9e7326c9f1eb60c363e1f62075511bd9c39abad67cb723e05c0d64cff82",
+        "all_original_fields_equal": true
+      },
+      "load14": {
+        "documents": 1010,
+        "sha256": "b4228679335c00e23606969a6a7263b810f493d2ffff1d455961474391ccb2d5",
+        "all_original_fields_equal": true
+      },
+      "load15": {
+        "documents": 1012,
+        "sha256": "e958728aa7a74b1eff73b1da7eaa90fdb19d13f99ae1794f2d697d9ab983a94e",
+        "all_original_fields_equal": true
+      },
+      "load16": {
+        "documents": 1008,
+        "sha256": "ca98d57b5c225d26723f17f52e75a1cc4faf208bbfad54640d770f15da7103d6",
+        "all_original_fields_equal": true
+      },
+      "load17": {
+        "documents": 1008,
+        "sha256": "03ff5c1ef396b07ad0fc461baa1eb7e131350200795500fe9250c7a59242525a",
+        "all_original_fields_equal": true
+      },
+      "load18": {
+        "documents": 1011,
+        "sha256": "55425778a81a41ad8da7d80d66862ceb3aaa34f7a2ad337c97a905b93e32f1bc",
+        "all_original_fields_equal": true
+      },
+      "load19": {
+        "documents": 1008,
+        "sha256": "b7efc5a1eeace705d5f24ab6e551a99e177612494fb7fe8862bd7b11895849ac",
+        "all_original_fields_equal": true
+      },
+      "load20": {
+        "documents": 1008,
+        "sha256": "81c4ae14547ac9e93979b78d69f3b90b0d64f2a45a73ab467fc428e6272bb16f",
+        "all_original_fields_equal": true
+      },
+      "load21": {
+        "documents": 1009,
+        "sha256": "741cef00cbdf4a68f6461c7f5ecf310471e00f48de48f67fe5440d11cc2a7e29",
+        "all_original_fields_equal": true
+      },
+      "load22": {
+        "documents": 1010,
+        "sha256": "d548e3a5cb7521ccb5aed0080e4795db97e78b469369816932c769e97e9bdc5b",
+        "all_original_fields_equal": true
+      },
+      "load23": {
+        "documents": 1010,
+        "sha256": "261115a226799e07f3ff849f3a9409e3db84f85f4bed7eb76988d3e6d54b3761",
+        "all_original_fields_equal": true
+      },
+      "load24": {
+        "documents": 1011,
+        "sha256": "8df706e9d7b3c826794e34dac0ef41b026969314c78e1058907033d7f1e24f9f",
+        "all_original_fields_equal": true
+      },
+      "load25": {
+        "documents": 1011,
+        "sha256": "aebc80da3405abb2c0c8dc6a52940451f2a12e244a67a6929a70fce0b4c82cf8",
+        "all_original_fields_equal": true
+      },
+      "load26": {
+        "documents": 1006,
+        "sha256": "2987a604844b46d78713b8a1622358a44c2618c3aeb95f89664494c124653149",
+        "all_original_fields_equal": true
+      },
+      "load27": {
+        "documents": 1007,
+        "sha256": "0cfc1edc6f7242ee8e30945f167d0d2f0fb69afd5b841b4c05589bd2c96445b5",
+        "all_original_fields_equal": true
+      },
+      "load28": {
+        "documents": 1006,
+        "sha256": "d64d3c28772420a84d647354f3924bac84f2d5affda2931796f057a7069ee2bb",
+        "all_original_fields_equal": true
+      },
+      "load29": {
+        "documents": 1008,
+        "sha256": "e814134b23460735cd967063861d46439250a7232fe4acc50fb4960b7ba125a7",
+        "all_original_fields_equal": true
+      },
+      "load30": {
+        "documents": 1007,
+        "sha256": "dc136fbf2fcc6cdce0b91e9bfbf23d64f0158bf60e5d1cfef10e647e5ef20822",
+        "all_original_fields_equal": true
+      },
+      "load31": {
+        "documents": 1008,
+        "sha256": "3e825965c6bd842c59c79806773d3572fa8b7d30bc1a463ddd51c8c7f8e9f888",
+        "all_original_fields_equal": true
+      }
+    },
+    "observed": {
+      "max_descriptors_per_process": 155,
+      "max_resident_bytes_per_process": 13623296,
+      "per_project_max_oldest_age_ms": {
+        "load0": 14226,
+        "load1": 12904,
+        "load2": 14135,
+        "load3": 10430,
+        "load4": 15661,
+        "load5": 12513,
+        "load6": 11788,
+        "load7": 11037,
+        "load8": 5461,
+        "load9": 12759,
+        "load10": 16839,
+        "load11": 8480,
+        "load12": 7972,
+        "load13": 15657,
+        "load14": 8594,
+        "load15": 15022,
+        "load16": 12443,
+        "load17": 4812,
+        "load18": 14578,
+        "load19": 8049,
+        "load20": 12254,
+        "load21": 12306,
+        "load22": 15363,
+        "load23": 16476,
+        "load24": 10550,
+        "load25": 18261,
+        "load26": 8244,
+        "load27": 16841,
+        "load28": 8967,
+        "load29": 12782,
+        "load30": 11817,
+        "load31": 9170
+      },
+      "max_pending_documents_per_project": 202,
+      "max_pending_oldest_age_ms": 18261,
+      "max_worker_peak_rss_bytes": 13623296,
+      "max_query_queued_per_worker": 0,
+      "max_control_queued_per_worker": 127,
+      "final_index_bytes": 88813137,
+      "archive_count": 0
+    },
+    "sampling_errors": [],
+    "application_filesystem": "ext4 bind mount /work; TMPDIR=/work/tmp-ext4",
+    "retired_worker_observed_exit_upper_seconds": 7.731
+  },
+  "host_samples": {
+    "overlay": {
+      "samples": 369,
+      "seconds": 368.903,
+      "host_logical_cpus": 16,
+      "host_cpu_busy_percent": 11.768,
+      "host_cpu_iowait_percent": 6.719,
+      "devices": {
+        "sda": {
+          "io_busy_percent": 0.523,
+          "rw_await_ms": 0.184,
+          "reads_per_second": 3.006,
+          "writes_per_second": 42.849
+        },
+        "sda6": {
+          "io_busy_percent": 0.517,
+          "rw_await_ms": 0.17,
+          "reads_per_second": 2.911,
+          "writes_per_second": 42.412
+        }
+      }
+    },
+    "ext4_bind": {
+      "samples": 307,
+      "seconds": 306.709,
+      "host_logical_cpus": 16,
+      "host_cpu_busy_percent": 16.825,
+      "host_cpu_iowait_percent": 0.315,
+      "devices": {
+        "sda": {
+          "io_busy_percent": 4.922,
+          "rw_await_ms": 0.341,
+          "reads_per_second": 2.801,
+          "writes_per_second": 869.994
+        },
+        "sda6": {
+          "io_busy_percent": 4.921,
+          "rw_await_ms": 0.341,
+          "reads_per_second": 2.771,
+          "writes_per_second": 869.671
+        }
+      }
+    },
+    "ext4_container_cpu": {
+      "window_seconds": 400.022,
+      "mean_cores": 1.121,
+      "quota_cores": 4,
+      "includes": "Server, client generator and importers; excludes the earlier build and includes some post-run idle time."
+    }
+  },
+  "observed_coordinator_wait_stack": [
+    "fdatasync",
+    "ovl_dir_fsync",
+    "ext4_sync_file",
+    "ext4_force_commit",
+    "jbd2_log_wait_commit"
+  ],
+  "limits": [
+    "Host-wide CPU and block counters include existing workloads; CPU and disk windows include some setup/finalization and are not identical to request timing windows.",
+    "Kernel block read/write await and busy counters do not account for every filesystem/journal/flush wait. Low block busy does not imply low fsync latency.",
+    "Changing storage path and fixing the maintenance client timeout means this is not a single-variable throughput comparison of 30 versus 60 seconds.",
+    "Retirement exit time is an upper observation bound from periodic samples, not an exact process exit timestamp.",
+    "Finite synthetic workload; no promise that every workload drains within 60 seconds."
+  ]
+}

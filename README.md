@@ -91,7 +91,7 @@ make -C build distcheck DISTCHECK_CONFIGURE_FLAGS='--with-xapian=/usr/local/xapi
 
 服务由 master、多个 HTTP worker、一个写入协调进程和按需 importer 协作运行；正常默认 4 个常驻进程。各 worker 共用 HTTP 入口，查询与变更分别执行，项目业务索引和统计索引各自保持单点写入，不同写入单元可并行。
 
-[服务端架构](docs/http-help.html#architecture)集中说明项目目录、`db/db_a/db_re/log` 组成、字段存储与编码、导入确认、归档和重建切换、词典共享、故障恢复，以及超时后默认排空 30 秒的 worker 退役机制。
+[服务端架构](docs/http-help.html#architecture)集中说明项目目录、`db/db_a/db_re/log` 组成、字段存储与编码、导入确认、归档和重建切换、词典共享、故障恢复，以及超时后默认排空 60 秒的 worker 退役机制。
 
 ## 验证与开发
 

@@ -37,8 +37,9 @@ FIELDS = [
 
 
 class Service:
-    def __init__(self, root, *options, auth=None, log_flush=1):
+    def __init__(self, root, *options, auth=None, log_flush=1, request_timeout=20):
         self.root = Path(root)
+        self.request_timeout = request_timeout
         self.metadata_connections = {}
         self.expected_worker_exits = 0
         self.expected_coordinator_exits = 0
@@ -76,7 +77,7 @@ class Service:
         hdr = {"Content-Type": "application/json", **(headers or {})}
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=payload, headers=hdr, method=method)
         try:
-            response = urllib.request.urlopen(req, timeout=20)
+            response = urllib.request.urlopen(req, timeout=self.request_timeout)
         except urllib.error.HTTPError as error:
             response = error
         with response:
@@ -2246,7 +2247,7 @@ class QueryDeadlines(unittest.TestCase):
             self.assertEqual(future.result(timeout=3)[0], 200)
         self.assertEqual(self.registry()['workers'], [self.old])
         help = subprocess.check_output([BINARY, '--help'], text=True)
-        self.assertIn('默认 30000 ms；范围 1..600000', help)
+        self.assertIn('默认 60000 ms；范围 1..600000', help)
         self.assertEqual(subprocess.check_output([BINARY, '-h'], text=True), help)
         self.assertIn('--worker-drain-ms', help)
 
