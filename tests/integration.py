@@ -1859,7 +1859,7 @@ class SnippetResults(unittest.TestCase):
         options = {'sort': {'geo': {'latitude': 'lat', 'longitude': 'lon',
                                     'origin': {'latitude': 0, 'longitude': 0}}},
                    'collapse': {'field': 'tag'}, 'facets': {'fields': ['tag'], 'exact': True},
-                   'diagnostics': True, 'match_info': True}
+                   'diagnostics': 1, 'match_info': True}
         plain = self.query('alpha', **options)
         enhanced = self.snippets('alpha', fields=('title', 'body'), **options)
         for hit in enhanced['hits']:
@@ -2327,7 +2327,7 @@ class QueryScoring(unittest.TestCase):
         self.assertEqual(result['facets']['checked'], 3)
         self.assertEqual(result['facets']['fields']['tag']['items'], [{'value': 'A B', 'count': 2}, {'value': 'C D', 'count': 1}])
         combined = self.query(query, cutoff={'percent': 80}, facets={'fields': ['tag'], 'exact': True},
-                              collapse={'field': 'tag'}, limit=1, diagnostics=True, match_info=True,
+                              collapse={'field': 'tag'}, limit=1, diagnostics=1, match_info=True,
                               sort={'field': 'price', 'order': 'desc'}, sort_mode='relevance', snippets={'fields': ['title', 'body']})
         self.assertEqual(combined['facets'], result['facets'])
         self.assertLessEqual(len(combined['hits']), 1)
@@ -2344,7 +2344,7 @@ class QueryScoring(unittest.TestCase):
         self.assertEqual(self.ids({'op': 'or', 'args': [left, right]}), {'a', 'b'})
         def run(i):
             tree = left if i % 2 else right
-            result = self.query(tree, diagnostics=True, snippets={'fields': ['tag']})
+            result = self.query(tree, diagnostics=1, snippets={'fields': ['tag']})
             self.assertEqual([h['fields']['id'] for h in result['hits']], ['a' if i % 2 else 'b'])
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:list(pool.map(run, range(32)))
 
@@ -2424,6 +2424,77 @@ class QueryScoring(unittest.TestCase):
         self.assertEqual(self.ids('alpha'), {'a', 'b'})
 
 
+class QueryParsing(unittest.TestCase):
+    setUp = Integration.setUp
+    wait = Integration.wait
+    status = Integration.status
+    put = Integration.put
+    query = Integration.query
+
+    def test_diagnostics_only_shares_final_query_and_ignores_result_options(self):
+        self.put('one', {'title': 'alpha beta', 'tag': 'mobile', 'price': 15}); self.wait()
+        self.service.request('PUT', self.base + '/synonyms/phone', {'synonyms': ['alpha']}, 202)
+        self.wait()
+        options = {'diagnostics': 1, 'default_op': 'or',
+                   'filters': [{'field': 'tag', 'term': 'mobile'}, {'field': 'price', 'from': 10}],
+                   'boost': [{'query': 'title:beta', 'weight': 2}]}
+        searched = self.query('phone', limit=0, **options)
+        parsed = self.query('phone', **{**options, 'diagnostics': 2},
+                            limit='ignored', offset=-1, sort={'field': 'missing'}, sort_mode='bad',
+                            collapse={}, facets={'fields': ['missing'], 'exact': True},
+                            snippets=False, weighting='bad', cutoff='bad', match_info='ignored')
+        self.assertEqual(set(parsed), {'diagnostics', 'elapsed_ms'})
+        self.assertEqual(parsed['diagnostics'], searched['diagnostics'])
+        self.assertIsInstance(parsed['elapsed_ms'], (int, float))
+        self.assertGreaterEqual(parsed['elapsed_ms'], 0)
+        self.assertIn('FILTER', parsed['diagnostics']['description'])
+        self.assertGreaterEqual(searched['elapsed_ms'], 0)
+        self.assertEqual(self.query('phone', diagnostics=2, synonyms=False)['diagnostics']['terms'], [{'term': 'phone'}])
+
+    def test_diagnostic_modes_and_invalid_values(self):
+        self.put('one', {'title': 'alpha'}); self.wait()
+        for options in [{}, {'diagnostics': 0}]:
+            value = self.query('alpha', **options)
+            self.assertEqual(value['hits'][0]['fields']['id'], 'one')
+            self.assertIn('total', value); self.assertIn('elapsed_ms', value)
+            self.assertNotIn('diagnostics', value)
+        normal = self.query('alpha', diagnostics=1)
+        self.assertIn('hits', normal); self.assertIn('diagnostics', normal)
+        self.service.request('POST', self.base + '/search', {'diagnostics': 0, 'limit': 'invalid'}, 400)
+        for mode in [True, False, -1, 3, 1.0, '2', None]:
+            with self.subTest(mode=mode):
+                self.service.request('POST', self.base + '/search', {'diagnostics': mode}, 400)
+        self.service.request('POST', self.base + '/search', {'diagnostics_only': True}, 400)
+        self.assertEqual(set(self.query(diagnostics=2)), {'diagnostics', 'elapsed_ms'})
+
+    def test_query_options_are_validated_even_without_matching(self):
+        invalid = [{'query': 'missing:alpha'},
+                   {'default_op': 'bad'}, {'synonyms': 'bad'}, {'synonym_weight': -1},
+                   {'filters': [{'field': 'price', 'value': 'not numeric'}]},
+                   {'boost': [{'weight': -1, 'query': 'alpha'}]}]
+        for options in invalid:
+            with self.subTest(options=options):
+                self.service.request('POST', self.base + '/search',
+                                     {'diagnostics': 2, **options}, 400)
+        too_many = {'op': 'and', 'args': ['alpha'] * 32}
+        self.service.request('POST', self.base + '/search',
+                             {'query': {'op': 'or', 'args': [too_many] * 5},
+                              'diagnostics': 2}, 413)
+
+    def test_only_diagnostics_never_records_search_logs(self):
+        self.put('one', {'title': 'alpha'}); self.wait()
+        for _ in range(4):self.query('alpha', diagnostics=2, limit=10)
+        time.sleep(2.2)
+        self.assertEqual(self.service.request('POST', self.base + '/hot', {})['items'], [])
+        self.query('alpha')
+        until = time.monotonic() + 15
+        while time.monotonic() < until:
+            items = self.service.request('POST', self.base + '/hot', {})['items']
+            if items:break
+            time.sleep(.05)
+        self.assertEqual(items, [{'text': 'alpha', 'count': 1}])
+
+
 class QueryFeatures(unittest.TestCase):
     setUp = Integration.setUp
     status = Integration.status
@@ -2438,7 +2509,7 @@ class QueryFeatures(unittest.TestCase):
             {'id': 'both', 'title': 'alpha beta'}], 202)
         self.wait()
         self.assertEqual({h['fields']['id'] for h in self.query('alpha beta')['hits']}, {'both'})
-        loose = self.query('alpha beta', default_op='or', diagnostics=True)
+        loose = self.query('alpha beta', default_op='or', diagnostics=1)
         self.assertEqual({h['fields']['id'] for h in loose['hits']}, {'alpha', 'beta', 'both'})
         self.assertEqual(loose['diagnostics']['default_op'], 'or')
         self.assertEqual(loose['diagnostics']['expression']['op'], 'or')
@@ -2456,7 +2527,7 @@ class QueryFeatures(unittest.TestCase):
         self.service.request('PUT', self.base, {'fields': fields})
         self.put('AbC', {'f255': 'MiXeD'})
         self.wait()
-        result = self.query('sku:AbC f255:MiXeD', diagnostics=True, match_info=True)
+        result = self.query('sku:AbC f255:MiXeD', diagnostics=1, match_info=True)
         self.assertEqual([h['fields']['sku'] for h in result['hits']], ['AbC'])
         expected = [{'field': 'sku', 'term': 'AbC'}, {'field': 'f255', 'term': 'mixed'}]
         self.assertCountEqual(result['diagnostics']['terms'], expected)
@@ -2479,13 +2550,13 @@ class QueryFeatures(unittest.TestCase):
         self.service.request('POST', self.base + '/synonyms', {'synonyms': {'phone': ['handset']}}, 202)
         self.wait()
         filters = [{'field': 'tag', 'term': 'mobile'}]
-        result = self.query('phone', filters=filters, diagnostics=True, match_info=True)
+        result = self.query('phone', filters=filters, diagnostics=1, match_info=True)
         self.assertEqual(result['diagnostics']['filters'], filters)
         terms = result['hits'][0]['match']['terms']
         self.assertIn({'term': 'handset'}, terms)
         self.assertIn({'field': 'tag', 'term': 'mobile'}, terms)
         self.assertNotIn({'term': 'phone'}, terms)
-        count = self.query('phone', limit=0, diagnostics=True)
+        count = self.query('phone', limit=0, diagnostics=1)
         self.assertEqual(count['hits'], [])
         self.assertIn('diagnostics', count)
         self.assertEqual(self.query('nothing', match_info=True)['hits'], [])
@@ -2493,16 +2564,16 @@ class QueryFeatures(unittest.TestCase):
     def test_native_description_preserves_position_windows_and_final_filters(self):
         self.put('one', {'title': 'alpha beta bonus', 'tag': 'mobile', 'price': 15})
         self.wait()
-        simple = self.query('title:alpha', limit=0, diagnostics=True, synonyms=False)
+        simple = self.query('title:alpha', limit=0, diagnostics=1, synonyms=False)
         self.assertEqual(simple['diagnostics']['description'], 'Query(Balpha@1)')
         self.assertEqual(simple['hits'], [])
-        narrow = self.query('title:(alpha NEAR/4 beta)', limit=0, diagnostics=True, synonyms=False)
-        wider = self.query('title:(alpha NEAR/8 beta)', limit=0, diagnostics=True, synonyms=False)
+        narrow = self.query('title:(alpha NEAR/4 beta)', limit=0, diagnostics=1, synonyms=False)
+        wider = self.query('title:(alpha NEAR/8 beta)', limit=0, diagnostics=1, synonyms=False)
         self.assertEqual(narrow['diagnostics']['expression']['op'], 'near')
         self.assertIn('NEAR', narrow['diagnostics']['description'])
         self.assertNotEqual(narrow['diagnostics']['description'], wider['diagnostics']['description'])
         filters = [{'field': 'tag', 'term': 'mobile'}, {'field': 'price', 'from': 10, 'to': 20}]
-        filtered = self.query('title:alpha', limit=0, diagnostics=True, synonyms=False,
+        filtered = self.query('title:alpha', limit=0, diagnostics=1, synonyms=False,
                               filters=filters, boost=[{'query': 'title:bonus', 'weight': 2}])
         diagnostic = filtered['diagnostics']
         self.assertIn('FILTER', diagnostic['description'])
@@ -2513,7 +2584,7 @@ class QueryFeatures(unittest.TestCase):
         self.assertEqual(diagnostic['expression']['op'], 'and_maybe')
         self.assertEqual(diagnostic['filters'], filters)
         self.assertNotIn('diagnostics', self.query('title:alpha'))
-        self.assertNotIn('diagnostics', self.query('title:alpha', diagnostics=False))
+        self.assertNotIn('diagnostics', self.query('title:alpha', diagnostics=0))
 
     def test_hit_metadata_percent_and_rank_follow_sort_paging_and_collapse(self):
         documents = [{'id': 'a', 'title': 'alpha', 'price': 3, 'tag': 'group'},
@@ -2574,7 +2645,7 @@ class QueryFeatures(unittest.TestCase):
         synonyms = {f'source{i}': terms[i * 128:(i + 1) * 128] for i in range(32)}
         self.service.request('POST', self.base + '/synonyms', {'synonyms': synonyms}, 202)
         self.wait()
-        result = self.query(' '.join(synonyms), limit=1, diagnostics=True, match_info=True)
+        result = self.query(' '.join(synonyms), limit=1, diagnostics=1, match_info=True)
         self.assertEqual([h['fields']['id'] for h in result['hits']], ['large'])
         self.assertTrue(result['diagnostics']['truncated'])
         self.assertLessEqual(len(result['diagnostics']['terms']), 2048)
@@ -2585,7 +2656,7 @@ class QueryFeatures(unittest.TestCase):
     def test_default_or_keeps_clean_search_log_and_count_only_does_not_repeat(self):
         self.put('only', {'title': 'alpha'})
         self.wait()
-        result = self.query('alpha beta', default_op='or', diagnostics=True, match_info=True)
+        result = self.query('alpha beta', default_op='or', diagnostics=1, match_info=True)
         self.assertEqual([h['fields']['id'] for h in result['hits']], ['only'])
         until = time.monotonic() + 15
         hot = []
@@ -2594,7 +2665,7 @@ class QueryFeatures(unittest.TestCase):
             if hot: break
             time.sleep(.05)
         self.assertEqual(hot, [{'text': 'alpha beta', 'count': 1}])
-        self.query('alpha beta', default_op='or', limit=0, diagnostics=True)
+        self.query('alpha beta', default_op='or', limit=0, diagnostics=1)
         time.sleep(1.2)
         self.assertEqual(self.service.request('POST', self.base + '/hot', {})['items'], hot)
 
@@ -2606,7 +2677,7 @@ class QueryFeatures(unittest.TestCase):
         def run(i):
             fielded = bool(i % 2)
             result = self.query('title:alpha title:beta' if fielded else 'alpha beta',
-                                default_op='or' if fielded else 'and', diagnostics=True, match_info=True)
+                                default_op='or' if fielded else 'and', diagnostics=1, match_info=True)
             return fielded, result
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             results = list(pool.map(run, range(32)))
@@ -2710,6 +2781,8 @@ class Facets(unittest.TestCase):
             self.service.request('POST', self.base + '/documents', docs, 202)
         self.wait()
         self.service.request('POST', self.base + '/search', {'query': 'common', 'limit': 0, 'facets': {'fields': ['price'], 'exact': True}}, 413)
+        parsed = self.query('common', diagnostics=2, facets={'fields': ['price'], 'exact': True})
+        self.assertEqual(set(parsed), {'diagnostics', 'elapsed_ms'})
         default = self.query('common', limit=0, facets={'fields': ['price']})['facets']
         self.assertEqual((default['checked'], default['exact']), (10000, False))
         stats = self.query('common', limit=0, facets={'fields': ['price'], 'budget': 10})['facets']

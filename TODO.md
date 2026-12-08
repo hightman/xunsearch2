@@ -124,7 +124,7 @@
 
 ## 检索、评分与结果
 
-- [x] **搜索结果与原生诊断**：hits 返回 fields、rank（从 1 开始且包含 offset）、weight 和原生 percent；业务主键只在 fields 中按实际名称返回，不输出搜索 hit 的 id/docid。diagnostics=true 返回完整原生 description（最终 Query，含 filters/boost），同时提供字段名还原的 expression/terms；手册与 Swagger 给出顶层参数及 limit=0 示例，明确仍执行匹配计数。
+- [x] **搜索结果与原生诊断**：hits 返回 fields、rank（从 1 开始且包含 offset）、weight 和原生 percent；业务主键只在 fields 中按实际名称返回，不输出搜索 hit 的 id/docid。diagnostics=1 返回完整原生 description（最终 Query，含 filters/boost），同时提供字段名还原的 expression/terms；手册与 Swagger 给出顶层参数及 limit=0 示例，明确仍执行匹配计数。
 
 - [x] **Facets**：1～8 个 sortable 字段分类，默认最多统计 10000 篇并标记完整性，允许显式全量精确；部分计数明确为下界。统计在联合库过滤后、折叠及分页前进行，限制分类数量/内存/返回大小，覆盖更新删除与并发隔离。
 - [x] **Collapse**：按 sortable 字段在联合结果中折叠，每组保留 1～100 篇并参与排序分页；缺失/null 独立，空字符串成组。折叠前后命中估算分开，逐条返回其他同键匹配数量下界，不承诺精确组大小。
@@ -139,6 +139,7 @@
 - [x] **结构化查询组合**：字符串或有界 and/or/xor/and_not/and_maybe/filter/all/none 树，复用字段、分词及同义词；query+boost 限制节点、深度及总字节。日志按正向主叶子顺序净化，排除过滤/负条件/可选加分；与摘要、归档、重建及重置同步。
 - [x] **文档量与仅计数查询**：项目 diagnostics 返回当前联合索引有效文档量；search 支持 limit=0，仅返回匹配统计。查询命中数仍遵循 Xapian 估算与上下界语义，不承诺为精确值。额外统计形式待实际需求明确后评估。
 
+- [x] **仅诊断与耗时**：search 通过 diagnostics=2 只构建并返回诊断，不匹配/计数/记录日志；diagnostics=0 默认正常搜索，1 搜索并附带诊断。仅诊断时结果选项忽略，查询条件仍共用解析和校验。两种模式统一在顶层返回 elapsed_ms，手册与 Swagger 给出三种模式、计时口径和示例。
 - [ ] **邻近语法分组边界**：明确 NEAR/ADJ 与字段分组组合时的可用写法及错误处理；核对 title:xxx NEAR/4 title:(xxx yyy) 退化为普通词和内部字段别名词的情况，不把 HTTP 200 当作语义正确的证明。
 
 ## 搜索日志与搜索辅助

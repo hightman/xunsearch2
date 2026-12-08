@@ -23,6 +23,7 @@ struct SearchOptions {
     bool diagnostics = false, match_info = false;
     std::vector<SortField> sorting;
     std::optional<GeographicSort> geography;
+    static int diagnostic_mode(const json &body);
     SearchOptions(const json &body, const FieldPlan &plan);
     Xapian::Query::op query_operator() const;
     std::unique_ptr<Xapian::KeyMaker> sort_key() const;

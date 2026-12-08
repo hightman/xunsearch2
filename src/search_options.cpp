@@ -2,6 +2,14 @@
 #include <set>
 #include <cmath>
 namespace xs {
+int SearchOptions::diagnostic_mode(const json &body) {
+    if (!body.contains("diagnostics"))
+        return 0;
+    const auto &mode = body["diagnostics"];
+    require(mode.is_number_integer() && mode >= 0 && mode <= 2,
+            "diagnostics must be an integer in 0..2");
+    return mode.get<int>();
+}
 namespace {
 // Adapt the two numeric slots to native composite-key encoding. The temporary
 // document is only a key buffer; no extra business field/value slot is allocated.
@@ -197,7 +205,7 @@ SearchOptions::SearchOptions(const json &body, const FieldPlan &plan) {
         require(body[key].is_boolean(), std::string(key) + " must be boolean");
         return body[key].get<bool>();
     };
-    diagnostics = boolean("diagnostics");
+    diagnostics = diagnostic_mode(body) != 0;
     match_info = boolean("match_info");
     if (!body.contains("sort"))
         return;

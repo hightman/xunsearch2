@@ -307,6 +307,7 @@ GET 项目状态   → 等待 error == "" 且 applied >= 42</code></pre>
 </section>
 <section id="queries"><h2><small>10</small>词项查询、有序值条件与排序</h2>
 <a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a>
+<p>普通搜索响应顶层包含 hits、total、offset、limit 和 <code>elapsed_ms</code>。elapsed_ms 是引擎处理耗时，单位毫秒，可带小数；覆盖参数处理、索引/词典打开、查询构建，以及匹配、文档读取和结果对象构造。不包含 HTTP 接收/鉴权、线程池排队、最终响应序列化和网络传输。它不是客户端完整往返时间。</p>
 <h3 id="search-hits">hits：每条结果的元信息与业务字段</h3>
 <pre><code>{"rank":1,"weight":1.23,"percent":88,
  "fields":{"article_id":"p1","title":"南京市长江大桥"}}</code></pre>
@@ -391,19 +392,28 @@ GET 项目状态   → 等待 error == "" 且 applied >= 42</code></pre>
 <p>距离排序决定结果顺序及 collapse 的代表记录，随后按分页返回。Facets 与 total 仍统计 query/filters 的匹配，距离排序不自动过滤文档。可用现有经纬度数值范围条件限定矩形范围。</p>
 <h3 id="query-diagnostics">默认组合与查询诊断：如何开启</h3>
 <p class="api-row"><a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a></p>
-<p>在<strong>搜索请求 JSON 的顶层</strong>加入 <code>"diagnostics": true</code> 即可开启，默认关闭；不需要另一个接口，也不是 URL 参数。Swagger 中打开上方搜索接口，在请求示例下拉框选择“查看 Xapian 查询描述”，或直接编辑请求正文：</p>
-<pre><code>{"query":"title:alpha","diagnostics":true,"synonyms":false,"limit":0}</code></pre>
+<p>在<strong>搜索请求 JSON 的顶层</strong>通过 <code>diagnostics</code> 选择模式：<code>0</code>（默认）正常搜索且不返回诊断，<code>1</code> 搜索并返回诊断，<code>2</code> 只解析查询；不需要另一个接口，也不是 URL 参数。Swagger 中打开上方搜索接口，在请求示例下拉框选择“仅解析查询”或“检索并查看 Xapian 查询描述”，或直接编辑请求正文：</p>
+<h4>只解析，不执行检索</h4>
+<pre><code>{"query":"title:alpha","diagnostics":2}</code></pre>
+<p><code>diagnostics=2</code> 时只解析查询，不执行检索。仅诊断模式无需 limit=0，返回顶层只有 diagnostics 和 elapsed_ms：</p>
+<pre><code>{"diagnostics":{"default_op":"and","description":"Query(Balpha@1)",
+ "expression":{"op":"term","field":"title","term":"alpha","position":1,"wqf":1},
+ "terms":[{"field":"title","term":"alpha"}],"filters":[],"truncated":false},
+ "elapsed_ms":0.18}</code></pre>
+<p>query、filters、boost、default_op、synonyms、synonym_weight 共用搜索的解析逻辑和校验；limit、offset、sort、sort_mode、weighting、cutoff、collapse、facets、snippets、match_info 等结果选项忽略，不执行，也不校验其值。仍会读取项目字段、生效词典、同义词和必要的索引信息，不进行匹配计数或读取命中文档，不生成搜索日志。未知请求属性仍报错。elapsed_ms 在此模式中表示解析处理耗时。</p>
+<h4>执行检索，并附带诊断</h4>
+<pre><code>{"query":"title:alpha","diagnostics":1,"synonyms":false,"limit":0}</code></pre>
 <pre><code>curl -X POST http://127.0.0.1:8380/api/v1/projects/demo/search \
   -H 'Content-Type: application/json' \
-  -d '{"query":"title:alpha","diagnostics":true,"synonyms":false,"limit":0}'</code></pre>
+  -d '{"query":"title:alpha","diagnostics":1,"synonyms":false,"limit":0}'</code></pre>
 <p><code>limit=0</code> 不返回命中文档，仍执行匹配计数，不是只解析语句；没有命中也会返回诊断。响应的顶层 <code>diagnostics</code> 如下（示例假定 title 的内部前缀为 B）：</p>
-<pre><code>{"hits":[],"total":{"estimated":0,"lower_bound":0,"upper_bound":0},"offset":0,"limit":0,
+<pre><code>{"hits":[],"total":{"estimated":0,"lower_bound":0,"upper_bound":0},"offset":0,"limit":0,"elapsed_ms":0.42,
  "diagnostics":{"default_op":"and","description":"Query(Balpha@1)",
    "expression":{"op":"term","field":"title","term":"alpha","position":1,"wqf":1},
    "terms":[{"field":"title","term":"alpha"}],"filters":[],"truncated":false}}</code></pre>
-<p><strong>description</strong> 是实际交给 Xapian 执行的 <code>Query.get_description()</code> 原始字符串，包含合并后的 filters、boost、位置窗口和倍率；保留原生字段前缀及 value slot，不转换为业务字段名。它用于检查真实解析结果，不是可重新提交的 query，也不是固定版本的序列化格式。不要仅凭 HTTP 200 判断语句含义，应检查邻近语句是否形成 NEAR 节点等实际结构。</p>
-<p>如需同时查看每条命中的实际匹配词，再增加 <code>"match_info": true</code>，并将 limit 设为大于 0。<code>default_op</code> 可独立控制默认组合：</p>
-<pre><code>{"query":"手机 平板","default_op":"or","diagnostics":true,"match_info":true}</code></pre>
+<p><strong>description</strong> 是最终构建的 Xapian <code>Query.get_description()</code> 原始字符串；普通模式用该对象执行检索，仅诊断模式只描述它，包含合并后的 filters、boost、位置窗口和倍率；保留原生字段前缀及 value slot，不转换为业务字段名。它用于检查真实解析结果，不是可重新提交的 query，也不是固定版本的序列化格式。不要仅凭 HTTP 200 判断语句含义，应检查邻近语句是否形成 NEAR 节点等实际结构。</p>
+<p>如需同时查看每条命中的实际匹配词，应使用普通搜索模式（diagnostics=0 或 1），再增加 <code>"match_info": true</code>，并将 limit 设为大于 0。<code>default_op</code> 可独立控制默认组合：</p>
+<pre><code>{"query":"手机 平板","default_op":"or","diagnostics":1,"match_info":true}</code></pre>
 <p>default_op 默认 and；设为 or 时，没有显式连接词的搜索词按 OR 组合。显式 AND/OR/NOT、引号及字段范围仍按查询语法解释，不因默认值改变而失效。此设置不改变 filters 的 AND 组合，也不把布尔语法写入搜索日志。</p>
 <p>diagnostics 默认关闭，开启后返回原始 description、default_op、expression 运算树、按查询位置首次出现去重的 terms，以及单独的 filters。词项保留其字段作用域；使用业务字段名表示字段，主键词保留大小写，无字段词不返回 field。expression/terms 针对合并 filters 之前的查询（含 boost），过滤条件另列；description 则包含最终合并的 filters。terms 包含查询中的同义词扩展、排除分支等，不等于本次命中词，也不是搜索日志净化结果。需要原文的分词主词、跨度和来源时使用 <a href="/docs/api/#/%E8%AF%8D%E5%85%B8/tokenizeText">POST /projects/{project}/tokenize</a>。</p>
 <p>expression 用 op/args 表示布尔、短语、同义词等节点；词项节点另有查询位置 position 和查询内频次 wqf。它用于查看结构，不是可重新提交的查询或完整评分参数序列化，倍率及距离窗口等参数不全部展开。最多 4096 个节点、64 层及 2048 个去重词，达到预算时 truncated=true。此标记只针对 expression/terms；description 不截断，超过整体响应限制时返回错误。</p>

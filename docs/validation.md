@@ -222,10 +222,19 @@ TMPDIR=/work/tmp-ext4 python3 tests/stability.py ./xunsearch2 \
 ## 查询描述与搜索命中元信息
 
 - 普通构建通过 197 项完整 HTTP 回归及 7 项原生/资源检查；停机备份 7 项和生命周期 6 项复核通过。ASan/UBSan 通过 7 项原生/资源检查和 10 项 QueryFeatures 专项。
-- diagnostics=true 时 description 直接调用最终 Query.get_description()，包含外层 filters 与 boost；expression/terms 保持合并外层 filters 前的业务字段名结构。验证原始字段前缀、主键大小写、位置窗口变化、数值范围和加分分支，未开启时不返回 diagnostics。
+- diagnostics=1 时 description 直接调用最终 Query.get_description()，包含外层 filters 与 boost；expression/terms 保持合并外层 filters 前的业务字段名结构。验证原始字段前缀、主键大小写、位置窗口变化、数值范围和加分分支，未开启时不返回 diagnostics。
 - hits 返回 fields、weight、percent、rank，不输出外层业务 id 或内部 docid；主键从 fields 中按实际项目名称读取。覆盖默认 id、自定义 sku/key 及 VNO 255 字段场景。
 - percent 与 match.percent 相同；bool 评分时 weight=0、percent=100。rank 从 1 开始并包含 offset，覆盖字段排序、分页和折叠；limit=0 时 hits 为空。
-- 手册及 Swagger 明确 diagnostics 是搜索请求体顶层布尔开关，并提供请求/响应示例。limit=0 仍执行匹配计数，不作为仅解析接口描述。
+- 手册及 Swagger 明确 diagnostics 是搜索请求体顶层的 0/1/2 模式参数，并提供请求/响应示例。limit=0 仍执行匹配计数，不作为仅解析接口描述。
+
+## 仅诊断模式与耗时
+
+普通构建通过 7 项原生/资源检查，以及 QueryParsing、QueryFeatures、QueryScoring、ResultFeatures、Facets 共 35 项相关 HTTP 回归；ASan/UBSan 通过 7 项原生/资源检查和 15 项查询/分类专项。此前完整 HTTP 基线 197 项结果见上一节，本次未将定向复核称为完整回归。
+
+- diagnostics 严格接受整数 0/1/2，默认 0；0 正常搜索，1 搜索并返回诊断，2 仅诊断。布尔值、字符串、浮点值及越界值均拒绝。仅诊断响应顶层只有 diagnostics 与 elapsed_ms，结果选项即使值不合法也忽略，查询条件仍正常校验。
+- 仅诊断与普通搜索使用相同查询构建、同义词、默认逻辑、filters、boost 和位置检查，返回相同的原生描述与运算树；在构造 Enquire 和调用 get_mset 之前返回。
+- 万级高基数 facets 普通模式触发上限错误，同请求的仅诊断模式成功且不做统计。解析调用不产生热搜计数，正常查询计数仍可生效。
+- elapsed_ms 在两种模式下均位于顶层，为非负毫秒数；计时覆盖引擎处理，排除 HTTP 接收/鉴权、线程池排队、最终响应序列化及网络传输。
 
 ## 本轮验证结果
 

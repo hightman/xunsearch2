@@ -572,7 +572,8 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
                     targets.push_back(handles.back().get());
                     targets.back()->begin_transaction();
                 }
-                const std::int64_t checkpoint = std::stoll(targets.front()->get_metadata("xs.applied"));
+                const std::int64_t checkpoint =
+                    std::stoll(targets.front()->get_metadata("xs.applied"));
                 if (sequence > checkpoint)
                     apply_synonyms(targets, jobs[0]["payload"], current);
                 {
@@ -835,17 +836,28 @@ int publish_index(const fs::path &root, const std::string &project, const std::s
 }
 json search(const fs::path &root, const std::string &project, const json &schema,
             const json &databases, const json &body, std::string *log_text) {
+    const auto started = monotonic_us();
+    auto elapsed_ms = [&] { return static_cast<double>(monotonic_us() - started) / 1000.0; };
     keys(body, {"query", "limit", "offset", "filters", "sort", "synonyms", "synonym_weight",
                 "collapse", "facets", "default_op", "sort_mode", "match_info", "diagnostics",
                 "snippets", "boost", "weighting", "cutoff"});
+    const bool diagnostics_only = SearchOptions::diagnostic_mode(body) == 2;
+    json diagnostic_options;
+    if (diagnostics_only) {
+        diagnostic_options = {{"diagnostics", 2}};
+        if (body.contains("default_op"))
+            diagnostic_options["default_op"] = body["default_op"];
+    }
+    const auto &result_options = diagnostics_only ? diagnostic_options : body;
     SynonymOptions synonyms(body);
     const SearchQuery requested(body);
     auto number = [&](const char *key, int def, int max) {
-        if (!body.contains(key))
+        if (!result_options.contains(key))
             return def;
-        require(body[key].is_number_integer() && body[key] >= 0 && body[key] <= max,
+        require(result_options[key].is_number_integer() && result_options[key] >= 0 &&
+                    result_options[key] <= max,
                 std::string(key) + " out of range");
-        return body[key].get<int>();
+        return result_options[key].get<int>();
     };
     int limit = number("limit", 10, 100), offset = number("offset", 0, 10000);
     IndexView view(root, project, databases);
@@ -858,7 +870,7 @@ json search(const fs::path &root, const std::string &project, const json &schema
     qp.set_database(combined);
     synonyms.configure(qp);
     auto plan = field_plan(schema);
-    const SearchOptions options(body, *plan);
+    const SearchOptions options(result_options, *plan);
     qp.set_default_op(options.query_operator());
     bool custom_mixed = false;
     for (const auto &field : plan->fields)
@@ -883,8 +895,8 @@ json search(const fs::path &root, const std::string &project, const json &schema
     check_positions(query, *plan);
     const auto text_query = query;
     std::unique_ptr<Snippets> snippets;
-    if (body.contains("snippets"))
-        snippets = std::make_unique<Snippets>(body["snippets"], *plan, text_query, qp);
+    if (result_options.contains("snippets"))
+        snippets = std::make_unique<Snippets>(result_options["snippets"], *plan, text_query, qp);
     if (body.contains("filters")) {
         require(body["filters"].is_array() && body["filters"].size() <= 32,
                 "filters must contain at most 32 conditions");
@@ -934,8 +946,35 @@ json search(const fs::path &root, const std::string &project, const json &schema
         }
     }
     std::unique_ptr<FacetCollector> facets;
-    if (body.contains("facets"))
-        facets = std::make_unique<FacetCollector>(body["facets"], *plan);
+    if (result_options.contains("facets"))
+        facets = std::make_unique<FacetCollector>(result_options["facets"], *plan);
+    const Field *collapse_field = nullptr;
+    int collapse_max = 1;
+    if (result_options.contains("collapse")) {
+        const auto &option = result_options["collapse"];
+        keys(option, {"field", "max"});
+        collapse_field = &plan->at(str(option, "field"));
+        require(collapse_field->sortable,
+                "Collapsing requires sortable=true: " + collapse_field->name);
+        if (option.contains("max")) {
+            require(option["max"].is_number_integer() && option["max"] >= 1 && option["max"] <= 100,
+                    "collapse.max must be between 1 and 100");
+            collapse_max = option["max"].get<int>();
+        }
+    }
+    auto diagnostics = [&] {
+        auto result =
+            query_diagnostics(text_query, *plan, options, body.value("filters", json::array()));
+        result["description"] = query.get_description();
+        return result;
+    };
+    if (diagnostics_only) {
+        json response = {{"diagnostics", diagnostics()}, {"elapsed_ms", elapsed_ms()}};
+        if (response.dump().size() > 4 * 1024 * 1024)
+            throw Error(413, "result_too_large",
+                        "Diagnostics exceed 4 MiB; reduce query expansion");
+        return response;
+    }
     auto sort_key = options.sort_key();
     Xapian::Enquire enquire(combined);
     options.configure_scoring(enquire);
@@ -956,21 +995,8 @@ json search(const fs::path &root, const std::string &project, const json &schema
         else
             enquire.set_sort_by_key_then_relevance(sort_key.get(), false);
     }
-    const Field *collapse_field = nullptr;
-    int collapse_max = 1;
-    if (body.contains("collapse")) {
-        const auto &option = body["collapse"];
-        keys(option, {"field", "max"});
-        collapse_field = &plan->at(str(option, "field"));
-        require(collapse_field->sortable,
-                "Collapsing requires sortable=true: " + collapse_field->name);
-        if (option.contains("max")) {
-            require(option["max"].is_number_integer() && option["max"] >= 1 && option["max"] <= 100,
-                    "collapse.max must be between 1 and 100");
-            collapse_max = option["max"].get<int>();
-        }
+    if (collapse_field)
         enquire.set_collapse_key(collapse_field->vno, collapse_max);
-    }
     enquire.set_query(query);
     auto matches = enquire.get_mset(
         offset, limit,
@@ -1065,11 +1091,8 @@ json search(const fs::path &root, const std::string &project, const json &schema
                                {{"estimated", matches.get_uncollapsed_matches_estimated()},
                                 {"lower_bound", matches.get_uncollapsed_matches_lower_bound()},
                                 {"upper_bound", matches.get_uncollapsed_matches_upper_bound()}}}};
-    if (options.diagnostics) {
-        result["diagnostics"] =
-            query_diagnostics(text_query, *plan, options, body.value("filters", json::array()));
-        result["diagnostics"]["description"] = query.get_description();
-    }
+    if (options.diagnostics)
+        result["diagnostics"] = diagnostics();
     if (facets) {
         result["facets"] = facets->result(facet_matches ? *facet_matches : matches);
         if (pre_cutoff_facets)
@@ -1079,6 +1102,7 @@ json search(const fs::path &root, const std::string &project, const json &schema
         result["geo"] = options.geography->configuration;
         result["geo"]["unit"] = "m";
     }
+    result["elapsed_ms"] = elapsed_ms();
     if (facets || options.diagnostics || options.match_info || options.geography || snippets) {
         if (result.dump().size() > 4 * 1024 * 1024)
             throw Error(413, "result_too_large",

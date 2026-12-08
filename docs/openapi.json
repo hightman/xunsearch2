@@ -358,7 +358,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Success",
+            "description": "正常搜索返回 hits、total、offset、limit、elapsed_ms；diagnostics=1 时额外返回 diagnostics。diagnostics=2 时，仅返回 diagnostics 和顶层 elapsed_ms。",
             "content": {
               "application/json": {
                 "schema": {
@@ -480,18 +480,20 @@
                       ],
                       "additionalProperties": false,
                       "description": "仅使用 geo 排序时返回，包括 limit=0；回显字段、原点及距离单位。"
+                    },
+                    "elapsed_ms": {
+                      "type": "number",
+                      "minimum": 0,
+                      "description": "引擎处理耗时，毫秒，可有小数；包括参数处理、打开索引/词典、构建 Query，以及正常搜索的匹配、文档读取和结果对象构造。仅诊断模式是解析处理耗时。不含 HTTP 接收/鉴权、线程池排队、最终响应序列化及网络传输。"
                     }
                   },
                   "required": [
-                    "hits",
-                    "total",
-                    "offset",
-                    "limit"
+                    "elapsed_ms"
                   ]
                 },
                 "examples": {
                   "diagnostics": {
-                    "summary": "diagnostics=true、limit=0 且无匹配文档",
+                    "summary": "diagnostics=1、limit=0 且无匹配文档",
                     "description": "示例假定 title 的内部前缀为 B；实际以项目配置为准。",
                     "value": {
                       "hits": [],
@@ -520,7 +522,8 @@
                         ],
                         "filters": [],
                         "truncated": false
-                      }
+                      },
+                      "elapsed_ms": 0.42
                     }
                   },
                   "hits": {
@@ -544,7 +547,33 @@
                         "upper_bound": 1
                       },
                       "offset": 0,
-                      "limit": 10
+                      "limit": 10,
+                      "elapsed_ms": 0.42
+                    }
+                  },
+                  "only_diagnostics": {
+                    "summary": "仅诊断响应",
+                    "value": {
+                      "diagnostics": {
+                        "default_op": "and",
+                        "description": "Query(Balpha@1)",
+                        "expression": {
+                          "op": "term",
+                          "term": "alpha",
+                          "field": "title",
+                          "position": 1,
+                          "wqf": 1
+                        },
+                        "terms": [
+                          {
+                            "term": "alpha",
+                            "field": "title"
+                          }
+                        ],
+                        "filters": [],
+                        "truncated": false
+                      },
+                      "elapsed_ms": 0.18
                     }
                   }
                 }
@@ -632,13 +661,21 @@
                   }
                 },
                 "diagnostics": {
-                  "summary": "查看 Xapian 查询描述",
-                  "description": "将 diagnostics 放在请求 JSON 顶层并设为 true；limit=0 隐藏命中文档，响应 diagnostics.description 为原生 Query(...)。示例不要求已有命中。",
+                  "summary": "检索并查看 Xapian 查询描述",
+                  "description": "将 diagnostics 放在请求 JSON 顶层并设为 1；limit=0 隐藏命中文档，响应 diagnostics.description 为原生 Query(...)。示例不要求已有命中。",
                   "value": {
                     "query": "title:alpha",
-                    "diagnostics": true,
+                    "diagnostics": 1,
                     "synonyms": false,
                     "limit": 0
+                  }
+                },
+                "only_diagnostics": {
+                  "summary": "仅解析查询（不执行检索）",
+                  "description": "设置 diagnostics=2。复用 search 的查询条件；其他结果选项忽略，无需 limit=0。",
+                  "value": {
+                    "query": "title:alpha",
+                    "diagnostics": 2
                   }
                 }
               }
@@ -649,7 +686,7 @@
           "检索"
         ],
         "operationId": "searchProject",
-        "description": "**调试搜索语句：在请求体顶层加入 `\"diagnostics\": true`，响应的 `diagnostics.description` 返回原始 Xapian `Query(...)` 描述。可同时设 `\"limit\": 0` 不返回命中文档。** 在请求示例下拉框选择“查看 Xapian 查询描述”，或直接编辑 JSON。默认不返回诊断；此选项仍执行查询，并非仅解析接口。说明见 [查询诊断](/docs/#query-diagnostics)。\n\n成功有命中的首页且 limit>0 时自动记录净化搜索字；limit=0、翻页、空查询及仅字段条件不计次。日志异步写入，不增加搜索接口的持久化等待。 可通过 collapse 按 sortable 字段分组保留代表结果。启用时 total 是折叠后数量估算，collapse.uncollapsed_total 是折叠前估算；每条命中的 collapse.others_lower_bound 是同键其他匹配的下界，不是精确组大小。 facets 支持字段分类，最多 8 个 sortable 字段；默认预算 10000 文档，显式 exact=true 全量计数。合计最多 10000 个不同字段值、8 MiB 分类值，超限返回 413/facets_too_large。"
+        "description": "**仅解析查询：设置 `\"diagnostics\": 2`，只返回 `diagnostics` 与顶层 `elapsed_ms`，不执行匹配或计数。** 请求示例下拉框可选择“仅解析查询”。\n\n**检索并查看诊断：仅设置 `\"diagnostics\": 1`，仍执行检索；`limit: 0` 只是不返回文档。** 说明见 [查询诊断](/docs/#query-diagnostics)。\n\n成功有命中的首页且 limit>0 时自动记录净化搜索字；limit=0、翻页、空查询及仅字段条件不计次。日志异步写入，不增加搜索接口的持久化等待。 可通过 collapse 按 sortable 字段分组保留代表结果。启用时 total 是折叠后数量估算，collapse.uncollapsed_total 是折叠前估算；每条命中的 collapse.others_lower_bound 是同键其他匹配的下界，不是精确组大小。 facets 支持字段分类，最多 8 个 sortable 字段；默认预算 10000 文档，显式 exact=true 全量计数。合计最多 10000 个不同字段值、8 MiB 分类值，超限返回 413/facets_too_large。"
       }
     },
     "/api/v1/projects/{project}/status": {
@@ -2964,9 +3001,14 @@
             "description": "每条命中增加 match：包含与顶层 percent 相同的百分比、业务字段名还原后的实际匹配词及 truncated，最多 256 项。常规 percent/rank/weight 不依赖此开关。百分比不是概率。"
           },
           "diagnostics": {
-            "type": "boolean",
-            "default": false,
-            "description": "在搜索请求 JSON 顶层设置 diagnostics=true 开启（默认 false），响应增加 diagnostics：description 为实际执行的 Xapian Query.get_description() 原始字符串，含 filters 和 boost；expression/terms 为字段名还原后的查询结构和词项，filters 单独列出。设 limit=0 可不返回命中文档，但仍执行匹配计数。完整示例见 /docs/#query-diagnostics。"
+            "type": "integer",
+            "enum": [
+              0,
+              1,
+              2
+            ],
+            "default": 0,
+            "description": "诊断模式：0（默认）正常搜索，不返回诊断；1 执行搜索并返回 diagnostics；2 只解析查询，响应仅包含 diagnostics 和顶层 elapsed_ms，不匹配、计数或记录日志。模式 2 使用 query/filters/boost/default_op/synonyms/synonym_weight，忽略其他已知结果选项且不校验其值。limit=0 仍执行匹配计数。完整示例见 /docs/#query-diagnostics。"
           },
           "snippets": {
             "$ref": "#/components/schemas/SnippetOptions"
@@ -4150,7 +4192,7 @@
         "properties": {
           "description": {
             "type": "string",
-            "description": "实际交给 Xapian Enquire 的 Query.get_description() 完整原始输出，包含字段原生前缀、value slot、位置窗口、评分倍率、boost 和 filters；不还原业务字段名，不是可回传 query 的序列化格式。此字符串不截断；truncated 只表示 expression/terms 被截断，响应整体超过 4 MiB 返回 413/result_too_large。",
+            "description": "最终构建的 Query.get_description() 完整原始输出；普通模式交给 Xapian Enquire 检索，仅诊断模式只描述它，包含字段原生前缀、value slot、位置窗口、评分倍率、boost 和 filters；不还原业务字段名，不是可回传 query 的序列化格式。此字符串不截断；truncated 只表示 expression/terms 被截断，响应整体超过 4 MiB 返回 413/result_too_large。",
             "example": "Query(Balpha@1)"
           },
           "default_op": {
@@ -4182,7 +4224,7 @@
             "description": "仅表示 expression 或 terms 达到诊断预算，不代表 description 被截断。"
           }
         },
-        "description": "仅在 POST 搜索请求体中设置 diagnostics=true 时返回。description 是包含 filters 的最终原生查询；expression/terms 针对合并 filters 前的查询，含 boost，使用业务字段名。所有诊断信息受搜索响应整体 4 MiB 限制。",
+        "description": "搜索请求 diagnostics=1 或 2 时返回；普通模式中随搜索结果返回，仅诊断模式 diagnostics=2 时不执行匹配。description 是含 filters 的最终原生 Query，expression/terms 是合并 filters 前含 boost 的结构。所有诊断受 4 MiB 响应限制。",
         "required": [
           "default_op",
           "description",
