@@ -375,14 +375,24 @@
                       "items": {
                         "type": "object",
                         "properties": {
-                          "id": {
-                            "type": "string"
+                          "rank": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "最终排序及折叠后的全局结果序号，从 1 开始，包含 offset；offset=20 的首条 rank=21。与业务主键无关。"
+                          },
+                          "percent": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 100,
+                            "description": "Xapian MSetIterator.get_percent() 的匹配百分比，不是概率或词项覆盖率，不保证首条为 100；与字段 weight 独立。即使 match_info=false 也返回。"
                           },
                           "weight": {
-                            "type": "number"
+                            "type": "number",
+                            "description": "Xapian MSetIterator.get_weight() 的相关性分值，无固定上限；受评分方案、词频及查询加权等影响，仅适合同一查询和方案下比较，不是百分比。字段优先排序时不保证按此值递减。"
                           },
                           "fields": {
-                            "type": "object"
+                            "type": "object",
+                            "description": "按项目定义返回原始业务字段，主键使用项目实际声明的名称（如 sku/article_id/id）。业务主键从此处读取。"
                           },
                           "match": {
                             "$ref": "#/components/schemas/MatchInfo"
@@ -408,7 +418,14 @@
                             },
                             "description": "仅请求 snippets 时返回，按业务字段名映射；缺失/null 原值省略，空字符串返回空摘要。"
                           }
-                        }
+                        },
+                        "required": [
+                          "rank",
+                          "weight",
+                          "percent",
+                          "fields"
+                        ],
+                        "description": "每篇命中均返回结果元信息和 fields；业务主键包含在 fields 中。"
                       }
                     },
                     "total": {
@@ -471,6 +488,65 @@
                     "offset",
                     "limit"
                   ]
+                },
+                "examples": {
+                  "diagnostics": {
+                    "summary": "diagnostics=true、limit=0 且无匹配文档",
+                    "description": "示例假定 title 的内部前缀为 B；实际以项目配置为准。",
+                    "value": {
+                      "hits": [],
+                      "total": {
+                        "estimated": 0,
+                        "lower_bound": 0,
+                        "upper_bound": 0
+                      },
+                      "offset": 0,
+                      "limit": 0,
+                      "diagnostics": {
+                        "default_op": "and",
+                        "description": "Query(Balpha@1)",
+                        "expression": {
+                          "op": "term",
+                          "term": "alpha",
+                          "field": "title",
+                          "position": 1,
+                          "wqf": 1
+                        },
+                        "terms": [
+                          {
+                            "term": "alpha",
+                            "field": "title"
+                          }
+                        ],
+                        "filters": [],
+                        "truncated": false
+                      }
+                    }
+                  },
+                  "hits": {
+                    "summary": "普通命中与结果元信息",
+                    "description": "业务主键名由项目定义；此例为 article_id。分值和百分比仅为展示格式的示意值。",
+                    "value": {
+                      "hits": [
+                        {
+                          "rank": 1,
+                          "weight": 1.23,
+                          "percent": 88,
+                          "fields": {
+                            "article_id": "p1",
+                            "title": "南京市长江大桥"
+                          }
+                        }
+                      ],
+                      "total": {
+                        "estimated": 1,
+                        "lower_bound": 1,
+                        "upper_bound": 1
+                      },
+                      "offset": 0,
+                      "limit": 10
+                    }
+                  }
                 }
               }
             }
@@ -554,6 +630,16 @@
                       }
                     ]
                   }
+                },
+                "diagnostics": {
+                  "summary": "查看 Xapian 查询描述",
+                  "description": "将 diagnostics 放在请求 JSON 顶层并设为 true；limit=0 隐藏命中文档，响应 diagnostics.description 为原生 Query(...)。示例不要求已有命中。",
+                  "value": {
+                    "query": "title:alpha",
+                    "diagnostics": true,
+                    "synonyms": false,
+                    "limit": 0
+                  }
                 }
               }
             }
@@ -563,7 +649,7 @@
           "检索"
         ],
         "operationId": "searchProject",
-        "description": " 成功有命中的首页且 limit>0 时自动记录净化搜索字；limit=0、翻页、空查询及仅字段条件不计次。日志异步写入，不增加搜索接口的持久化等待。 可通过 collapse 按 sortable 字段分组保留代表结果。启用时 total 是折叠后数量估算，collapse.uncollapsed_total 是折叠前估算；每条命中的 collapse.others_lower_bound 是同键其他匹配的下界，不是精确组大小。 facets 支持字段分类，最多 8 个 sortable 字段；默认预算 10000 文档，显式 exact=true 全量计数。合计最多 10000 个不同字段值、8 MiB 分类值，超限返回 413/facets_too_large。"
+        "description": "**调试搜索语句：在请求体顶层加入 `\"diagnostics\": true`，响应的 `diagnostics.description` 返回原始 Xapian `Query(...)` 描述。可同时设 `\"limit\": 0` 不返回命中文档。** 在请求示例下拉框选择“查看 Xapian 查询描述”，或直接编辑 JSON。默认不返回诊断；此选项仍执行查询，并非仅解析接口。说明见 [查询诊断](/docs/#query-diagnostics)。\n\n成功有命中的首页且 limit>0 时自动记录净化搜索字；limit=0、翻页、空查询及仅字段条件不计次。日志异步写入，不增加搜索接口的持久化等待。 可通过 collapse 按 sortable 字段分组保留代表结果。启用时 total 是折叠后数量估算，collapse.uncollapsed_total 是折叠前估算；每条命中的 collapse.others_lower_bound 是同键其他匹配的下界，不是精确组大小。 facets 支持字段分类，最多 8 个 sortable 字段；默认预算 10000 文档，显式 exact=true 全量计数。合计最多 10000 个不同字段值、8 MiB 分类值，超限返回 413/facets_too_large。"
       }
     },
     "/api/v1/projects/{project}/status": {
@@ -2875,12 +2961,12 @@
           "match_info": {
             "type": "boolean",
             "default": false,
-            "description": "每条命中返回 match.percent、业务字段名还原后的实际匹配词及 truncated，最多 256 项。百分比不是概率。"
+            "description": "每条命中增加 match：包含与顶层 percent 相同的百分比、业务字段名还原后的实际匹配词及 truncated，最多 256 项。常规 percent/rank/weight 不依赖此开关。百分比不是概率。"
           },
           "diagnostics": {
             "type": "boolean",
             "default": false,
-            "description": "返回查询运算结构、查询词及过滤条件；恢复业务字段名，最多 4096 节点、64 层和 2048 词项。"
+            "description": "在搜索请求 JSON 顶层设置 diagnostics=true 开启（默认 false），响应增加 diagnostics：description 为实际执行的 Xapian Query.get_description() 原始字符串，含 filters 和 boost；expression/terms 为字段名还原后的查询结构和词项，filters 单独列出。设 limit=0 可不返回命中文档，但仍执行匹配计数。完整示例见 /docs/#query-diagnostics。"
           },
           "snippets": {
             "$ref": "#/components/schemas/SnippetOptions"
@@ -4062,6 +4148,11 @@
       "QueryDiagnostics": {
         "type": "object",
         "properties": {
+          "description": {
+            "type": "string",
+            "description": "实际交给 Xapian Enquire 的 Query.get_description() 完整原始输出，包含字段原生前缀、value slot、位置窗口、评分倍率、boost 和 filters；不还原业务字段名，不是可回传 query 的序列化格式。此字符串不截断；truncated 只表示 expression/terms 被截断，响应整体超过 4 MiB 返回 413/result_too_large。",
+            "example": "Query(Balpha@1)"
+          },
           "default_op": {
             "type": "string",
             "enum": [
@@ -4087,9 +4178,19 @@
             }
           },
           "truncated": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "仅表示 expression 或 terms 达到诊断预算，不代表 description 被截断。"
           }
-        }
+        },
+        "description": "仅在 POST 搜索请求体中设置 diagnostics=true 时返回。description 是包含 filters 的最终原生查询；expression/terms 针对合并 filters 前的查询，含 boost，使用业务字段名。所有诊断信息受搜索响应整体 4 MiB 限制。",
+        "required": [
+          "default_op",
+          "description",
+          "expression",
+          "terms",
+          "filters",
+          "truncated"
+        ]
       },
       "CountEstimate": {
         "type": "object",

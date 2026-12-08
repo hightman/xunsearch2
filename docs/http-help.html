@@ -148,7 +148,7 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <pre><code>curl -X POST http://127.0.0.1:8380/api/v1/projects/catalog/search \
   -H 'Content-Type: application/json' \
   -d '{"query":"南京大桥","filters":[{"field":"category","term":"travel"}],"limit":10}'</code></pre>
-<p>导入完成后应命中 p1。hits 中返回 id、weight、fields；这里顶层 id 是统一响应元信息，fields.article_id 才是项目声明的业务主键名。写入不要求重复提供 id。</p></div>
+<p>导入完成后应命中 p1。hits 中每篇返回 rank、weight、percent 和 fields；本例的业务主键是 fields.article_id。</p></div>
 <div class="step"><h3>第五步：读取文档与字段配置</h3><a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/getDocument">GET /projects/{project}/documents/{id}</a><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/getProject">GET /projects/{project}</a>
 <pre><code>curl http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code></pre>
 <p>返回已提交的非 null 业务原值。_index 的补充内容不作为原值返回。不存在、已删除或尚未导入的文档返回 404。</p></div></section>
@@ -207,7 +207,7 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <p>GET 项目的 fields 返回 name/type 及偏离默认值的配置。只读 vno 始终返回；适用时返回 prefix，不适用时省略。它们便于诊断，由服务生成，不需要调用方配置。完整响应可以原样 PUT 回同一项目；其余未知属性仍会报错。id 只接受 name/type；numeric 只接受 name/type/sortable。</p>
 <p>项目最多 256 个字段（含主键）；参与默认检索的字段最多使用 16 种不同 tokenizer 配置。字段编号和词项编码的技术说明见<a href="#index-fields">服务端架构</a>。</p>
 <h3 id="id-field">主键字段可以叫 article_id、sku 等</h3>
-<p>主键是 schema 首个 type=id 业务字段，不要求名为 id。POST 每篇必须提供它；PUT 正文可省略该字段，由 URL 主键值补入，填写则必须完全一致。主键区分大小写，"P1" 与 "p1" 是不同文档。当前结果顶层 id 仍是统一元信息，fields 中按业务名称返回。</p>
+<p>主键是 schema 首个 type=id 业务字段，不要求名为 id。POST 每篇必须提供它；PUT 正文可省略该字段，由 URL 主键值补入，填写则必须完全一致。主键区分大小写，"P1" 与 "p1" 是不同文档。搜索结果在 fields 中按实际业务名称返回主键，如 fields.sku；使用该值读取或删除文档。</p>
 <h3>位置与评分分别控制</h3>
 <p>index_pos=false 失去相应短语/NEAR 条件能力，但仍可评分；weight=0 不评分，但不自动清除位置。有位置的默认分词字段可用引号短语和 NEAR/ADJ 语法；无位置时相应位置条件返回 400，不静默当成普通 AND。规则分词的引号字段输入用于保留完整参数交给 tokenizer，不会把引号自动变成原文短语。</p>
 <p><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/getProject">GET /projects/{project}</a><a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a></p></section>
@@ -307,6 +307,17 @@ GET 项目状态   → 等待 error == "" 且 applied >= 42</code></pre>
 </section>
 <section id="queries"><h2><small>10</small>词项查询、有序值条件与排序</h2>
 <a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a>
+<h3 id="search-hits">hits：每条结果的元信息与业务字段</h3>
+<pre><code>{"rank":1,"weight":1.23,"percent":88,
+ "fields":{"article_id":"p1","title":"南京市长江大桥"}}</code></pre>
+<p>每篇命中均返回以下四项；业务主键使用项目实际声明的名称，包含在 fields 中，本例为 fields.article_id。数值仅示意返回格式。</p>
+<div class="table-wrap"><table><thead><tr><th>字段</th><th>含义</th></tr></thead><tbody>
+<tr><td>fields</td><td>原始业务字段，包括项目定义的主键；如 fields.sku、fields.article_id 或 fields.id。</td></tr>
+<tr><td>weight</td><td>Xapian 的相关性分值，浮点数，无固定上限；受评分方案、字段权重、词频、文档长度及查询加权等影响。用于同一次查询和评分方案内的相关性比较，不是百分比；按业务字段或距离优先排序时不保证递减。</td></tr>
+<tr><td>percent</td><td>Xapian 返回的 0～100 匹配百分比，不是匹配概率，也不是命中词数量占比，不保证首条为 100。weighting=bool 时 weight=0、percent=100。</td></tr>
+<tr><td>rank</td><td>本次最终排序、折叠后的结果序号，从 1 开始，包含分页 offset；offset=20 时第一条 rank=21。它不是业务主键。</td></tr>
+</tbody></table></div>
+<p>这些元信息不依赖 diagnostics 或 match_info；match_info 另行增加实际命中词，match.percent 与顶层 percent 相同。count-only（limit=0）时 hits 为空。</p>
 <h3>query：默认全文或字段词项</h3>
 <pre><code>{"query":"南京大桥"}
 {"query":"title:南京"}
@@ -378,14 +389,26 @@ GET 项目状态   → 等待 error == "" 且 applied >= 42</code></pre>
 ],"sort_mode":"fields"}</code></pre>
 <p>启用时，响应顶层 geo 回显配置并包含 unit="m"；每条有效坐标命中增加 distance，原始 fields 保持原值。无有效坐标的命中省略 distance，不返回 null。浮点计算的近似相等不保证精确相等；后续字段只在前序排序值真正相等时参与比较。未启用 geo 不增加距离计算和响应项，limit=0 仅回显配置。</p>
 <p>距离排序决定结果顺序及 collapse 的代表记录，随后按分页返回。Facets 与 total 仍统计 query/filters 的匹配，距离排序不自动过滤文档。可用现有经纬度数值范围条件限定矩形范围。</p>
-<h3>默认组合与查询诊断</h3>
+<h3 id="query-diagnostics">默认组合与查询诊断：如何开启</h3>
 <p class="api-row"><a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a></p>
+<p>在<strong>搜索请求 JSON 的顶层</strong>加入 <code>"diagnostics": true</code> 即可开启，默认关闭；不需要另一个接口，也不是 URL 参数。Swagger 中打开上方搜索接口，在请求示例下拉框选择“查看 Xapian 查询描述”，或直接编辑请求正文：</p>
+<pre><code>{"query":"title:alpha","diagnostics":true,"synonyms":false,"limit":0}</code></pre>
+<pre><code>curl -X POST http://127.0.0.1:8380/api/v1/projects/demo/search \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"title:alpha","diagnostics":true,"synonyms":false,"limit":0}'</code></pre>
+<p><code>limit=0</code> 不返回命中文档，仍执行匹配计数，不是只解析语句；没有命中也会返回诊断。响应的顶层 <code>diagnostics</code> 如下（示例假定 title 的内部前缀为 B）：</p>
+<pre><code>{"hits":[],"total":{"estimated":0,"lower_bound":0,"upper_bound":0},"offset":0,"limit":0,
+ "diagnostics":{"default_op":"and","description":"Query(Balpha@1)",
+   "expression":{"op":"term","field":"title","term":"alpha","position":1,"wqf":1},
+   "terms":[{"field":"title","term":"alpha"}],"filters":[],"truncated":false}}</code></pre>
+<p><strong>description</strong> 是实际交给 Xapian 执行的 <code>Query.get_description()</code> 原始字符串，包含合并后的 filters、boost、位置窗口和倍率；保留原生字段前缀及 value slot，不转换为业务字段名。它用于检查真实解析结果，不是可重新提交的 query，也不是固定版本的序列化格式。不要仅凭 HTTP 200 判断语句含义，应检查邻近语句是否形成 NEAR 节点等实际结构。</p>
+<p>如需同时查看每条命中的实际匹配词，再增加 <code>"match_info": true</code>，并将 limit 设为大于 0。<code>default_op</code> 可独立控制默认组合：</p>
 <pre><code>{"query":"手机 平板","default_op":"or","diagnostics":true,"match_info":true}</code></pre>
 <p>default_op 默认 and；设为 or 时，没有显式连接词的搜索词按 OR 组合。显式 AND/OR/NOT、引号及字段范围仍按查询语法解释，不因默认值改变而失效。此设置不改变 filters 的 AND 组合，也不把布尔语法写入搜索日志。</p>
-<p>diagnostics 默认关闭，开启后返回 default_op、expression 运算树、按查询位置首次出现去重的 terms，以及单独的 filters。词项保留其字段作用域；使用业务字段名表示字段，主键词保留大小写，无字段词不返回 field。诊断针对过滤之前的查询树，过滤条件另列；terms 包含查询中的同义词扩展、排除分支等，不等于本次命中词，也不是搜索日志净化结果。需要原文的分词主词、跨度和来源时使用 <a href="/docs/api/#/%E8%AF%8D%E5%85%B8/tokenizeText">POST /projects/{project}/tokenize</a>。</p>
-<p>expression 用 op/args 表示布尔、短语、同义词等节点；词项节点另有查询位置 position 和查询内频次 wqf。它用于查看结构，不是可重新提交的查询或完整评分参数序列化，倍率及距离窗口等参数不全部展开。最多 4096 个节点、64 层及 2048 个去重词，达到预算时 truncated=true。</p>
+<p>diagnostics 默认关闭，开启后返回原始 description、default_op、expression 运算树、按查询位置首次出现去重的 terms，以及单独的 filters。词项保留其字段作用域；使用业务字段名表示字段，主键词保留大小写，无字段词不返回 field。expression/terms 针对合并 filters 之前的查询（含 boost），过滤条件另列；description 则包含最终合并的 filters。terms 包含查询中的同义词扩展、排除分支等，不等于本次命中词，也不是搜索日志净化结果。需要原文的分词主词、跨度和来源时使用 <a href="/docs/api/#/%E8%AF%8D%E5%85%B8/tokenizeText">POST /projects/{project}/tokenize</a>。</p>
+<p>expression 用 op/args 表示布尔、短语、同义词等节点；词项节点另有查询位置 position 和查询内频次 wqf。它用于查看结构，不是可重新提交的查询或完整评分参数序列化，倍率及距离窗口等参数不全部展开。最多 4096 个节点、64 层及 2048 个去重词，达到预算时 truncated=true。此标记只针对 expression/terms；description 不截断，超过整体响应限制时返回错误。</p>
 <p>match_info 默认关闭，开启后每条命中增加 match：percent 是 0～100 的匹配百分比，与相关性权重有关，不能解释为概率或保证首条总为 100；terms 仅列查询中确实出现在该文档中的词，可包含同义词目标和过滤词。每条最多 256 项，truncated 表示是否省略余项。该信息不提供词在原文中的位置或高亮片段。可与字段排序、collapse 及 facets 一起使用，关闭时不增加这些逐条开销。</p>
-<p>diagnostics 和 match_info 都受整体 4 MiB 响应限制；超出时减少返回篇数或关闭额外信息。limit=0 可查看查询诊断，纯计数请求仍不记搜索日志。</p>
+<p>diagnostics 和 match_info 都受整体 4 MiB 响应限制；超出返回 413/result_too_large，可减少查询展开规模、返回篇数或关闭额外信息。limit=0 可查看查询诊断，纯计数请求仍不记搜索日志。</p>
 <h3 id="snippets">纯文本摘要与命中范围</h3>
 <p class="api-row"><a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a></p>
 <pre><code>{"query":"南京","snippets":{"fields":["title","body"],"length":200}}</code></pre>

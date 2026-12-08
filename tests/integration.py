@@ -185,7 +185,7 @@ class Integration(unittest.TestCase):
             reply = self.service.request('PUT', self.base, body)
             self.assertEqual(reply['result'], 'unchanged')
             self.assertEqual(reply['revision'], snapshot['revision'])
-            self.assertEqual(self.query()['hits'][0]['id'], 'old')
+            self.assertEqual(self.query()['hits'][0]['fields']['id'], 'old')
         fields[0]['vno'] = 200
         fields[0]['prefix'] = 'forged'
         self.assertEqual(self.service.request('PUT', self.base, {'fields': fields})['result'], 'unchanged')
@@ -204,7 +204,7 @@ class Integration(unittest.TestCase):
         self.put('new', {'title': '新的数据', 'added': '新的字段'})
         self.wait()
         self.assertEqual(self.service.request('PUT', self.base, {'fields': fields})['result'], 'unchanged')
-        self.assertEqual([h['id'] for h in self.query()['hits']], ['new'])
+        self.assertEqual([h['fields']['id'] for h in self.query()['hits']], ['new'])
         # Actual changes to labels, weights, ordering and field membership reset.
         for change in ('weight', 'order', 'remove', 'alias'):
             current = self.service.request('GET', self.base)['fields']
@@ -250,7 +250,7 @@ class Integration(unittest.TestCase):
             db.rollback()
         after = self.service.request('GET', self.base)
         self.assertEqual(after, before)
-        self.assertEqual([hit['id'] for hit in self.query()['hits']], ['kept'])
+        self.assertEqual([hit['fields']['id'] for hit in self.query()['hits']], ['kept'])
         reply = self.service.request('PUT', self.base, {'fields': fields})
         self.assertEqual(reply['result'], 'reset')
         self.assertEqual(self.query()['hits'], [])
@@ -409,7 +409,7 @@ class Integration(unittest.TestCase):
             self.service = Service(self.temp.name)
             self.service.request('POST', self.base + '/search', {'query': ''}, 503)
         self.wait()
-        self.assertEqual([h['id'] for h in self.query()['hits']], ['same'])
+        self.assertEqual([h['fields']['id'] for h in self.query()['hits']], ['same'])
         self.assertEqual(self.query()['hits'][0]['fields']['title'], '恢复后的新记录')
         self.assertFalse((project / 'db.pending').exists())
         self.assertEqual(self.query('旧记录')['hits'], [])
@@ -441,7 +441,7 @@ class Integration(unittest.TestCase):
         with (project / 'db.import.lock').open('r+b') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             self.service = Service(self.temp.name)
-            self.assertEqual([h['id'] for h in self.query()['hits']], ['old'])
+            self.assertEqual([h['fields']['id'] for h in self.query()['hits']], ['old'])
         self.wait(mode='normal')
         self.assertEqual(self.query()['hits'], [])
         self.assertTrue((project / 'db/iamglass').exists())
@@ -483,7 +483,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(result['status'], 409)
         self.put('fresh', {'title': 'after reset'})
         self.wait()
-        self.assertEqual([hit['id'] for hit in self.query()['hits']], ['fresh'])
+        self.assertEqual([hit['fields']['id'] for hit in self.query()['hits']], ['fresh'])
 
     def test_chunked_and_partial_header_requests_keep_their_original_boundary(self):
         for chunked, first_byte in ((True, False), (False, True)):
@@ -501,7 +501,7 @@ class Integration(unittest.TestCase):
         self.service.request('POST', other + '/rebuild', {'action': 'reset'})
         self.finish_partial(channel, tail, 202)
         self.wait()
-        self.assertEqual([hit['id'] for hit in self.query()['hits']], ['kept'])
+        self.assertEqual([hit['fields']['id'] for hit in self.query()['hits']], ['kept'])
 
     def test_buffered_pipeline_keeps_the_original_admission_boundary(self):
         body = json.dumps({'id': 'pipelined', 'title': 'old input'}).encode()
@@ -532,12 +532,12 @@ class Integration(unittest.TestCase):
         response = connection.getresponse(); response.read()
         self.assertEqual(response.status, 200)
         self.wait()
-        self.assertEqual([hit['id'] for hit in self.query()['hits']], ['fresh'])
+        self.assertEqual([hit['fields']['id'] for hit in self.query()['hits']], ['fresh'])
 
     def test_chinese_fields_reset_and_storage(self):
         self.put("1", {"title": "南京市长江大桥", "body": "中文全文检索", "tag": "Travel", "price": 20})
         self.wait()
-        self.assertEqual([h["id"] for h in self.query("南京大桥")["hits"]], ["1"])
+        self.assertEqual([h['fields']['id'] for h in self.query("南京大桥")["hits"]], ["1"])
         self.assertEqual(len(self.query('"南京大桥"')["hits"]), 1)
         self.assertEqual(len(self.query("title:南京大桥")["hits"]), 1)
         before = self.service.request("GET", self.base)
@@ -564,19 +564,19 @@ class Integration(unittest.TestCase):
         ])
         self.seed_internal("trace_test", [{"id": "logged", "title": "共同关键词", "tag": "mixed", "price": 0}], role="log")
         result = self.query("共同", filters=[{"field": "tag", "term": "mixed"}], sort={"field": "price", "order": "asc"})
-        self.assertEqual([h["id"] for h in result["hits"]], ["archived", "same"])
+        self.assertEqual([h['fields']['id'] for h in result["hits"]], ["archived", "same"])
         self.assertTrue(all("database" not in hit for hit in result["hits"]))
         self.assertEqual(self.query("过期")["hits"], [])
         result = self.query(filters=[{"field": "price", "from": 20}])
-        self.assertEqual([h["id"] for h in result["hits"]], ["same"])
-        self.assertEqual([h["id"] for h in self.query(filters=[{"field": "tag", "value": ""}])["hits"]], ["empty"])
+        self.assertEqual([h['fields']['id'] for h in result["hits"]], ["same"])
+        self.assertEqual([h['fields']['id'] for h in self.query(filters=[{"field": "tag", "value": ""}])["hits"]], ["empty"])
         self.assertEqual(len(self.query(filters=[{"field": "rating", "value": 1.0}])["hits"]), 2)
         self.assertEqual(len(self.query(filters=[{"field": "enabled", "value": "Y"}])["hits"]), 1)
         self.assertEqual(self.service.request("GET", self.base + "/documents/archived")["fields"]["price"], 10)
         self.service.request("GET", self.base + "/documents/logged", expected=404)
         self.put("archived", {"title": "更新后的内容"})
         self.wait()
-        self.assertNotIn("archived", {h["id"] for h in self.query("共同")["hits"]})
+        self.assertNotIn("archived", {h['fields']['id'] for h in self.query("共同")["hits"]})
         self.service.request("DELETE", self.base + "/documents/same", expected=202)
         self.wait()
         self.assertEqual(self.query("过期")["hits"], [])
@@ -599,7 +599,7 @@ class Integration(unittest.TestCase):
         self.service.request("PUT", path + "/documents/A-1", {"sku": "different"}, 400)
         self.service.request("POST", path + "/documents", {"sku": "wrapped", "fields": {"title": "old"}}, 400)
         result = self.service.request("POST", path + "/search", {"query": "sku:A-1"})
-        self.assertEqual([hit["id"] for hit in result["hits"]], ["A-1"])
+        self.assertEqual([hit['fields']['sku'] for hit in result["hits"]], ["A-1"])
         self.service.request('PUT', path, {'fields': [{'name': 'product_id', 'type': 'id'}, {'name': 'title', 'type': 'title'}]})
         self.service.request('GET', path + '/documents/A-1', expected=404)
         self.service.request("POST", path + "/documents", {"sku": "old-name"}, 400)
@@ -698,7 +698,7 @@ class Integration(unittest.TestCase):
                                 ('key:AbC', ['AbC']), ('key:abc', ['abc']),
                                 ('key:ABC', []), ('b23', [])]:
             hits = self.service.request('POST', path + '/search', {'query': query})['hits']
-            self.assertEqual([hit['id'] for hit in hits], expected, query)
+            self.assertEqual([hit['fields']['key'] for hit in hits], expected, query)
         self.service.request('DELETE', path + '/documents/AbC', {}, 202)
         self.wait('fieldlimit')
         self.service.request('GET', path + '/documents/AbC', expected=404)
@@ -744,7 +744,7 @@ class Integration(unittest.TestCase):
         self.service.request('POST', self.base + '/retry', {}, 202)
         self.put('recovered', {'title': '恢复导入'})
         self.wait()
-        self.assertEqual({h['id'] for h in self.query()['hits']}, {'new', 'recovered'})
+        self.assertEqual({h['fields']['id'] for h in self.query()['hits']}, {'new', 'recovered'})
 
     def test_project_publication_gate_does_not_block_other_projects(self):
         self.assertFalse((Path(self.temp.name) / 'generation.lock').exists())
@@ -824,7 +824,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(stale.returncode, 0, stale.stderr)
         self.put('new', {'title': '新的项目实例'})
         self.wait()
-        self.assertEqual([hit['id'] for hit in self.query()['hits']], ['new'])
+        self.assertEqual([hit['fields']['id'] for hit in self.query()['hits']], ['new'])
 
     def test_persistent_queue_budget_is_shared_by_projects(self):
         self.service.request('PUT', '/api/v1/projects/other', {'fields': FIELDS}, 201)
@@ -879,13 +879,13 @@ class Integration(unittest.TestCase):
         self.put('rules', {'splitter': 'red,blue', 'colon': 'a:b', 'chunks': '南京长江大桥', 'steps': '20261128', 'fulltext': '完整词语', 'silent': '不产生词'})
         self.wait()
         for query in ['splitter:red,blue', 'colon:"a:b"', 'chunks:南京长江', 'steps:202611', 'fulltext:完整词语']:
-            self.assertEqual([h['id'] for h in self.query(query)['hits']], ['rules'], query)
+            self.assertEqual([h['fields']['id'] for h in self.query(query)['hits']], ['rules'], query)
         self.assertEqual(self.query(filters=[{'field': 'chunks', 'term': '京长'}])['hits'], [])
         self.assertEqual(len(self.query(filters=[{'field': 'steps', 'term': '2026'}])['hits']), 1)
         self.assertEqual(len(self.query('完整词语')['hits']), 1)
         self.put('long_default', {'title': '南京', 'fulltext': 'short'})
         self.wait()
-        self.assertEqual([h['id'] for h in self.query('南京' * 100)['hits']], ['long_default'])
+        self.assertEqual([h['fields']['id'] for h in self.query('南京' * 100)['hits']], ['long_default'])
         self.assertEqual(self.query('silent:不产生词')['hits'], [])
         for definition in ['split()', 'xlen(0)', 'xlen(2,3)', 'xstep(1,0)', 'xstep(1,2,3)', 'chunks(2)', 'prefixes(2)', 'full(x)', 'xlen(2', 'default()', 'split:,']:
             self.add_fields([{'name': 'invalid', 'index': False, 'index_field': True, 'tokenizer': definition}], expected=400)
@@ -906,8 +906,8 @@ class Integration(unittest.TestCase):
         self.assertEqual(self.query('不可检索')['hits'], [])
         for name in ['mixed_only', 'none_only', 'price']:
             self.service.request('POST', self.base + '/search', {'query': name + ':x'}, 400)
-        self.assertEqual([h['id'] for h in self.query(filters=[{'field': 'ordered', 'value': ''}])['hits']], ['first'])
-        self.assertEqual([h['id'] for h in self.query(filters=[{'field': 'date', 'from': '20260101', 'to': '20261231'}], sort={'field': 'date'})['hits']], ['first', 'second'])
+        self.assertEqual([h['fields']['id'] for h in self.query(filters=[{'field': 'ordered', 'value': ''}])['hits']], ['first'])
+        self.assertEqual([h['fields']['id'] for h in self.query(filters=[{'field': 'date', 'from': '20260101', 'to': '20261231'}], sort={'field': 'date'})['hits']], ['first', 'second'])
         self.assertEqual(len(self.query('date:2026')['hits']), 2)
         self.service.request('POST', self.base + '/search', {'sort': {'field': 'self_only'}}, 400)
         self.service.request('POST', self.base + '/search', {'filters': [{'field': 'self_only', 'value': '独立检索'}]}, 400)
@@ -955,7 +955,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(self.service.request('GET', self.base + '/documents/large')['fields']['price'], 9007199254740993)
         hits = self.query(filters=[{'field': 'price', 'value': 9007199254740993}])['hits']
         self.assertEqual(len(hits), 2)  # The sortable representation intentionally has double precision.
-        self.assertEqual({h['id']: h['fields']['price'] for h in hits}['large'], 9007199254740993)
+        self.assertEqual({h['fields']['id']: h['fields']['price'] for h in hits}['large'], 9007199254740993)
         self.service.request('PUT', self.base + '/documents/bad', {'price': True}, 400)
         self.service.request('PUT', self.base + '/documents/bad', {'price': '100'}, 400)
 
@@ -970,7 +970,7 @@ class Integration(unittest.TestCase):
         self.service.request("DELETE", self.base + "/documents/a", expected=202)
         self.service.request("DELETE", self.base + "/documents/a", expected=202)
         self.wait()
-        self.assertEqual([h["id"] for h in self.query()["hits"]], ["b"])
+        self.assertEqual([h['fields']['id'] for h in self.query()["hits"]], ["b"])
         self.put("b", {"price": 1})
         self.wait()
         self.assertEqual(self.query("second")["hits"], [])
@@ -987,10 +987,10 @@ class Integration(unittest.TestCase):
         state = self.wait(mode="rebuilding")
         self.assertNotIn("active_generation", state)
         self.assertNotIn("write_generation", state)
-        self.assertEqual([h["id"] for h in self.query()["hits"]], ["old"])
+        self.assertEqual([h['fields']['id'] for h in self.query()["hits"]], ["old"])
         self.service.request("POST", route, {"action": "finish"}, 202)
         self.wait(mode="normal")
-        self.assertEqual([h["id"] for h in self.query()["hits"]], ["new"])
+        self.assertEqual([h['fields']['id'] for h in self.query()["hits"]], ["new"])
         until = time.monotonic() + 5
 
         while retired.exists() and time.monotonic() < until:
@@ -1004,9 +1004,9 @@ class Integration(unittest.TestCase):
         self.put("new", {"title": "新文档"})
         self.service.request("POST", route, {"action": "cancel"}, 202)
         self.wait(mode="normal")
-        self.assertEqual([h["id"] for h in self.query()["hits"]], ["old"])
+        self.assertEqual([h['fields']['id'] for h in self.query()["hits"]], ["old"])
         self.put("after", {"title": "取消之后"}); self.wait()
-        self.assertEqual({h["id"] for h in self.query()["hits"]}, {"old", "after"})
+        self.assertEqual({h['fields']['id'] for h in self.query()["hits"]}, {"old", "after"})
 
     def test_rebuild_switch_during_continuous_queries(self):
         path = self.base + "/documents"
@@ -1022,7 +1022,7 @@ class Integration(unittest.TestCase):
                 hits = self.query()["hits"]
                 self.assertEqual(len(hits), 10)
                 # Each query sees one complete generation, never a mixture or an empty rebuild target.
-                prefixes = {hit["id"].split("-")[0] for hit in hits}
+                prefixes = {hit['fields']['id'].split("-")[0] for hit in hits}
                 self.assertEqual(len(prefixes), 1)
                 self.assertTrue(prefixes <= {"old", "new"})
                 samples += 1
@@ -1054,7 +1054,7 @@ class Integration(unittest.TestCase):
             self.service = Service(self.temp.name)
             self.assertLess(self.status()["applied"], sequence)
         self.wait()
-        self.assertEqual([h["id"] for h in self.query("重启恢复")["hits"]], ["pending"])
+        self.assertEqual([h['fields']['id'] for h in self.query("重启恢复")["hits"]], ["pending"])
         with closing(sqlite3.connect(f"file:{Path(self.temp.name) / 'projects/demo/metadata.sqlite3'}?mode=ro", uri=True)) as db, db:
             self.assertEqual(db.execute("select count(*) from queue").fetchone()[0], 0)
             self.assertEqual(db.execute("select count,bytes from queue_usage").fetchone(), (0, 0))
@@ -1245,7 +1245,7 @@ class Integration(unittest.TestCase):
             else:
                 self.fail("Master did not replace the exited coordinator")
         self.wait()
-        self.assertEqual([h["id"] for h in self.query("协调进程恢复")["hits"]], ["pending"])
+        self.assertEqual([h['fields']['id'] for h in self.query("协调进程恢复")["hits"]], ["pending"])
         self.put("after", {"title": "恢复后写入"})
         self.wait()
         self.assertEqual(len(self.query("恢复后写入")["hits"]), 1)
@@ -1306,7 +1306,7 @@ class Integration(unittest.TestCase):
             time.sleep(1.2)
 
             self.assertTrue(old.exists(), "Coordinator removed a generation still held by another process")
-            self.assertEqual([h["id"] for h in self.query()["hits"]], ["new"])
+            self.assertEqual([h['fields']['id'] for h in self.query()["hits"]], ["new"])
         until = time.monotonic() + 5
         while old.exists() and time.monotonic() < until:
             time.sleep(0.03)
@@ -1358,12 +1358,12 @@ class ResultFeatures(unittest.TestCase):
         body = {'query': 'common', 'collapse': {'field': 'tag'},
                 'sort': {'field': 'price', 'order': 'desc'}, 'limit': 100}
         result = self.service.request('POST', self.base + '/search', body)
-        self.assertEqual([h['id'] for h in result['hits']], ['m2', 'm1', 'e2', 'b2', 'a2'])
+        self.assertEqual([h['fields']['id'] for h in result['hits']], ['m2', 'm1', 'e2', 'b2', 'a2'])
         self.assertEqual(result['collapse']['max'], 1)
         self.assertEqual(result['collapse']['uncollapsed_total']['estimated'], 8)
         self.assertTrue(all(h['collapse']['others_lower_bound'] >= 0 for h in result['hits']))
         page = self.service.request('POST', self.base + '/search', {**body, 'offset': 2, 'limit': 2})
-        self.assertEqual([h['id'] for h in page['hits']], ['e2', 'b2'])
+        self.assertEqual([h['fields']['id'] for h in page['hits']], ['e2', 'b2'])
         two = self.service.request('POST', self.base + '/search', {**body, 'collapse': {'field': 'tag', 'max': 2}})
         self.assertEqual(len(two['hits']), 8)
         raw = self.query('common', limit=100)
@@ -1375,11 +1375,11 @@ class ResultFeatures(unittest.TestCase):
         self.put('live', {'title': 'common', 'tag': 'same', 'price': 20})
         self.wait()
         body = {'query': 'common', 'collapse': {'field': 'tag'}, 'sort': {'field': 'price', 'order': 'desc'}}
-        self.assertEqual([h['id'] for h in self.service.request('POST', self.base + '/search', body)['hits']], ['live'])
+        self.assertEqual([h['fields']['id'] for h in self.service.request('POST', self.base + '/search', body)['hits']], ['live'])
         self.put('old', {'title': 'common', 'tag': 'same', 'price': 30})
         self.service.request('DELETE', self.base + '/documents/live', expected=202)
         self.wait()
-        self.assertEqual([h['id'] for h in self.service.request('POST', self.base + '/search', body)['hits']], ['old'])
+        self.assertEqual([h['fields']['id'] for h in self.service.request('POST', self.base + '/search', body)['hits']], ['old'])
 
     def test_numeric_collapse_filters_and_count_only(self):
         self.service.request('POST', self.base + '/documents', [
@@ -1505,7 +1505,7 @@ class BatchDelete(unittest.TestCase):
         self.wait()
         self.remove({'ids': ['Key', 'missing', 'Key']})
         self.wait()
-        self.assertEqual({h['id'] for h in self.query()['hits']}, {'key', 'keep'})
+        self.assertEqual({h['fields']['id'] for h in self.query()['hits']}, {'key', 'keep'})
         self.remove({'ids': ['key']})
         self.put('key', {'title': 'new version'})
         self.wait()
@@ -1524,9 +1524,9 @@ class BatchDelete(unittest.TestCase):
         self.remove({'field': 'tag', 'terms': ['CATALOG']})
         self.remove({'field': 'labels', 'terms': ['red,green', '*']})
         self.wait()
-        self.assertEqual({h['id'] for h in self.query()['hits']}, {'b', 'pieces'})
+        self.assertEqual({h['fields']['id'] for h in self.query()['hits']}, {'b', 'pieces'})
         self.remove({'field': 'labels', 'terms': ['red']}); self.wait()
-        self.assertEqual([h['id'] for h in self.query()['hits']], ['b'])
+        self.assertEqual([h['fields']['id'] for h in self.query()['hits']], ['b'])
 
     def test_joint_archive_and_delta_and_partial_commit_recovery(self):
         self.seed_internal('db_a', [{'id': 'old', 'title': 'archived', 'tag': 'gone'}])
@@ -1547,7 +1547,7 @@ class BatchDelete(unittest.TestCase):
             self.service.request('POST', self.base + '/search', {}, 503)
         self.wait()
         self.assertFalse((project / 'db.pending').exists())
-        self.assertEqual([h['id'] for h in self.query()['hits']], ['keep'])
+        self.assertEqual([h['fields']['id'] for h in self.query()['hits']], ['keep'])
         for component in ['db', 'db_a']:
             result = subprocess.check_output([str(Path(BINARY).parent / 'index_fixture'), 'read', str(project / component)])
             count = json.loads(result)['documents']
@@ -1561,15 +1561,15 @@ class BatchDelete(unittest.TestCase):
         self.put('keep', {'title': 'keep', 'tag': 'keep'})
         self.remove({'field': 'tag', 'terms': ['gone']})
         self.wait()
-        self.assertEqual([h['id'] for h in self.query()['hits']], ['old'])
+        self.assertEqual([h['fields']['id'] for h in self.query()['hits']], ['old'])
         self.service.request('POST', self.base + '/rebuild', {'action': 'finish'}, 202)
         self.wait(mode='normal')
-        self.assertEqual([h['id'] for h in self.query()['hits']], ['keep'])
+        self.assertEqual([h['fields']['id'] for h in self.query()['hits']], ['keep'])
         self.service.request('POST', self.base + '/rebuild', {'action': 'begin'}, 202)
         self.remove({'ids': ['keep']})
         self.service.request('POST', self.base + '/rebuild', {'action': 'cancel'}, 202)
         self.wait(mode='normal')
-        self.assertEqual([h['id'] for h in self.query()['hits']], ['keep'])
+        self.assertEqual([h['fields']['id'] for h in self.query()['hits']], ['keep'])
 
     def test_term_deletion_spans_chunks_and_preserves_later_matching_write(self):
         for start in range(0, 1100, 500):
@@ -1579,7 +1579,7 @@ class BatchDelete(unittest.TestCase):
         self.remove({'field': 'tag', 'terms': ['gone']})
         self.put('after', {'title': 'common', 'tag': 'gone'})
         self.wait()
-        self.assertEqual([h['id'] for h in self.query()['hits']], ['after'])
+        self.assertEqual([h['fields']['id'] for h in self.query()['hits']], ['after'])
 
     def test_batched_ids_count_toward_import_document_threshold(self):
         self.service.stop()
@@ -1618,7 +1618,7 @@ class BatchDelete(unittest.TestCase):
                 self.remove({'field': 'tag', 'terms': ['after']})
         self.wait(mode='normal')
         self.assertEqual(self.status()['archive']['count'], 1)
-        self.assertEqual([h['id'] for h in self.query()['hits']], ['keep'])
+        self.assertEqual([h['fields']['id'] for h in self.query()['hits']], ['keep'])
 
     def test_reset_discards_whole_pending_id_batch(self):
         self.service.request('POST', self.base + '/documents', [{'id': 'a'}, {'id': 'b'}], 202)
@@ -1642,7 +1642,7 @@ class BatchDelete(unittest.TestCase):
         for body in invalid: self.service.request('DELETE', self.base + '/documents', body, 400)
         self.assertEqual(self.status()['accepted'], accepted)
         self.remove({'field': 'sku', 'terms': ['AbC']}); self.wait()
-        self.assertEqual([h['id'] for h in self.query()['hits']], ['abc'])
+        self.assertEqual([h['fields']['sku'] for h in self.query()['hits']], ['abc'])
         self.remove({'ids': ['abc']}); self.wait()
         self.assertEqual(self.query()['hits'], [])
 
@@ -1695,7 +1695,7 @@ class SnippetResults(unittest.TestCase):
         self.put('context', {'body': text, 'meta': 'needle in unindexed metadata'})
         self.put('null', {'body': None, '_index': {'body': {'terms': ['needle']}}})
         self.put('empty', {'body': '', '_index': {'body': {'terms': ['needle']}}}); self.wait()
-        hits = {h['id']: h for h in self.snippets('needle', fields=('body', 'meta'), length=20)['hits']}
+        hits = {h['fields']['id']: h for h in self.snippets('needle', fields=('body', 'meta'), length=20)['hits']}
         snippet = hits['context']['snippets']['body']
         self.assertEqual(len(snippet['text']), 20)
         self.assertEqual(self.fragments(snippet, text), ['needle'])
@@ -1706,7 +1706,7 @@ class SnippetResults(unittest.TestCase):
         self.assertEqual(hits['empty']['snippets']['body']['text'], '')
         self.assertEqual(hits['empty']['snippets']['body']['matches'], [])
         plain = self.snippets(length=3)['hits']
-        context = next(h for h in plain if h['id'] == 'context')['snippets']['body']
+        context = next(h for h in plain if h['fields']['id'] == 'context')['snippets']['body']
         self.assertEqual(context['text'], text[:3])
         self.assertEqual(context['matches'], [])
         self.assertFalse(context['more_before'])
@@ -1756,7 +1756,7 @@ class SnippetResults(unittest.TestCase):
         self.put('old', {'body': '开始 星际蓝鲸号 结束'}); self.wait()
         def verify(word, expected_id):
             hit = self.snippets(word)['hits'][0]
-            self.assertEqual(hit['id'], expected_id)
+            self.assertEqual(hit['fields']['id'], expected_id)
             self.assertEqual(self.fragments(hit['snippets']['body'], hit['fields']['body']), [word])
         verify('星际蓝鲸号', 'old')
         self.service.request('PUT', self.base + '/dictionary', {'text': '量子云雀号 1000000 nz\n'})
@@ -1868,7 +1868,7 @@ class SnippetResults(unittest.TestCase):
                 self.assertTrue(self.fragments(snippet, hit['fields'][name]))
                 self.assertTrue(all(x.lower() == 'alpha' for x in self.fragments(snippet, hit['fields'][name])))
         self.assertEqual(enhanced, plain)
-        self.assertEqual([h['id'] for h in plain['hits']], ['near', 'other'])
+        self.assertEqual([h['fields']['id'] for h in plain['hits']], ['near', 'other'])
         self.assertEqual(plain['facets']['checked'], 3)
 
     def test_validation_and_concurrent_field_scope_length_isolation(self):
@@ -1884,7 +1884,7 @@ class SnippetResults(unittest.TestCase):
             scoped = i % 3 == 0
             length = 2 if i % 4 == 0 else 20
             hits = self.snippets(('title:' if scoped else '') + word, fields=('title', 'body'), length=length)['hits']
-            self.assertEqual({h['id'] for h in hits}, {word} if scoped else {'alpha', 'beta'})
+            self.assertEqual({h['fields']['id'] for h in hits}, {word} if scoped else {'alpha', 'beta'})
             for hit in hits:
                 for field, snippet in hit['snippets'].items():
                     self.assertLessEqual(len(snippet['text']), length)
@@ -1925,15 +1925,15 @@ class GeographicSorting(unittest.TestCase):
             {'id': 'missing', 'rank': 6}, {'id': 'null', 'lat': None, 'lon': 0, 'rank': 7}]
         self.service.request('POST', self.base + '/documents', documents, 202); self.wait()
         result = self.query(sort=[self.geo(), {'field': 'rank'}])
-        self.assertEqual([h['id'] for h in result['hits']], [d['id'] for d in documents])
+        self.assertEqual([h['fields']['id'] for h in result['hits']], [d['id'] for d in documents])
         self.assertEqual(result['geo'], {**self.geo()['geo'], 'unit': 'm'})
         self.assertAlmostEqual(result['hits'][0]['distance'], 0)
         for hit in result['hits'][1:4]:self.assertTrue(110000 < hit['distance'] < 112000)
         for hit in result['hits'][4:]:self.assertNotIn('distance', hit)
         descending = self.query(sort=[self.geo(order='desc'), {'field': 'rank'}])
-        self.assertEqual([h['id'] for h in descending['hits']], ['east', 'east-tie', 'north', 'center', 'invalid-lat', 'invalid-lon', 'missing', 'null'])
+        self.assertEqual([h['fields']['id'] for h in descending['hits']], ['east', 'east-tie', 'north', 'center', 'invalid-lat', 'invalid-lon', 'missing', 'null'])
         page = self.query(sort=[self.geo(), {'field': 'rank'}], offset=1, limit=2)
-        self.assertEqual([h['id'] for h in page['hits']], ['east', 'east-tie'])
+        self.assertEqual([h['fields']['id'] for h in page['hits']], ['east', 'east-tie'])
         plain = self.query(sort={'field': 'rank'})
         self.assertNotIn('geo', plain)
         self.assertTrue(all('distance' not in h for h in plain['hits']))
@@ -1950,14 +1950,14 @@ class GeographicSorting(unittest.TestCase):
             {'id': 'zero', 'lat': 0, 'lon': 0},
             {'id': 'pole', 'lat': 90, 'lon': -140},
             {'id': 'near-pole', 'lat': 89.9, 'lon': 140}], 202); self.wait()
-        hits = {h['id']: h for h in self.query(sort=self.geo(0, 180))['hits']}
+        hits = {h['fields']['id']: h for h in self.query(sort=self.geo(0, 180))['hits']}
         for key in ['date-east', 'date-west']:self.assertLess(hits[key]['distance'], .00001)
         self.assertTrue(10000 < hits['near-date']['distance'] < 12000)
         self.assertTrue(20000000 < hits['zero']['distance'] < 20100000)
         polar = self.query(sort=self.geo(90, 0))['hits']
-        self.assertEqual(polar[0]['id'], 'pole')
+        self.assertEqual(polar[0]['fields']['id'], 'pole')
         self.assertLess(polar[0]['distance'], .00001)
-        self.assertEqual(polar[1]['id'], 'near-pole')
+        self.assertEqual(polar[1]['fields']['id'], 'near-pole')
         self.assertTrue(10000 < polar[1]['distance'] < 12000)
 
     def test_relevance_first_and_field_first_compose_with_distance(self):
@@ -1965,12 +1965,12 @@ class GeographicSorting(unittest.TestCase):
         self.put('near', {'title': 'alpha', 'lat': 0, 'lon': 0, 'rank': 1})
         self.put('far', {'title': 'alpha alpha alpha alpha alpha', 'lat': 0, 'lon': 10, 'rank': 0})
         self.wait()
-        relevant = self.query('alpha')['hits'][0]['id']
+        relevant = self.query('alpha')['hits'][0]['fields']['id']
         self.assertEqual(relevant, 'far')
-        self.assertEqual(self.query('alpha', sort=self.geo())['hits'][0]['id'], 'near')
-        self.assertEqual(self.query('alpha', sort=self.geo(), sort_mode='relevance')['hits'][0]['id'], relevant)
+        self.assertEqual(self.query('alpha', sort=self.geo())['hits'][0]['fields']['id'], 'near')
+        self.assertEqual(self.query('alpha', sort=self.geo(), sort_mode='relevance')['hits'][0]['fields']['id'], relevant)
         ordered = self.query('alpha', sort=[{'field': 'rank'}, self.geo()])
-        self.assertEqual([h['id'] for h in ordered['hits']], ['far', 'near'])
+        self.assertEqual([h['fields']['id'] for h in ordered['hits']], ['far', 'near'])
 
     def test_rebuild_archive_updates_filters_collapse_and_facets(self):
         self.configure()
@@ -1982,12 +1982,12 @@ class GeographicSorting(unittest.TestCase):
         self.put('archived', {'title': 'point', 'lat': 0, 'lon': 1, 'group': 'same'})
         self.put('live', {'title': 'point', 'lat': 0, 'lon': 0, 'group': 'same'}); self.wait()
         result = self.query('point', sort=self.geo(), collapse={'field': 'group'}, facets={'fields': ['group'], 'exact': True})
-        self.assertEqual([h['id'] for h in result['hits']], ['live'])
+        self.assertEqual([h['fields']['id'] for h in result['hits']], ['live'])
         self.assertEqual(result['facets']['fields']['group']['items'], [{'value': 'same', 'count': 2}])
         self.assertEqual(result['facets']['checked'], 2)
         self.service.request('DELETE', self.base + '/documents/live', {}, 202); self.wait()
         remaining = self.query(sort=self.geo(), filters=[{'field': 'lon', 'from': -1, 'to': 1}])['hits']
-        self.assertEqual([h['id'] for h in remaining], ['archived'])
+        self.assertEqual([h['fields']['id'] for h in remaining], ['archived'])
         self.assertTrue(110000 < remaining[0]['distance'] < 112000)
 
     def test_validation_rejects_invalid_fields_origins_and_ambiguous_sort(self):
@@ -2021,7 +2021,7 @@ class GeographicSorting(unittest.TestCase):
         self.assertEqual([f['vno'] for f in before[-2:]], [254, 255])
         self.put('last', {'lat': 0, 'lon': 1}); self.wait()
         hit = self.query(sort=self.geo())['hits'][0]
-        self.assertEqual(hit['id'], 'last')
+        self.assertEqual(hit['fields']['id'], 'last')
         self.assertEqual(hit['fields']['lon'], 1)
         self.assertTrue(110000 < hit['distance'] < 112000)
         self.assertEqual(self.service.request('GET', self.base)['fields'], before)
@@ -2036,7 +2036,7 @@ class GeographicSorting(unittest.TestCase):
             hits = self.query(sort=self.geo(0, longitude, direction))['hits']
             expected = ['0', '1', '2'] if longitude == 0 else ['2', '1', '0']
             if direction == 'desc':expected.reverse()
-            self.assertEqual([h['id'] for h in hits], expected)
+            self.assertEqual([h['fields']['id'] for h in hits], expected)
             self.assertTrue(all(0 <= h['distance'] < 400000 for h in hits))
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:list(pool.map(query, range(32)))
 
@@ -2103,7 +2103,7 @@ class QueryDeadlines(unittest.TestCase):
                     self.assertEqual(int(headers['X-Xunsearch-Worker']), self.old)
         time.sleep(.2)
         status, result, headers = self.search('healthy')
-        self.assertEqual(status, 200); self.assertEqual([h['id'] for h in result['hits']], ['one'])
+        self.assertEqual(status, 200); self.assertEqual([h['fields']['id'] for h in result['hits']], ['one'])
         self.assertEqual(int(headers['X-Xunsearch-Worker']), self.old)
         self.assertEqual(self.registry()['draining_workers'], [])
         self.assertNotIn('HTTP worker retiring;', (self.root / 'server.log').read_text())
@@ -2159,7 +2159,7 @@ class QueryDeadlines(unittest.TestCase):
             state = self.service.request('GET', '/api/v1/projects/healthy/status')
             if state['accepted'] == state['applied']:break
             time.sleep(.03)
-        self.assertEqual({h['id'] for h in self.search('healthy')[1]['hits']}, {'one', 'during'})
+        self.assertEqual({h['fields']['id'] for h in self.search('healthy')[1]['hits']}, {'one', 'during'})
 
     def test_retired_worker_can_finish_before_forced_deadline(self):
         self.start(timeout=200, grace=150, drain=2000)
@@ -2270,7 +2270,7 @@ class QueryScoring(unittest.TestCase):
             self.put(id, {'title': title, 'body': body, 'tag': tag, 'price': price})
         self.wait()
 
-    def ids(self, query='', **options):return {h['id'] for h in self.query(query, **options)['hits']}
+    def ids(self, query='', **options):return {h['fields']['id'] for h in self.query(query, **options)['hits']}
 
     def test_boolean_trees_share_string_field_semantics(self):
         tree = {'op': 'and', 'args': ['alpha', {'op': 'or', 'args': ['beta', 'gamma']}]}
@@ -2282,18 +2282,18 @@ class QueryScoring(unittest.TestCase):
         self.assertEqual(self.ids({'op': 'none'}), set())
         for op in ['and', 'or', 'xor']:
             self.assertEqual(self.ids({'op': op, 'args': ['alpha']}), {'a', 'b'})
-        baseline = {h['id']: h['weight'] for h in self.query('alpha')['hits']}
+        baseline = {h['fields']['id']: h['weight'] for h in self.query('alpha')['hits']}
         filtered = self.query({'op': 'filter', 'args': ['alpha', 'beta']})['hits'][0]
         self.assertAlmostEqual(filtered['weight'], baseline['a'])
 
     def test_subquery_weights_and_optional_boost_do_not_expand_matches(self):
-        original = {h['id']: h['weight'] for h in self.query('alpha')['hits']}
+        original = {h['fields']['id']: h['weight'] for h in self.query('alpha')['hits']}
         scaled = self.query({'query': 'alpha', 'weight': 3})
-        for hit in scaled['hits']:self.assertAlmostEqual(hit['weight'], original[hit['id']] * 3)
+        for hit in scaled['hits']:self.assertAlmostEqual(hit['weight'], original[hit['fields']['id']] * 3)
         self.assertTrue(all(h['weight'] == 0 for h in self.query({'query': 'alpha', 'weight': 0})['hits']))
         boosted = self.query('alpha', boost=[{'query': 'body:beta', 'weight': 10}])
-        self.assertEqual({h['id'] for h in boosted['hits']}, {'a', 'b'})
-        self.assertEqual(boosted['hits'][0]['id'], 'a')
+        self.assertEqual({h['fields']['id'] for h in boosted['hits']}, {'a', 'b'})
+        self.assertEqual(boosted['hits'][0]['fields']['id'], 'a')
         self.assertGreater(boosted['hits'][0]['weight'], original['a'])
         optional = {'op': 'and_maybe', 'args': ['alpha', {'query': 'body:beta', 'weight': 10}]}
         self.assertEqual(self.query(optional)['hits'], boosted['hits'])
@@ -2303,7 +2303,7 @@ class QueryScoring(unittest.TestCase):
     def test_scoring_schemes_absolute_and_percent_cutoffs(self):
         for scheme in ['bm25', 'bool', 'tfidf', 'trad']:
             result = self.query('alpha OR beta', weighting=scheme, match_info=True)
-            self.assertEqual({h['id'] for h in result['hits']}, {'a', 'b', 'c'})
+            self.assertEqual({h['fields']['id'] for h in result['hits']}, {'a', 'b', 'c'})
             self.assertTrue(all(h['weight'] >= 0 for h in result['hits']))
         self.assertTrue(all(h['weight'] == 0 for h in self.query('alpha', weighting='bool')['hits']))
         self.assertEqual(self.ids('alpha', weighting='bool', cutoff={'weight': .001}), set())
@@ -2311,7 +2311,7 @@ class QueryScoring(unittest.TestCase):
         base = self.query('alpha OR beta', match_info=True)['hits']
         weights = sorted({h['weight'] for h in base}); self.assertGreater(len(weights), 1)
         threshold = (weights[0] + weights[-1]) / 2
-        expected = {h['id'] for h in base if h['weight'] >= threshold}
+        expected = {h['fields']['id'] for h in base if h['weight'] >= threshold}
         self.assertEqual(self.ids('alpha OR beta', cutoff={'weight': threshold}), expected)
         self.assertEqual(self.ids('alpha OR beta', cutoff={'weight': weights[-1] + 1}), set())
         result = self.query('alpha OR beta', cutoff={'percent': 80}, match_info=True)
@@ -2345,7 +2345,7 @@ class QueryScoring(unittest.TestCase):
         def run(i):
             tree = left if i % 2 else right
             result = self.query(tree, diagnostics=True, snippets={'fields': ['tag']})
-            self.assertEqual([h['id'] for h in result['hits']], ['a' if i % 2 else 'b'])
+            self.assertEqual([h['fields']['id'] for h in result['hits']], ['a' if i % 2 else 'b'])
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:list(pool.map(run, range(32)))
 
     def test_structured_filter_is_not_highlighted_and_boost_is(self):
@@ -2353,7 +2353,7 @@ class QueryScoring(unittest.TestCase):
         self.assertTrue(result['hits'][0]['snippets']['title']['matches'])
         self.assertEqual(result['hits'][0]['snippets']['body']['matches'], [])
         boosted = self.query('alpha', boost=['body:beta'], snippets={'fields': ['title', 'body']})
-        a = next(h for h in boosted['hits'] if h['id'] == 'a')
+        a = next(h for h in boosted['hits'] if h['fields']['id'] == 'a')
         self.assertTrue(a['snippets']['body']['matches'])
 
     def test_logging_keeps_positive_leaf_order_excludes_filter_and_boost(self):
@@ -2437,17 +2437,17 @@ class QueryFeatures(unittest.TestCase):
             {'id': 'alpha', 'title': 'alpha'}, {'id': 'beta', 'title': 'beta'},
             {'id': 'both', 'title': 'alpha beta'}], 202)
         self.wait()
-        self.assertEqual({h['id'] for h in self.query('alpha beta')['hits']}, {'both'})
+        self.assertEqual({h['fields']['id'] for h in self.query('alpha beta')['hits']}, {'both'})
         loose = self.query('alpha beta', default_op='or', diagnostics=True)
-        self.assertEqual({h['id'] for h in loose['hits']}, {'alpha', 'beta', 'both'})
+        self.assertEqual({h['fields']['id'] for h in loose['hits']}, {'alpha', 'beta', 'both'})
         self.assertEqual(loose['diagnostics']['default_op'], 'or')
         self.assertEqual(loose['diagnostics']['expression']['op'], 'or')
-        self.assertEqual({h['id'] for h in self.query('alpha AND beta', default_op='or')['hits']}, {'both'})
-        self.assertEqual({h['id'] for h in self.query('alpha OR beta', default_op='and')['hits']}, {'alpha', 'beta', 'both'})
+        self.assertEqual({h['fields']['id'] for h in self.query('alpha AND beta', default_op='or')['hits']}, {'both'})
+        self.assertEqual({h['fields']['id'] for h in self.query('alpha OR beta', default_op='and')['hits']}, {'alpha', 'beta', 'both'})
         self.add_fields([{'name': 'pieces', 'index': True, 'tokenizer': 'split(,)'}])
         self.put('custom', {'pieces': 'alpha,beta'})
         self.wait()
-        self.assertEqual([h['id'] for h in self.query('alpha missing', default_op='or')['hits']], ['custom'])
+        self.assertEqual([h['fields']['id'] for h in self.query('alpha missing', default_op='or')['hits']], ['custom'])
         self.assertEqual(self.query('alpha missing')['hits'], [])
 
     def test_diagnostics_and_actual_matches_preserve_id_case_and_decode_field_prefixes(self):
@@ -2457,9 +2457,13 @@ class QueryFeatures(unittest.TestCase):
         self.put('AbC', {'f255': 'MiXeD'})
         self.wait()
         result = self.query('sku:AbC f255:MiXeD', diagnostics=True, match_info=True)
-        self.assertEqual([h['id'] for h in result['hits']], ['AbC'])
+        self.assertEqual([h['fields']['sku'] for h in result['hits']], ['AbC'])
         expected = [{'field': 'sku', 'term': 'AbC'}, {'field': 'f255', 'term': 'mixed'}]
         self.assertCountEqual(result['diagnostics']['terms'], expected)
+        self.assertNotIn('id', result['hits'][0])
+        self.assertNotIn('docid', result['hits'][0])
+        self.assertIn('QAbC', result['diagnostics']['description'])
+        self.assertIn('PPmixed', result['diagnostics']['description'])
         self.assertFalse(result['diagnostics']['truncated'])
         self.assertCountEqual(result['hits'][0]['match']['terms'], expected)
         self.assertTrue(0 <= result['hits'][0]['match']['percent'] <= 100)
@@ -2486,6 +2490,59 @@ class QueryFeatures(unittest.TestCase):
         self.assertIn('diagnostics', count)
         self.assertEqual(self.query('nothing', match_info=True)['hits'], [])
 
+    def test_native_description_preserves_position_windows_and_final_filters(self):
+        self.put('one', {'title': 'alpha beta bonus', 'tag': 'mobile', 'price': 15})
+        self.wait()
+        simple = self.query('title:alpha', limit=0, diagnostics=True, synonyms=False)
+        self.assertEqual(simple['diagnostics']['description'], 'Query(Balpha@1)')
+        self.assertEqual(simple['hits'], [])
+        narrow = self.query('title:(alpha NEAR/4 beta)', limit=0, diagnostics=True, synonyms=False)
+        wider = self.query('title:(alpha NEAR/8 beta)', limit=0, diagnostics=True, synonyms=False)
+        self.assertEqual(narrow['diagnostics']['expression']['op'], 'near')
+        self.assertIn('NEAR', narrow['diagnostics']['description'])
+        self.assertNotEqual(narrow['diagnostics']['description'], wider['diagnostics']['description'])
+        filters = [{'field': 'tag', 'term': 'mobile'}, {'field': 'price', 'from': 10, 'to': 20}]
+        filtered = self.query('title:alpha', limit=0, diagnostics=True, synonyms=False,
+                              filters=filters, boost=[{'query': 'title:bonus', 'weight': 2}])
+        diagnostic = filtered['diagnostics']
+        self.assertIn('FILTER', diagnostic['description'])
+        self.assertIn('VALUE_RANGE', diagnostic['description'])
+        self.assertIn('AND_MAYBE', diagnostic['description'])
+        self.assertIn('Bbonus', diagnostic['description'])
+        self.assertIn('Dmobile', diagnostic['description'])
+        self.assertEqual(diagnostic['expression']['op'], 'and_maybe')
+        self.assertEqual(diagnostic['filters'], filters)
+        self.assertNotIn('diagnostics', self.query('title:alpha'))
+        self.assertNotIn('diagnostics', self.query('title:alpha', diagnostics=False))
+
+    def test_hit_metadata_percent_and_rank_follow_sort_paging_and_collapse(self):
+        documents = [{'id': 'a', 'title': 'alpha', 'price': 3, 'tag': 'group'},
+                     {'id': 'b', 'title': 'alpha alpha alpha', 'price': 1, 'tag': 'group'},
+                     {'id': 'c', 'title': 'alpha beta', 'price': 2, 'tag': 'other'}]
+        self.service.request('POST', self.base + '/documents', documents, 202)
+        self.wait()
+        options = {'sort': {'field': 'price'}, 'match_info': True}
+        hits = self.query('alpha', **options)['hits']
+        self.assertEqual([h['fields']['id'] for h in hits], ['b', 'c', 'a'])
+        self.assertEqual([h['rank'] for h in hits], [1, 2, 3])
+        for hit in hits:
+            self.assertEqual(set(hit), {'fields', 'rank', 'weight', 'percent', 'match'})
+            self.assertIsInstance(hit['percent'], int)
+            self.assertTrue(0 <= hit['percent'] <= 100)
+            self.assertEqual(hit['percent'], hit['match']['percent'])
+            self.assertGreaterEqual(hit['weight'], 0)
+        page = self.query('alpha', offset=1, limit=1, **options)['hits']
+        self.assertEqual(page[0]['fields']['id'], 'c')
+        self.assertEqual(page[0]['rank'], 2)
+        collapsed = self.query('alpha', collapse={'field': 'tag'}, **options)['hits']
+        self.assertEqual([h['rank'] for h in collapsed], [1, 2])
+        self.assertEqual([h['fields']['id'] for h in collapsed], ['b', 'c'])
+        for hit in self.query('alpha', weighting='bool')['hits']:
+            self.assertEqual(hit['weight'], 0)
+            self.assertEqual(hit['percent'], 100)
+            self.assertNotIn('match', hit)
+        self.assertEqual(self.query('alpha', limit=0)['hits'], [])
+
     def test_multifield_sort_modes_and_collapse_facets(self):
         self.service.request('POST', self.base + '/documents', [
             {'id': 'a', 'title': 'alpha', 'rating': 2, 'price': 20, 'tag': 'one'},
@@ -2495,11 +2552,11 @@ class QueryFeatures(unittest.TestCase):
         self.wait()
         order = [{'field': 'rating'}, {'field': 'price', 'order': 'desc'}]
         result = self.query(sort=order)
-        self.assertEqual([h['id'] for h in result['hits']], ['d', 'c', 'a', 'b'])
+        self.assertEqual([h['fields']['id'] for h in result['hits']], ['d', 'c', 'a', 'b'])
         page = self.query(sort=order, offset=1, limit=2)
-        self.assertEqual([h['id'] for h in page['hits']], ['c', 'a'])
+        self.assertEqual([h['fields']['id'] for h in page['hits']], ['c', 'a'])
         grouped = self.query(sort=order, collapse={'field': 'tag'}, facets={'fields': ['tag'], 'exact': True})
-        self.assertEqual([h['id'] for h in grouped['hits']], ['d', 'a'])
+        self.assertEqual([h['fields']['id'] for h in grouped['hits']], ['d', 'a'])
         self.assertEqual(grouped['facets']['checked'], 4)
         self.service.request('POST', self.base + '/rebuild', {'action': 'reset'})
         self.put('light', {'title': 'alpha', 'price': 1})
@@ -2507,8 +2564,8 @@ class QueryFeatures(unittest.TestCase):
         self.wait()
         native = self.query('alpha')['hits']
         self.assertGreater(native[0]['weight'], native[1]['weight'])
-        self.assertEqual(self.query('alpha', sort={'field': 'price'})['hits'][0]['id'], 'light')
-        self.assertEqual(self.query('alpha', sort={'field': 'price'}, sort_mode='relevance')['hits'][0]['id'], native[0]['id'])
+        self.assertEqual(self.query('alpha', sort={'field': 'price'})['hits'][0]['fields']['id'], 'light')
+        self.assertEqual(self.query('alpha', sort={'field': 'price'}, sort_mode='relevance')['hits'][0]['fields']['id'], native[0]['fields']['id'])
 
     def test_large_synonym_diagnostics_and_matches_are_bounded(self):
         terms = [f'target{i:04d}' for i in range(4096)]
@@ -2518,18 +2575,18 @@ class QueryFeatures(unittest.TestCase):
         self.service.request('POST', self.base + '/synonyms', {'synonyms': synonyms}, 202)
         self.wait()
         result = self.query(' '.join(synonyms), limit=1, diagnostics=True, match_info=True)
-        self.assertEqual([h['id'] for h in result['hits']], ['large'])
+        self.assertEqual([h['fields']['id'] for h in result['hits']], ['large'])
         self.assertTrue(result['diagnostics']['truncated'])
         self.assertLessEqual(len(result['diagnostics']['terms']), 2048)
         self.assertTrue(result['hits'][0]['match']['truncated'])
         self.assertEqual(len(result['hits'][0]['match']['terms']), 256)
-        self.assertEqual(self.query(limit=1)['hits'][0]['id'], 'large')
+        self.assertEqual(self.query(limit=1)['hits'][0]['fields']['id'], 'large')
 
     def test_default_or_keeps_clean_search_log_and_count_only_does_not_repeat(self):
         self.put('only', {'title': 'alpha'})
         self.wait()
         result = self.query('alpha beta', default_op='or', diagnostics=True, match_info=True)
-        self.assertEqual([h['id'] for h in result['hits']], ['only'])
+        self.assertEqual([h['fields']['id'] for h in result['hits']], ['only'])
         until = time.monotonic() + 15
         hot = []
         while time.monotonic() < until:
@@ -2554,7 +2611,7 @@ class QueryFeatures(unittest.TestCase):
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             results = list(pool.map(run, range(32)))
         for fielded, result in results:
-            self.assertEqual({h['id'] for h in result['hits']}, {'a', 'b', 'both'} if fielded else {'both'})
+            self.assertEqual({h['fields']['id'] for h in result['hits']}, {'a', 'b', 'both'} if fielded else {'both'})
             self.assertEqual(result['diagnostics']['default_op'], 'or' if fielded else 'and')
             for hit in result['hits']:
                 for term in hit['match']['terms']:
@@ -2758,7 +2815,7 @@ class Candidates(unittest.TestCase):
         self.assertNotIn('oldtoken', entries)
         self.assertEqual(entries['newtoken']['business_count'], 1)
         self.assertEqual(entries['latertoken']['business_count'], 1)
-        self.assertEqual({h['id'] for h in self.query()['hits']}, {'changed', 'later'})
+        self.assertEqual({h['fields']['id'] for h in self.query()['hits']}, {'changed', 'later'})
         self.assertEqual(self.service.request('POST', self.base + '/hot', {})['items'], [])
 
     def test_business_commit_recovery_merges_unacknowledged_candidate_changes(self):
@@ -3544,17 +3601,17 @@ class Synonyms(unittest.TestCase):
         ], 202)
         self.mutate('POST', {'synonyms': {'alpha': ['beta'], 'xsrawa': ['beta']}})
         hits = self.query('title:alpha')['hits']
-        self.assertEqual([hit['id'] for hit in hits], ['original', 'expanded'])
+        self.assertEqual([hit['fields']['id'] for hit in hits], ['original', 'expanded'])
         self.assertGreater(hits[0]['weight'], hits[1]['weight'])
-        self.assertEqual({h['id'] for h in self.query('alpha')['hits']}, {'original', 'expanded', 'alpha'})
+        self.assertEqual({h['fields']['id'] for h in self.query('alpha')['hits']}, {'original', 'expanded', 'alpha'})
         for query in ('alpha', 'title:alpha', '~alpha'):
-            self.assertEqual([h['id'] for h in self.query(query, synonyms=False)['hits']], ['original'])
-        hits = {hit['id']: hit for hit in self.query('title:alpha', synonym_weight=0)['hits']}
+            self.assertEqual([h['fields']['id'] for h in self.query(query, synonyms=False)['hits']], ['original'])
+        hits = {hit['fields']['id']: hit for hit in self.query('title:alpha', synonym_weight=0)['hits']}
         self.assertEqual(hits['expanded']['weight'], 0)
         self.assertGreater(hits['original']['weight'], 0)
-        self.assertEqual({h['id'] for h in self.query('tag:ALPHA')['hits']}, {'original', 'expanded'})
-        self.assertEqual([h['id'] for h in self.query('id:alpha')['hits']], ['alpha'])
-        self.assertEqual([h['id'] for h in self.query(filters=[{'field': 'tag', 'term': 'alpha'}])['hits']], ['original'])
+        self.assertEqual({h['fields']['id'] for h in self.query('tag:ALPHA')['hits']}, {'original', 'expanded'})
+        self.assertEqual([h['fields']['id'] for h in self.query('id:alpha')['hits']], ['alpha'])
+        self.assertEqual([h['fields']['id'] for h in self.query(filters=[{'field': 'tag', 'term': 'alpha'}])['hits']], ['original'])
 
     def test_chinese_multiword_sources_targets_and_literal_boolean_words(self):
         self.service.request('POST', self.base + '/documents', [
@@ -3563,11 +3620,11 @@ class Synonyms(unittest.TestCase):
             {'id': 'literal', 'title': 'alpha or beta'},
         ], 202)
         self.mutate('PUT', {'synonyms': {'手机': ['移动电话', 'cell phone'], 'mobile phone': ['smartphone'], 'trigger': ['alpha OR beta']}})
-        self.assertEqual({h['id'] for h in self.query('手机')['hits']}, {'cn', 'phrase'})
-        self.assertEqual({h['id'] for h in self.query('title:手机')['hits']}, {'cn', 'phrase'})
-        self.assertEqual([h['id'] for h in self.query('mobile phone')['hits']], ['single'])
-        self.assertEqual([h['id'] for h in self.query('title:(mobile phone)')['hits']], ['single'])
-        self.assertEqual([h['id'] for h in self.query('trigger')['hits']], ['literal'])
+        self.assertEqual({h['fields']['id'] for h in self.query('手机')['hits']}, {'cn', 'phrase'})
+        self.assertEqual({h['fields']['id'] for h in self.query('title:手机')['hits']}, {'cn', 'phrase'})
+        self.assertEqual([h['fields']['id'] for h in self.query('mobile phone')['hits']], ['single'])
+        self.assertEqual([h['fields']['id'] for h in self.query('title:(mobile phone)')['hits']], ['single'])
+        self.assertEqual([h['fields']['id'] for h in self.query('trigger')['hits']], ['literal'])
 
     def test_custom_tokenizers_and_mixed_default_queries_expand_using_field_rules(self):
         self.add_fields([{'name': 'full', 'index': True, 'index_field': True, 'tokenizer': 'full'},
@@ -3579,7 +3636,7 @@ class Synonyms(unittest.TestCase):
         ], 202)
         self.mutate('PUT', {'synonyms': {'mobile': ['cell phone'], 'alias': ['gamma|delta'], 'xy': ['abcd'], 'alpha': ['beta']}})
         for query, expected in [('full:mobile', {'whole'}), ('mobile', {'whole'}), ('split:alias', {'split'}), ('fixed:xy', {'fixed'}), ('alpha', {'default'})]:
-            self.assertEqual({h['id'] for h in self.query(query)['hits']}, expected, query)
+            self.assertEqual({h['fields']['id'] for h in self.query(query)['hits']}, expected, query)
             self.assertEqual(self.query(query, synonyms=False)['hits'], [])
 
     def test_union_removal_clear_and_text_export_cover_both_components(self):
@@ -3606,13 +3663,13 @@ class Synonyms(unittest.TestCase):
         self.put('new', {'title': 'handset'})
         self.mutate('POST', {'synonyms': {'phone': ['handset']}})
         self.mutate('DELETE', {}, '/phone/mobile')
-        self.assertEqual([h['id'] for h in self.query('phone')['hits']], ['old'])
+        self.assertEqual([h['fields']['id'] for h in self.query('phone')['hits']], ['old'])
         subprocess.run([str(Path(BINARY).parent / 'index_fixture'), 'write', str(Path(self.temp.name) / 'projects/demo/db_re'), '{"phone":["mobile"]}'], check=True, capture_output=True)
         self.service.request('POST', self.base + '/rebuild', {'action': 'finish'}, 202)
         self.service.request('POST', self.base + '/synonyms', {'synonyms': {'phone': ['smartphone']}}, 202)
         self.wait(mode='normal')
         self.assertEqual(self.table(), {'phone': ['handset', 'smartphone']})
-        self.assertEqual([h['id'] for h in self.query('phone')['hits']], ['new'])
+        self.assertEqual([h['fields']['id'] for h in self.query('phone')['hits']], ['new'])
         self.service.request('POST', self.base + '/rebuild', {'action': 'begin'}, 202)
         self.mutate('DELETE', {}, '/phone/handset')
         self.service.request('POST', self.base + '/rebuild', {'action': 'cancel'}, 202)
@@ -3643,7 +3700,7 @@ class Synonyms(unittest.TestCase):
             self.assertEqual(self.table(), {'phone': ['handset']})
             self.assertEqual(self.query()['hits'], [])
         self.put('fresh', {'title': 'handset'}); self.wait()
-        self.assertEqual([h['id'] for h in self.query('phone')['hits']], ['fresh'])
+        self.assertEqual([h['fields']['id'] for h in self.query('phone')['hits']], ['fresh'])
 
     def test_queued_changes_survive_archive_publication_in_original_order(self):
         self.service.request('POST', self.base + '/documents', [{'id': 'a', 'title': 'beta'}, {'id': 'b', 'title': 'beta'}], 202)
@@ -3666,7 +3723,7 @@ class Synonyms(unittest.TestCase):
         self.assertEqual(self.table(), {'alpha': ['delta', 'gamma']})
         self.assertEqual(self.query('alpha')['hits'], [])
         self.put('fresh', {'title': 'gamma'}); self.wait()
-        self.assertEqual([h['id'] for h in self.query('alpha')['hits']], ['fresh'])
+        self.assertEqual([h['fields']['id'] for h in self.query('alpha')['hits']], ['fresh'])
 
     def test_interrupted_two_component_update_replays_without_stale_relations(self):
         self.seed_internal('db_a', [{'id': 'old', 'title': 'archived'}])
@@ -3753,7 +3810,7 @@ class AutoArchive(unittest.TestCase):
         self.service.request('DELETE', self.base + '/documents/b', {}, 202)
         self.service.request('POST', self.base + '/documents', [{'id': x, 'title': 'next ' + x} for x in 'de'], 202)
         self.wait(2)
-        self.assertEqual({hit['id'] for hit in self.query()['hits']}, set('acde'))
+        self.assertEqual({hit['fields']['id'] for hit in self.query()['hits']}, set('acde'))
         self.assertEqual(self.query('first a')['hits'], [])
         self.assertEqual(self.native('db_a'), {'documents': 4, 'synonyms': {'phone': ['mobile']}})
         self.assertEqual(self.native('db')['documents'], 0)
@@ -3773,7 +3830,7 @@ class AutoArchive(unittest.TestCase):
         self.assertEqual(self.status()['archive']['count'], 1)
         self.restart('--archive-documents', '2', '--archive-bytes', '0')
         self.wait(2)
-        self.assertEqual({hit['id'] for hit in self.query()['hits']}, set('abc'))
+        self.assertEqual({hit['fields']['id'] for hit in self.query()['hits']}, set('abc'))
 
     def test_writes_before_and_during_publication_survive_generation_rebase(self):
         self.start('--archive-documents', '0', '--archive-bytes', '0')
@@ -3790,10 +3847,10 @@ class AutoArchive(unittest.TestCase):
                 while self.status()['mode'] != 'publishing' and time.monotonic() < until: time.sleep(.03)
                 self.assertEqual(self.status()['mode'], 'publishing')
                 self.put('e', {'title': 'queued during publication'})
-                self.assertEqual({hit['id'] for hit in self.query()['hits']}, set('abc'))
+                self.assertEqual({hit['fields']['id'] for hit in self.query()['hits']}, set('abc'))
                 self.service.request('POST', self.base + '/rebuild', {'action': 'begin'}, 409)
         self.wait(1)
-        self.assertEqual({hit['id'] for hit in self.query()['hits']}, set('abcde'))
+        self.assertEqual({hit['fields']['id'] for hit in self.query()['hits']}, set('abcde'))
         self.assertEqual(self.native('db_a')['documents'] + self.native('db')['documents'], 5)
 
     def test_reset_interrupts_archive_publication_and_discards_queued_documents(self):
@@ -3830,7 +3887,7 @@ class AutoArchive(unittest.TestCase):
         self.assertEqual(self.query()['hits'], [])
         self.put('fresh', {'title': 'after reset'})
         self.wait()
-        self.assertEqual([hit['id'] for hit in self.query()['hits']], ['fresh'])
+        self.assertEqual([hit['fields']['id'] for hit in self.query()['hits']], ['fresh'])
         time.sleep(1.3)
         self.assertEqual(self.status()['archive']['count'], 0)
         self.assertFalse((self.project / 'db_a').exists())
@@ -3888,7 +3945,7 @@ class AutoArchive(unittest.TestCase):
             db.execute("UPDATE databases SET layout=?,mode='archiving',next_generation=next_generation+1,writer_nonce='' WHERE name='db'", (json.dumps(layout),))
         self.service = Service(self.temp.name, '--archive-documents', '0', '--archive-bytes', '0')
         self.wait(1)
-        self.assertEqual({hit['id'] for hit in self.query()['hits']}, set('abc'))
+        self.assertEqual({hit['fields']['id'] for hit in self.query()['hits']}, set('abc'))
         self.assertEqual(self.native('db_a')['documents'], 3)
         self.assertEqual(self.native('db')['documents'], 0)
 
@@ -3942,7 +3999,7 @@ class PublicationRecovery(unittest.TestCase):
             self.put('a', {'title': 'last accepted a'})
             self.service.request('DELETE', self.base + '/documents', {'ids': ['keep']}, 202)
             self.service.request('POST', self.base + '/synonyms', {'synonyms': {'phone': ['handset']}}, 202)
-            self.assertEqual({h['id'] for h in self.query()['hits']}, {'a', 'c', 'keep'})
+            self.assertEqual({h['fields']['id'] for h in self.query()['hits']}, {'a', 'c', 'keep'})
             self.service.stop()
         finally:gate.close()
         with closing(sqlite3.connect(self.project / 'metadata.sqlite3')) as db:
@@ -3969,7 +4026,7 @@ class PublicationRecovery(unittest.TestCase):
         self.assertEqual(state['applied'], accepted)
         expected = {'a', 'c', 'pre', 'post'} if kind == 'archive' else {'a', 'd', 'pre', 'post'}
         result = self.query()
-        self.assertEqual({h['id'] for h in result['hits']}, expected)
+        self.assertEqual({h['fields']['id'] for h in result['hits']}, expected)
         self.assertEqual(len(result['hits']), 4)
         self.assertEqual(self.service.request('GET', self.base + '/documents/a')['fields']['title'], 'last accepted a')
         self.assertEqual(self.native('db_a')['documents'] + self.native('db')['documents'], 4)
@@ -3987,7 +4044,7 @@ class PublicationRecovery(unittest.TestCase):
                     fcntl.flock(lock, fcntl.LOCK_EX)
                     self.service = Service(root, '--archive-documents', '0', '--archive-bytes', '0')
                     self.assertEqual(self.status()['mode'], 'publishing')
-                    self.assertEqual({h['id'] for h in self.query()['hits']}, {'a', 'c', 'keep'})
+                    self.assertEqual({h['fields']['id'] for h in self.query()['hits']}, {'a', 'c', 'keep'})
                 self.check_recovered(kind, accepted)
                 self.service.stop()
 
@@ -4009,7 +4066,7 @@ class PublicationRecovery(unittest.TestCase):
         self.assertTrue(state['error'])
         self.assertEqual(state['accepted'], accepted)
         self.assertLess(state['applied'], accepted)
-        self.assertEqual({h['id'] for h in self.query()['hits']}, {'a', 'c', 'keep'})
+        self.assertEqual({h['fields']['id'] for h in self.query()['hits']}, {'a', 'c', 'keep'})
         self.assertTrue((self.project / plan['moves'][0]['to']).exists())
         obstacle.unlink()
         self.service.request('POST', self.base + '/retry', {}, 202)
@@ -4108,7 +4165,7 @@ class ImportScheduling(unittest.TestCase):
             response.close()
         self.wait(sequence, timeout=4)
         result = self.service.request('POST', self.base + '/search', {})
-        self.assertEqual({hit['id'] for hit in result['hits']}, {'part-a', 'part-b'})
+        self.assertEqual({hit['fields']['id'] for hit in result['hits']}, {'part-a', 'part-b'})
 
     def test_byte_threshold(self):
         self.start('--import-documents', '10000', '--import-bytes', '10000',
@@ -4278,7 +4335,7 @@ class ProjectAuthorization(unittest.TestCase):
         self.call('alpha', 'POST', base + '/rebuild', {'action': 'begin'}, 202)
         self.call('alpha', 'PUT', base + '/documents/new', {'title': 'handset'}, 202)
         self.call('alpha', 'POST', base + '/rebuild', {'action': 'finish'}, 202); self.wait()
-        self.assertEqual([h['id'] for h in self.call('alpha', 'POST', base + '/search', {'query': 'phone'})['hits']], ['new'])
+        self.assertEqual([h['fields']['id'] for h in self.call('alpha', 'POST', base + '/search', {'query': 'phone'})['hits']], ['new'])
         self.call('alpha', 'POST', base + '/tokenize', {'text': '火星项目'})
         self.call('alpha', 'DELETE', base + '/documents', {'ids': ['new']}, 202); self.wait()
         self.call('alpha', 'POST', base + '/rebuild', {'action': 'reset'})
@@ -4433,7 +4490,7 @@ class ProjectAuthorization(unittest.TestCase):
             return role, self.call(role, 'POST', '/api/v1/projects/' + role + '/search', {})
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             results = list(pool.map(query, range(32)))
-        for role, result in results:self.assertEqual([h['id'] for h in result['hits']], [role])
+        for role, result in results:self.assertEqual([h['fields']['id'] for h in result['hits']], [role])
 
 
 class QueueBudgetIsolation(unittest.TestCase):

@@ -60,7 +60,7 @@ class Lifecycle(unittest.TestCase):
         self.assertNotEqual(self.identity(), old_identity)
         self.put('fresh', 'fresh-only'); self.wait()
         result = self.service.request('POST', self.base + '/search', {'limit': 100})
-        self.assertEqual([x['id'] for x in result['hits']], ['fresh'])
+        self.assertEqual([x['fields']['id'] for x in result['hits']], ['fresh'])
         self.service.request('GET', self.base + '/documents/old', expected=404)
         self.assertFalse(self.status()['error'])
 

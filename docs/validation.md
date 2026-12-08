@@ -28,7 +28,7 @@ ASan/UBSan 覆盖本项目编译的代码；外部已安装库未重新插桩。
 
 - 无生成文件的源码副本执行 bootstrap 后，Autotools 支持文件、内嵌文档/Swagger 和拼音表齐全，可在独立 build 目录配置。
 - 普通及 ASan/UBSan 构建各通过 7 项原生/资源检查；实际程序资源指纹与生成头文件一致。
-- 普通构建完整 HTTP 回归 195 项通过；控制脚本及停机备份分别 7 项通过。
+- 普通构建完整 HTTP 回归 197 项通过；控制脚本及停机备份分别 7 项通过。
 - make distcheck 覆盖发布包解包、独立构建、测试、安装/卸载和 distclean；发布包另在屏蔽 Python/Autotools 重生成命令后验证普通编译。
 - 安装按 DESTDIR 暂存验证；控制脚本在安装路径运行，默认配置为 0600，重新安装保留管理员修改，未修改的默认配置可随卸载移除。
 - macOS 与 Linux 的环境和实测范围分别记录；容器使用宿主 Linux 内核，不将 Ubuntu 22.04 容器内的构建结果称为 Ubuntu 16.04 原生工具链支持。
@@ -49,7 +49,7 @@ make -C build check-dist
 
 ## 运行诊断与磁盘写满恢复
 
-本批普通构建通过 195 项完整 HTTP 回归，另通过 8 项运行诊断专项和 7 项原生/资源检查；ASan/UBSan 通过同一组 8 项诊断专项及 7 项原生/资源检查。诊断覆盖正常读写、查询池饱和时读取服务状态、504 计数、worker/coordinator 替补、活动 importer 项目隔离、强制终止、失败重试和原生提交后确认丢失的重放，以及 IPC 等待超时后的控制池恢复、错误日志不包含正文。
+本批普通构建通过 197 项完整 HTTP 回归，另通过 8 项运行诊断专项和 7 项原生/资源检查；ASan/UBSan 通过同一组 8 项诊断专项及 7 项原生/资源检查。诊断覆盖正常读写、查询池饱和时读取服务状态、504 计数、worker/coordinator 替补、活动 importer 项目隔离、强制终止、失败重试和原生提交后确认丢失的重放，以及 IPC 等待超时后的控制池恢复、错误日志不包含正文。
 
 - 服务 /status 读取定时采样；诊断响应计入输出预算，并为饱和时的状态读取保留有限额外待发送空间。进程、任务池、HTTP 计数及项目导入统计的单位和生命周期见手册。
 - 用脚本自行创建并挂载 64 MiB HFS+ 镜像；先确认 importer 打开原生写库，再向该卷写入填充文件至 ENOSPC。服务日志实际报告 `DatabaseError: Error writing block 5 (No space left on device)`，失败批次未推进 applied。
@@ -218,6 +218,14 @@ TMPDIR=/work/tmp-ext4 python3 tests/stability.py ./xunsearch2 \
 ```
 
 [复测汇总、分段计时和逐篇摘要](drain60-linux-2026-12-08.json)。完整采样、错误日志与内核栈保存在验证工作区；汇总不包含内核地址。
+
+## 查询描述与搜索命中元信息
+
+- 普通构建通过 197 项完整 HTTP 回归及 7 项原生/资源检查；停机备份 7 项和生命周期 6 项复核通过。ASan/UBSan 通过 7 项原生/资源检查和 10 项 QueryFeatures 专项。
+- diagnostics=true 时 description 直接调用最终 Query.get_description()，包含外层 filters 与 boost；expression/terms 保持合并外层 filters 前的业务字段名结构。验证原始字段前缀、主键大小写、位置窗口变化、数值范围和加分分支，未开启时不返回 diagnostics。
+- hits 返回 fields、weight、percent、rank，不输出外层业务 id 或内部 docid；主键从 fields 中按实际项目名称读取。覆盖默认 id、自定义 sku/key 及 VNO 255 字段场景。
+- percent 与 match.percent 相同；bool 评分时 weight=0、percent=100。rank 从 1 开始并包含 offset，覆盖字段排序、分页和折叠；limit=0 时 hits 为空。
+- 手册及 Swagger 明确 diagnostics 是搜索请求体顶层布尔开关，并提供请求/响应示例。limit=0 仍执行匹配计数，不作为仅解析接口描述。
 
 ## 本轮验证结果
 

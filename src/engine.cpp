@@ -981,8 +981,9 @@ json search(const fs::path &root, const std::string &project, const json &schema
         query_checkpoint();
         const auto document = it.get_document();
         auto data = json::parse(document.get_data());
-        json hit = {{"id", data["id"]},
+        json hit = {{"rank", it.get_rank() + 1},
                     {"weight", it.get_weight()},
+                    {"percent", it.get_percent()},
                     {"fields", stored_fields(data, schema)}};
         if (options.geography)
             if (const auto distance = options.geography->distance(document))
@@ -1064,9 +1065,11 @@ json search(const fs::path &root, const std::string &project, const json &schema
                                {{"estimated", matches.get_uncollapsed_matches_estimated()},
                                 {"lower_bound", matches.get_uncollapsed_matches_lower_bound()},
                                 {"upper_bound", matches.get_uncollapsed_matches_upper_bound()}}}};
-    if (options.diagnostics)
+    if (options.diagnostics) {
         result["diagnostics"] =
             query_diagnostics(text_query, *plan, options, body.value("filters", json::array()));
+        result["diagnostics"]["description"] = query.get_description();
+    }
     if (facets) {
         result["facets"] = facets->result(facet_matches ? *facet_matches : matches);
         if (pre_cutoff_facets)

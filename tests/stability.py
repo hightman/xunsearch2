@@ -291,8 +291,8 @@ with tempfile.TemporaryDirectory(prefix='xs2-stability-') as root:
                                             {'query': 'tag:' + tag, 'limit': 100, 'offset': offset,
                                              'sort': [{'field': 'price', 'order': 'asc'}]})
                     for hit in result['hits']:
-                        if hit['id'] in actual: raise AssertionError('Duplicate document: ' + hit['id'])
-                        actual[hit['id']] = hit['fields']
+                        if hit['fields']['id'] in actual: raise AssertionError('Duplicate document: ' + hit['fields']['id'])
+                        actual[hit['fields']['id']] = hit['fields']
                     if len(result['hits']) < 100: break
                     offset += 100
                     if offset > 10000: raise AssertionError('Validation partition exceeds result window')

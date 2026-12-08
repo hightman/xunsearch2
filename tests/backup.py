@@ -108,9 +108,9 @@ class OfflineBackup(unittest.TestCase):
             time.sleep(.05)
         else:self.fail(str(state))
         result = self.service.request('POST', self.base + '/search', {'query': ''}, headers=auth)
-        self.assertEqual({h['id'] for h in result['hits']}, {'archived', 'queued'})
+        self.assertEqual({h['fields']['id'] for h in result['hits']}, {'archived', 'queued'})
         synonym = self.service.request('POST', self.base + '/search', {'query': 'phone'}, headers=auth)
-        self.assertEqual([h['id'] for h in synonym['hits']], ['archived'])
+        self.assertEqual([h['fields']['id'] for h in synonym['hits']], ['archived'])
         self.assertEqual(self.service.request('POST', self.base + '/hot', {}, headers=auth)['items'][0], {'text': 'alpha', 'count': 1})
         self.tool('verify', backup=self.archive)  # starting the restore never modifies the saved copy
 
@@ -121,9 +121,9 @@ class OfflineBackup(unittest.TestCase):
         self.backup()
         self.tool('restore', backup=self.archive, data=self.restored)
         self.service = Service(self.restored, '--import-idle-ms', '0')
-        self.assertEqual([h['id'] for h in self.query()['hits']], ['old'])
+        self.assertEqual([h['fields']['id'] for h in self.query()['hits']], ['old'])
         self.service.request('POST', self.base + '/rebuild', {'action': 'finish'}, 202); self.wait(mode='normal')
-        self.assertEqual([h['id'] for h in self.query()['hits']], ['new'])
+        self.assertEqual([h['fields']['id'] for h in self.query()['hits']], ['new'])
 
     def test_tampering_missing_extra_symlink_and_traversal_are_rejected(self):
         self.backup()
