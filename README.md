@@ -31,7 +31,7 @@ cd ..
 ./build/xunsearch2 --data ./data --host 127.0.0.1 --port 8380
 ```
 
-普通开发统一使用 `build/`，原地重新编译；更新运行中的样例前先停止服务。`--enable-maintainer-mode` 使文档、词表和转换代码变化后自动重新生成资源；缺省关闭，供发布包普通编译使用。
+开发统一使用 `build/`；重新链接前停止运行中的服务。`--enable-maintainer-mode` 自动更新文档和词表资源，发布包构建默认关闭。
 
 **release 源码包已包含全部准备产物**，解压后直接执行以下命令，不需要 Autoconf、Automake、Libtool 的开发工具或 Python 生成脚本：
 
@@ -41,7 +41,7 @@ make -j4
 make install
 ```
 
-`--with-xapian=DIR` 指向安装前缀，省略时从 PATH 查找 `xapian-config`，也可设置 `XAPIAN_CONFIG`。所选库必须是实际启用了 scws2 的 xapian-scws2，普通 Xapian 不可用。configure 从其编译/链接参数及实际 scws2 库目录查找配套头文件，不依赖目录名称，也支持两者共用安装前缀；缺失头文件、必要接口或 scws2 支持时直接报错。其他库通过 pkg-config 查找，可设置 `PKG_CONFIG_PATH`。支持 `--prefix`、`--bindir`、`--sysconfdir`、`--localstatedir` 和 `DESTDIR` 分阶段安装。
+`--with-xapian=DIR` 指定 xapian-scws2 安装前缀；省略则查 PATH 中的 `xapian-config`，也可设 `XAPIAN_CONFIG`。configure 自动查找配套 scws2 头文件和库，缺少支持或必要接口时报错。其他依赖通过 pkg-config 查找，非标准路径设 `PKG_CONFIG_PATH`；支持标准安装目录选项和 `DESTDIR`。
 
 `make install` 安装服务、`xunsearch2ctl`、默认配置和可选备份工具 `xs-backup`；已有管理员配置不会被覆盖。备份工具运行时需要 Python 3，服务与控制脚本运行时不需要 Python。`--help` 或 `-h` 分组说明全部启动参数。
 
@@ -58,7 +58,7 @@ xunsearch2ctl stop
 xunsearch2ctl -c /path/to/instance.conf start
 ```
 
-`start` 等待 master 和全部 HTTP worker 就绪；`stop` 向核验过的 master 发送 SIGTERM，并等待退出，超时返回错误。`restart`/`reload` 都重新读取配置并优雅重启整个服务，监听会短暂中断，新的启动参数和全局凭据随新进程生效。状态码：运行中为 0，已停止为 3，发现不是本脚本启动的服务为 4。记录包含 PID 与进程启动时间，并核对 master 标题，过期记录不用于发送信号。
+`start` 等待服务就绪；`stop` 优雅停止并等待退出。`restart`/`reload` 重读配置后重启整个服务，监听短暂中断。`status` 退出码：0 运行，3 停止，4 非本脚本启动。脚本核验 PID、启动时间和 master 身份后才发送信号。
 
 脚本只管理由它启动的服务；手动运行的服务先按原方式停止，再改用控制脚本。修改数据目录或 PID_FILE 前也应先停止原实例。配置属于管理员可信脚本；设置密码后应保持文件仅管理员可读。控制脚本不自动切换用户，不安装 systemd 文件。
 
@@ -82,7 +82,7 @@ make -C build distcheck DISTCHECK_CONFIGURE_FLAGS='--with-xapian=/usr/local/xapi
 
 ## 日常操作
 
-先创建项目并定义字段，再提交文档。POST 接受一个文档对象或文档数组；PUT 文档使用 URL 指定主键，均为整篇替换。重建时由调用方重新提交完整数据集；字段配置不变可在线重建，字段变化则立即重置。
+POST 接受文档对象或数组；PUT 从 URL 指定主键，均为整篇替换。操作流程、字段、删除顺序及重建边界见[使用手册](docs/http-help.html)。搜索 `diagnostics=0/1/2` 分别表示正常、附带诊断、仅诊断，耗时 `elapsed_ms` 始终在顶层。
 
 查询请求默认时限为 60 秒，可通过 `--query-timeout-ms` 调整；繁忙时按错误响应及 `Retry-After` 退避。传输中断后写入结果可能未知，应先核对业务状态再决定后续操作。
 
@@ -90,7 +90,7 @@ make -C build distcheck DISTCHECK_CONFIGURE_FLAGS='--with-xapian=/usr/local/xapi
 
 ## 服务端架构
 
-服务由 master、多个 HTTP worker、一个写入协调进程和按需 importer 协作运行；正常默认 4 个常驻进程。各 worker 共用 HTTP 入口，查询与变更分别执行，项目业务索引和统计索引各自保持单点写入，不同写入单元可并行。
+服务由 master、多个 HTTP worker、一个写入协调进程和按需 importer 协作运行；默认 4 个常驻进程。各 worker 共用 HTTP 入口，查询与变更分别执行，项目业务索引和统计索引各自保持单点写入，不同写入单元可并行。
 
 [服务端架构](docs/http-help.html#architecture)集中说明项目目录、`db/db_a/db_re/log` 组成、字段存储与编码、导入确认、归档和重建切换、词典共享、故障恢复，以及超时后默认排空 60 秒的 worker 退役机制。
 

@@ -3,7 +3,7 @@
   "info": {
     "title": "xunsearch2 HTTP API",
     "version": "0.1.0",
-    "description": "字段模型：id/string/numeric，title/body 为可覆盖默认值别名。index、tokenizer、index_pos、weight、sortable 分离；所有非 null 业务原值保存返回，补充索引使用 _index。写入返回 202 表示持久入队，检索不等待。完整说明见 /docs/。 支持全局与项目 Basic：全局管理员创建项目、列出项目及服务诊断；项目账号用户名为项目名，完整管理自己的项目。详见 /docs/#authorization。"
+    "description": "内网 HTTP 全文检索服务。写入返回 202/sequence，表示持久接收；通过项目 status 确认处理进度。[使用手册](/docs/) · [鉴权](/docs/#authorization)。"
   },
   "security": [
     {
@@ -52,7 +52,7 @@
           "项目"
         ],
         "operationId": "listProjects",
-        "description": "启用全局 Basic 时仅允许全局账号；项目账号不能跨项目列举。未配置全局账号时公开。"
+        "description": "列出项目。全局 Basic 开启时仅全局管理员可用。"
       }
     },
     "/api/v1/projects/{project}": {
@@ -167,7 +167,7 @@
           "项目"
         ],
         "operationId": "putProject",
-        "description": "创建返回 201/result=created；等价配置返回 200/result=unchanged，保留数据。字段定义变化返回 200/result=reset，新字段立即生效，原文档及待处理业务写入作废，discarded 报告作废数量；同义词、词典、密码和统计保留，随后须重新提交全量文档。创建需要全局账号（未配置全局账号时开放），项目账号可完整管理自己的项目。password 省略保持、字符串设置/轮换、null 清除；仅改密码返回 updated，保留数据和字段 revision。authorization 只读，回传忽略。"
+        "description": "创建或更新项目。fields 为完整定义；任何实际变化立即重置文档和待处理业务写入，保留同义词、词典、密码及统计。仅改密码不重置。[配置变更](/docs/#schema-changes)。"
       },
       "get": {
         "summary": "查看项目配置与状态",
@@ -290,7 +290,7 @@
           "项目"
         ],
         "operationId": "getProject",
-        "description": "返回项目完整字段定义、配置与重置版本、项目凭据状态和处理状态。字段默认属性省略，不适用的 prefix 不返回。逐项解释与示例见 /docs/#project-response。"
+        "description": "返回字段、revision、项目鉴权及处理状态。省略字段默认属性；vno/prefix 只读。[响应说明](/docs/#project-response)。"
       },
       "delete": {
         "summary": "删除项目",
@@ -309,7 +309,7 @@
             "example": "demo"
           }
         ],
-        "description": "删除项目及其文档、字段、同义词、词典、凭据和搜索统计。成功后该项目不可访问；同名重新创建是一个新的空项目。",
+        "description": "删除项目全部数据及配置；同名重建为新的空项目。",
         "responses": {
           "200": {
             "description": "项目已撤销",
@@ -686,7 +686,7 @@
           "检索"
         ],
         "operationId": "searchProject",
-        "description": "**仅解析查询：设置 `\"diagnostics\": 2`，只返回 `diagnostics` 与顶层 `elapsed_ms`，不执行匹配或计数。** 请求示例下拉框可选择“仅解析查询”。\n\n**检索并查看诊断：仅设置 `\"diagnostics\": 1`，仍执行检索；`limit: 0` 只是不返回文档。** 说明见 [查询诊断](/docs/#query-diagnostics)。\n\n成功有命中的首页且 limit>0 时自动记录净化搜索字；limit=0、翻页、空查询及仅字段条件不计次。日志异步写入，不增加搜索接口的持久化等待。 可通过 collapse 按 sortable 字段分组保留代表结果。启用时 total 是折叠后数量估算，collapse.uncollapsed_total 是折叠前估算；每条命中的 collapse.others_lower_bound 是同键其他匹配的下界，不是精确组大小。 facets 支持字段分类，最多 8 个 sortable 字段；默认预算 10000 文档，显式 exact=true 全量计数。合计最多 10000 个不同字段值、8 MiB 分类值，超限返回 413/facets_too_large。"
+        "description": "diagnostics：0 正常搜索，1 附带诊断，2 仅返回 diagnostics 与 elapsed_ms。limit=0 仍匹配计数。[查询用法](/docs/#queries) · [诊断](/docs/#query-diagnostics)。"
       }
     },
     "/api/v1/projects/{project}/status": {
@@ -779,7 +779,7 @@
           "重建与进度"
         ],
         "operationId": "getProjectStatus",
-        "description": "项目处理进度、积压、导入触发条件、自动维护和搜索统计状态。HTTP 200 只表示读取成功，须检查 error；applied/accepted 是操作序号，不是文档数。字段、单位和操作流程见 /docs/#project-status。"
+        "description": "返回进度、积压及维护状态。error 为空且 applied ≥ 目标 sequence 表示已处理；重建须等待发布。[字段说明](/docs/#project-status)。"
       }
     },
     "/api/v1/projects/{project}/documents/{id}": {
@@ -858,7 +858,8 @@
         "tags": [
           "文档"
         ],
-        "operationId": "putDocument"
+        "operationId": "putDocument",
+        "description": "按 URL 主键整篇 upsert；正文可省略主键，提供时须一致。省略字段不保留旧值。[写入](/docs/#writes)。"
       },
       "delete": {
         "summary": "按 ID 删除文档",
@@ -918,7 +919,7 @@
           "文档"
         ],
         "operationId": "deleteDocument",
-        "description": "\n删除按服务接受的 sequence 顺序异步执行，不要求文档已经可检索，也不取消或跳过此前接受的写入；即使此前写入已被 importer 取走，删除仍会继续处理。202 仅表示已持久接受，期间旧内容可能可见。正常模式下，error 为空且 applied >= 删除 sequence 后删除完成；之后接受的同 ID 写入仍可重新创建文档。并发请求按接受顺序而非发起时间排序。在线重建时删除仅作用于新数据集，原内容直到 finish 完成仍可检索；cancel 会丢弃本次重建的删除。字段条件在实际执行时求值。导入失败须修复原因并 retry，不应把 202 当成完成。详见 /docs/#delete-order。"
+        "description": "按接受顺序异步删除，包括此前仍待导入的文档。后续同主键写入可重建文档；在线重建仅修改新数据集。[删除顺序](/docs/#delete-order)。"
       },
       "get": {
         "summary": "读取已提交文档",
@@ -987,7 +988,8 @@
         "tags": [
           "文档"
         ],
-        "operationId": "getDocument"
+        "operationId": "getDocument",
+        "description": "读取已生效的业务原值；不存在、已删除或尚未导入时返回 404。"
       }
     },
     "/api/v1/projects/{project}/rebuild": {
@@ -1068,7 +1070,7 @@
           "重建与进度"
         ],
         "operationId": "rebuildProject",
-        "description": "begin/finish/cancel 用于字段不变的全量重建，完成前仍可查询原有文档；调用方需重新提交完整数据。reset 立即清空文档和待处理业务写入，取消当前重建，保留字段、同义词、词典、密码及搜索统计。reset 成功返回 200/result=reset，在线重建操作返回 202。"
+        "description": "begin/finish/cancel 在线重建，发布前保留旧内容查询；调用方须提交全量数据。reset 立即清空文档及待处理业务写入，保留配置、同义词、词典、密码和统计。[操作流程](/docs/#rebuild)。"
       }
     },
     "/api/v1/projects/{project}/retry": {
@@ -1388,7 +1390,8 @@
         "tags": [
           "文档"
         ],
-        "operationId": "postDocuments"
+        "operationId": "postDocuments",
+        "description": "接受单个文档或 1～500 篇数组，整批校验后持久接收；同主键整篇替换。[写入](/docs/#writes)。"
       },
       "delete": {
         "tags": [
@@ -1407,7 +1410,7 @@
             "example": "demo"
           }
         ],
-        "description": "整批验证后接受，返回 202/sequence。ids 与 field/terms 互斥；字段条件在实际执行删除时求值，OR 匹配任意一个词。此前接受的写入可能被选中，之后的写入保留。在线重建期间仅修改本次重建数据；保留项目配置和搜索统计。\n删除按服务接受的 sequence 顺序异步执行，不要求文档已经可检索，也不取消或跳过此前接受的写入；即使此前写入已被 importer 取走，删除仍会继续处理。202 仅表示已持久接受，期间旧内容可能可见。正常模式下，error 为空且 applied >= 删除 sequence 后删除完成；之后接受的同 ID 写入仍可重新创建文档。并发请求按接受顺序而非发起时间排序。在线重建时删除仅作用于新数据集，原内容直到 finish 完成仍可检索；cancel 会丢弃本次重建的删除。字段条件在实际执行时求值。导入失败须修复原因并 retry，不应把 202 当成完成。详见 /docs/#delete-order。",
+        "description": "ids 与 field/terms 二选一；字段词按 OR 匹配，在执行时求值。整批异步删除，顺序及重建规则同单条删除。[删除说明](/docs/#delete-order)。",
         "requestBody": {
           "required": true,
           "content": {
@@ -1563,8 +1566,7 @@
               }
             }
           }
-        },
-        "description": ""
+        }
       },
       "post": {
         "tags": [
@@ -1782,8 +1784,7 @@
               }
             }
           }
-        },
-        "description": ""
+        }
       },
       "put": {
         "tags": [
@@ -1990,7 +1991,7 @@
         ],
         "operationId": "getDictionary",
         "summary": "读取待生效项目词典",
-        "description": "无 dict.txt 时返回当前在线叠加词典；pending 表示副本与在线版本不同。",
+        "description": "返回待生效词典及版本状态；pending 表示与在线版本不同。[词典](/docs/#dictionary)。",
         "parameters": [
           {
             "name": "project",
@@ -2041,7 +2042,7 @@
         ],
         "operationId": "putDictionary",
         "summary": "校验并保存待生效词典",
-        "description": "UTF-8 文本，最多 1 MiB，另受 HTTP 1 MiB 正文预算限制。叠加默认词典；只有 reset 或 rebuild 完成才激活。空字符串表示下次去除项目叠加词典。",
+        "description": "上传 UTF-8 项目叠加词典，reset 或 rebuild 发布时生效；空文本清除叠加层。JSON 正文最多 1 MiB。[格式与激活](/docs/#dictionary)。",
         "parameters": [
           {
             "name": "project",
@@ -2092,7 +2093,7 @@
         ],
         "operationId": "clearDictionary",
         "summary": "安排清除项目叠加词典",
-        "description": "写入空 dict.txt，当前在线版继续使用，直到 reset 或 rebuild 完成；不删除默认词典。",
+        "description": "保存空副本，下次 reset/rebuild 移除项目叠加词典；当前分词不变。",
         "parameters": [
           {
             "name": "project",
@@ -2135,7 +2136,7 @@
         ],
         "operationId": "getActiveDictionary",
         "summary": "读取当前在线项目词典",
-        "description": "返回当前生效的叠加词典文本。builtin 表示只使用服务默认词典，不返回默认词库内容。",
+        "description": "返回在线项目叠加词典；builtin 表示只用默认词库，不返回默认词库内容。",
         "parameters": [
           {
             "name": "project",
@@ -2188,7 +2189,7 @@
         ],
         "operationId": "tokenizeText",
         "summary": "诊断当前在线 scws2 分词",
-        "description": "使用当前生效词典，不激活已上传的待生效版本。返回 UTF-8 字节与 Unicode 码点跨度；诊断针对默认 scws2 分词，不执行 full/split 等字段规则，不提供 TF-IDF。",
+        "description": "使用在线词典诊断 scws2，返回字节/码点跨度；不执行字段规则分词或 TF-IDF。[分词诊断](/docs/#dictionary)。",
         "parameters": [
           {
             "name": "project",
@@ -2251,7 +2252,7 @@
         ],
         "summary": "获取热门搜索统计",
         "operationId": "getHotSearches",
-        "description": "默认累计频次；只统计真实成功、有命中、limit>0、offset=0 且净化后非空的搜索。异步持久聚合可能延迟。按次数降序、同次数按文本字节序。",
+        "description": "按真实搜索次数降序，同次数按文本字节序；默认累计统计。[计次、周期与延迟](/docs/#search-logs)。",
         "parameters": [
           {
             "name": "project",
@@ -2318,7 +2319,7 @@
         ],
         "summary": "查看当前 HTTP worker 的日志缓冲诊断",
         "operationId": "loggingDiagnostics",
-        "description": "需要全局账号（未配置时开放）。返回本次响应所属服务进程的统计，自该进程启动时累计，不是全服务总数。persisted_events 表示已保存待处理，不保证已计入热门搜索。",
+        "description": "当前响应进程的日志计数，非全服务合计；persisted_events 尚不保证计入热搜。全局 Basic 开启时仅全局管理员可用。",
         "responses": {
           "200": {
             "description": "本次响应所属服务进程的搜索统计诊断",
@@ -2371,7 +2372,7 @@
             "example": "demo"
           }
         ],
-        "description": "按原词前缀，再按全拼/首字母前缀召回。各层按真实搜索次数、业务文档频次降序及文本字节序排序。 排除原查询、去重并验证当前业务命中；不递归写搜索日志。每层最多取 100 项，总共最多校验 100 个候选，词项展开上限 256；达到预算可能少于 limit。",
+        "description": "按原词、全拼和首字母前缀补全；排除原输入、去重并验证业务命中。最多校验 100 个候选，结果可能少于 limit。[辅助检索](/docs/#search-logs)。",
         "requestBody": {
           "required": true,
           "content": {
@@ -2438,7 +2439,7 @@
             "example": "demo"
           }
         ],
-        "description": "按分词 OR 召回，先按相关性，再按真实搜索次数、业务文档频次及文本字节序排序。 排除原查询、去重并验证当前业务命中；不递归写搜索日志。每层最多取 100 项，总共最多校验 100 个候选，词项展开上限 256；达到预算可能少于 limit。",
+        "description": "按分词 OR 召回，相关性优先；排除原输入、去重并验证业务命中。最多校验 100 个候选。[辅助检索](/docs/#search-logs)。",
         "requestBody": {
           "required": true,
           "content": {
@@ -2505,7 +2506,7 @@
             "example": "demo"
           }
         ],
-        "description": "依次召回全拼/首字母、模糊音、拼写纠错。只返回建议，不替换业务查询；原输入可以零命中。 排除原查询、去重并验证当前业务命中；不递归写搜索日志。每层最多取 100 项，总共最多校验 100 个候选，词项展开上限 256；达到预算可能少于 limit。",
+        "description": "依次使用拼音、模糊音和拼写纠错，只返回建议。排除原输入并验证业务命中；最多校验 100 个候选。[辅助检索](/docs/#search-logs)。",
         "requestBody": {
           "required": true,
           "content": {
@@ -2685,7 +2686,7 @@
         "tags": [
           "服务"
         ],
-        "description": "快速读取服务级运行采样，不进入查询线程池。字段、单位与计数生命周期见 /docs/#runtime-diagnostics。全局 Basic 开启时必须使用全局凭据。 输出预算耗尽时仍可能返回 503。",
+        "description": "服务级运行采样；全局 Basic 开启时仅全局管理员可读。查询队列满时仍可用，输出过载可能 503。[指标说明](/docs/#runtime-diagnostics)。",
         "parameters": [],
         "responses": {
           "200": {
@@ -2718,7 +2719,7 @@
         "tags": [
           "重建与进度"
         ],
-        "description": "按需读取项目索引容量、导入批次和最近失败原因；日常高频轮询进度建议使用 /status 子接口。说明见 /docs/#runtime-diagnostics。",
+        "description": "读取项目容量、导入统计及最近失败；高频进度轮询使用项目 status。[指标说明](/docs/#runtime-diagnostics)。",
         "parameters": [
           {
             "name": "project",
@@ -2760,7 +2761,7 @@
       "basicAuth": {
         "type": "http",
         "scheme": "basic",
-        "description": "全局账号由 XS_ADMIN_USER/XS_ADMIN_PASSWORD 配置，可访问所有资源；项目账号用户名固定为项目名，密码通过 PUT 项目的 password 设置，可完整管理本项目（含删除）。未设置全局账号时创建/列表/服务诊断/文档开放，设密码的项目仍受保护。启用全局账号后文档也允许任意有效项目账号。Basic 不加密链路。"
+        "description": "全局账号管理全部资源；项目账号（用户名为项目名）完整管理本项目。未设全局账号时服务入口开放，项目密码仍有效。[访问规则](/docs/#authorization)。"
       }
     },
     "schemas": {
@@ -2801,7 +2802,7 @@
           },
           "index_pos": {
             "type": "boolean",
-            "description": "支持按词序匹配的短语和 NEAR/ADJ 条件，与评分独立。title/body 默认 true（更换 tokenizer 不改变此默认值）；普通 string 的 default 分词默认 true，规则分词默认 false；id 固定 false，numeric 禁止配置。"
+            "description": "是否保存词序位置，用于短语/NEAR/ADJ，与评分独立。title/body 默认 true；string 的 default 分词默认 true，规则分词默认 false。id 固定 false，numeric 禁用。"
           },
           "sortable": {
             "type": "boolean",
@@ -2828,7 +2829,7 @@
           "name"
         ],
         "additionalProperties": false,
-        "description": "id 只允许 name/type；numeric 只允许 name/type/sortable；只读 vno/prefix 回传忽略。其他配置严格校验。所有非 null 原值保存返回。"
+        "description": "字段定义；默认值按 type 和 tokenizer 展开。[类型与属性](/docs/#field-types)。"
       },
       "DocumentFields": {
         "type": "object",
@@ -2851,7 +2852,7 @@
             }
           ]
         },
-        "description": "平铺业务文档，字段必须在项目 schema 中声明。POST 必须包含项目的主键业务字段；PUT 可省略，由 URL 补入，提供时必须一致。缺失/null 不保存原值，非 null 原值自动保存返回。_index 是保留协议属性，不返回；其他未知 _ 属性拒绝。整篇 upsert 同时替换原值及补充索引。"
+        "description": "平铺业务文档。POST 必带主键；PUT 可由 URL 补入。缺失/null 不保存，非 null 原值返回；_index 只补充索引。每次 upsert 替换整篇。"
       },
       "Batch": {
         "oneOf": [
@@ -2998,7 +2999,7 @@
           "match_info": {
             "type": "boolean",
             "default": false,
-            "description": "每条命中增加 match：包含与顶层 percent 相同的百分比、业务字段名还原后的实际匹配词及 truncated，最多 256 项。常规 percent/rank/weight 不依赖此开关。百分比不是概率。"
+            "description": "每条命中增加实际匹配词与 truncated，最多 256 项；match.percent 等于顶层 percent。"
           },
           "diagnostics": {
             "type": "integer",
@@ -3008,7 +3009,7 @@
               2
             ],
             "default": 0,
-            "description": "诊断模式：0（默认）正常搜索，不返回诊断；1 执行搜索并返回 diagnostics；2 只解析查询，响应仅包含 diagnostics 和顶层 elapsed_ms，不匹配、计数或记录日志。模式 2 使用 query/filters/boost/default_op/synonyms/synonym_weight，忽略其他已知结果选项且不校验其值。limit=0 仍执行匹配计数。完整示例见 /docs/#query-diagnostics。"
+            "description": "0 默认搜索；1 搜索并附带诊断；2 仅返回 diagnostics/elapsed_ms，不匹配或记日志。模式 2 只处理查询条件，忽略结果选项。[诊断](/docs/#query-diagnostics)。"
           },
           "snippets": {
             "$ref": "#/components/schemas/SnippetOptions"
@@ -3058,7 +3059,7 @@
           "sequence"
         ],
         "additionalProperties": false,
-        "description": "202 表示已持久接收，不保证已可检索。保留 sequence 并通过项目 status 确认处理进度。待处理写入达到服务容量时返回 503；write_budget_unknown 表示需检查报错项目的数据完整性或权限。"
+        "description": "202 仅表示持久接收；用 sequence 与项目 status 确认进度。容量不足返回 503。"
       },
       "Error": {
         "type": "object",
@@ -3203,7 +3204,7 @@
           "revision"
         ],
         "additionalProperties": false,
-        "description": "项目配置及操作结果。GET 详情必含 name、fields、revision、status、authorization；result/discarded 只用于变更响应。只读属性原样 PUT 回传会被忽略。"
+        "description": "项目配置及变更结果；result/discarded 仅用于变更响应，已知只读项可原样回传。"
       },
       "ProjectConfiguration": {
         "type": "object",
@@ -3275,11 +3276,11 @@
             "writeOnly": true,
             "minLength": 1,
             "maxLength": 256,
-            "description": "省略保持原密码，字符串设置/轮换（实际限制为 1～256 UTF-8 字节，禁止 ASCII 控制字符/DEL），null 清除。单独修改不重置索引和 revision，返回 updated；清除本来不存在的密码返回 unchanged。项目用户名固定为项目名。"
+            "description": "省略保持；字符串设置/轮换，null 清除。1～256 UTF-8 字节，禁止控制字符。单独修改不重置；用户名为项目名。"
           }
         },
         "additionalProperties": false,
-        "description": "新项目必须提供 fields。已有项目省略 fields 保持配置；提供时是完整定义，规范化后一致不重置，任何实际变化立即重置并作废待处理业务写入。字段顺序、名称、类型标签和属性均参与比较；只读 name/revision/status/result/discarded 和字段 vno/prefix 回传忽略。 password 可单独更新，省略保持；authorization 只读回传忽略。字段与密码同时修改时一起生效；失败后以返回错误和项目状态为准。GET 不返回密码或校验值。"
+        "description": "新项目必填 fields；已有项目省略则保持，提供则完整替换。规范化后任何字段变化立即重置。已知只读项回传忽略，未知项报错。[变更规则](/docs/#schema-changes)。"
       },
       "ProjectStatus": {
         "type": "object",
@@ -3294,7 +3295,7 @@
               "archiving",
               "publishing"
             ],
-            "description": "normal：正常使用；rebuilding：写入新数据集、查询原数据；finishing：等待重建完成与发布；canceling：取消重建，暂不接受文档写入；archiving：自动归档中；publishing：正在发布维护结果。mode 与 error 独立，normal 不代表没有故障。"
+            "description": "normal 正常；rebuilding 写新查旧；finishing 等待发布；canceling 取消中、拒绝文档写入；archiving/publishing 自动维护。故障另看 error。"
           },
           "accepted": {
             "type": "integer",
@@ -3306,7 +3307,7 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0,
-            "description": "已确认处理到的操作序号。error 为空且 applied >= 写入响应的 sequence 表示该操作已处理；在线重建中只表示新数据集已处理，须 finish 完成才发布。reset 会作废旧操作，后续写入也可能改变文档。"
+            "description": "已处理到的操作序号；error 为空且 ≥ 目标 sequence 表示处理完成。重建仍须 finish 发布，reset 会作废旧业务操作。"
           },
           "error": {
             "type": "string",
@@ -3375,7 +3376,7 @@
                   "clock_adjustment",
                   "blocked"
                 ],
-                "description": "当前优先原因：blocked 表示故障阻塞；否则依次为 control（需优先处理的控制操作，例如字段词项删除或项目维护）、documents（数量）、bytes（容量）、clock_adjustment（时钟回退）、max_wait（最老等待）、idle（最近提交后空闲）；空字符串表示无积压或尚未满足阈值。"
+                "description": "优先原因：blocked 故障；control 控制操作；documents/bytes 数量/容量；clock_adjustment 时钟回退；max_wait 最长等待；idle 空闲。无积压或未达阈值为空。"
               },
               "limits": {
                 "type": "object",
@@ -3535,7 +3536,7 @@
             "maxLength": 180
           }
         },
-        "description": "全局单向源词→目标词数组，不指定字段；每词 1～180 UTF-8 字节，禁止控制字符，统一小写、合并 ASCII 空格并去首尾空格。目标去重、自环忽略；每请求最多 5000 关系。多词短语以空格连接，双向关系需分别配置。"
+        "description": "项目内单向词表，不指定字段；每词 1～180 UTF-8 字节，统一小写及 ASCII 空格。目标去重、自环忽略；每请求最多 5000 关系。[词表规则](/docs/#synonyms)。"
       },
       "SynonymList": {
         "type": "object",
@@ -4014,7 +4015,7 @@
         "required": [
           "fields"
         ],
-        "description": "对 query+filters 的匹配文档按 sortable 字段分类，评分截断、折叠和分页前计数。默认有预算；exact=true 时不接受 budget。启用非零 cutoff 时增加一次独立匹配。",
+        "description": "按 sortable 整值分类，在 cutoff/collapse/分页前计数；exact=true 与 budget 互斥。[精确性与预算](/docs/#facets)。",
         "properties": {
           "fields": {
             "type": "array",
@@ -4192,7 +4193,7 @@
         "properties": {
           "description": {
             "type": "string",
-            "description": "最终构建的 Query.get_description() 完整原始输出；普通模式交给 Xapian Enquire 检索，仅诊断模式只描述它，包含字段原生前缀、value slot、位置窗口、评分倍率、boost 和 filters；不还原业务字段名，不是可回传 query 的序列化格式。此字符串不截断；truncated 只表示 expression/terms 被截断，响应整体超过 4 MiB 返回 413/result_too_large。",
+            "description": "完整 Query.get_description()，保留原生前缀、slot 和查询参数，不可作为 query 回传。不截断；truncated 仅指 expression/terms，整体超限返回 413/result_too_large。",
             "example": "Query(Balpha@1)"
           },
           "default_op": {
@@ -4224,7 +4225,7 @@
             "description": "仅表示 expression 或 terms 达到诊断预算，不代表 description 被截断。"
           }
         },
-        "description": "搜索请求 diagnostics=1 或 2 时返回；普通模式中随搜索结果返回，仅诊断模式 diagnostics=2 时不执行匹配。description 是含 filters 的最终原生 Query，expression/terms 是合并 filters 前含 boost 的结构。所有诊断受 4 MiB 响应限制。",
+        "description": "diagnostics=1 或 2 时返回；description 包含最终 filters/boost，expression/terms 为外层 filters 合并前的查询。响应最多 4 MiB。",
         "required": [
           "default_op",
           "description",
@@ -4616,7 +4617,7 @@
             "additionalProperties": false
           }
         ],
-        "description": "and/or/xor 组合；xor 为奇数个子条件匹配。and_not 排除右侧；and_maybe 右侧只加分；filter 两侧必须匹配、右侧不评分。all/none 不接受 args。有序值和范围使用顶层 filters。字符串叶子共用字段、词典、tokenizer 与同义词规则。"
+        "description": "布尔组合；xor 匹配奇数个分支，and_maybe 右侧仅加分，filter 右侧不评分。all/none 不接受 args；范围使用 filters。[组合语法](/docs/#query-composition)。"
       },
       "SearchQuery": {
         "oneOf": [
@@ -4629,7 +4630,7 @@
           }
         ],
         "default": "",
-        "description": "字符串或结构化表达式；空字符串/all 匹配全部，none 不匹配。query 与 boost 合计最多 128 节点（字符串和对象均计数）、16 层、16384 UTF-8 字节，单个字符串最多 4096 字节。超预算 413/query_budget_exceeded。"
+        "description": "字符串或表达式；空字符串/all 匹配全部，none 不匹配。query+boost 最多 128 节点、16 层、16384 UTF-8 字节；单串最多 4096 字节。超限返回 413/query_budget_exceeded。"
       },
       "Cutoff": {
         "type": "object",
@@ -4704,7 +4705,6 @@
             "type": "array",
             "items": {
               "type": "object",
-              "description": "",
               "required": [
                 "upper_ms",
                 "count"
@@ -4723,7 +4723,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "15 个非累计桶；upper_ms 为包含边界的毫秒上界，末桶为 null。"
           }
         }
       },
@@ -4801,7 +4801,6 @@
       },
       "DiagnosticWorker": {
         "type": "object",
-        "description": "",
         "required": [
           "pid",
           "sample_age_ms",
@@ -4895,7 +4894,6 @@
       },
       "DiagnosticCoordinator": {
         "type": "object",
-        "description": "",
         "required": [
           "pid",
           "sample_age_ms",
@@ -4970,7 +4968,6 @@
             "type": "array",
             "items": {
               "type": "object",
-              "description": "",
               "required": [
                 "pid",
                 "kind",
@@ -5002,7 +4999,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "活动任务：pid、kind 和自启动起的 elapsed_ms；短任务可能不在采样中。"
           }
         }
       },
@@ -5118,7 +5115,6 @@
           },
           "process_events": {
             "type": "object",
-            "description": "",
             "required": [
               "worker_restarts",
               "coordinator_restarts",
@@ -5218,7 +5214,6 @@
           },
           "limits": {
             "type": "object",
-            "description": "",
             "required": [
               "workers",
               "query_threads_per_worker",
@@ -5280,7 +5275,6 @@
       },
       "DiagnosticFailure": {
         "type": "object",
-        "description": "",
         "required": [
           "kind",
           "message",
@@ -5306,7 +5300,7 @@
       },
       "ImportDiagnostics": {
         "type": "object",
-        "description": "随项目保存，master 重启及 reset/rebuild 保留，删除并新建项目归零。仅计已确认队列记录，重放不重复计数；被 reset 丢弃的队列不计入成功。last_failure 重试成功后仍保留，当前是否失败以 status.error 为准。",
+        "description": "持久累计，reset/rebuild 保留，删除项目归零；只计确认记录，重放不重复。last_failure 保留最近失败，当前故障看项目状态。",
         "required": [
           "since_ms",
           "batches",
@@ -5357,7 +5351,6 @@
           },
           "last_batch": {
             "type": "object",
-            "description": "",
             "required": [
               "at_ms",
               "sequence",
@@ -5465,7 +5458,6 @@
               },
               "error": {
                 "type": "object",
-                "description": "",
                 "required": [
                   "kind",
                   "message"
@@ -5479,7 +5471,8 @@
                     "type": "string",
                     "description": "可供管理员定位的简短原因。"
                   }
-                }
+                },
+                "description": "读取失败时返回 kind/message。"
               }
             }
           },
@@ -5513,7 +5506,6 @@
               },
               "error": {
                 "type": "object",
-                "description": "",
                 "required": [
                   "kind",
                   "message"
@@ -5527,13 +5519,13 @@
                     "type": "string",
                     "description": "原因。"
                   }
-                }
+                },
+                "description": "读取失败时返回 kind/message。"
               }
             }
           },
           "processing": {
             "type": "object",
-            "description": "",
             "required": [
               "index",
               "search_log"
@@ -5545,7 +5537,8 @@
               "search_log": {
                 "$ref": "#/components/schemas/ImportDiagnostics"
               }
-            }
+            },
+            "description": "业务索引与搜索统计的持久导入计数。"
           },
           "active_importers": {
             "$ref": "#/components/schemas/ImporterActivity"
@@ -5612,7 +5605,7 @@
             "description": "上述变更任务关闭元数据连接的耗时，包含未提交事务的回滚以及 SQLite 连接关闭可能触发的收尾/检查点。"
           }
         },
-        "description": "master 会话内累计，worker/coordinator 替换不清零。包含失败尝试，计数不是文档数；各阶段的对象、次数和并行范围不同，不能直接相加或相减各阶段 P95。只保存耗时汇总，不保存请求正文。"
+        "description": "master 会话累计，含失败尝试；worker 替换不清零。阶段次数及并行范围不同，不能直接相加或相减 P95。"
       }
     }
   },
