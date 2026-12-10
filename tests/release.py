@@ -27,6 +27,23 @@ class Versions(unittest.TestCase):
                 version.select('0.1.1', requested)
         with self.assertRaises(ValueError):version.select('0.1.2')
 
+    def test_source_extraction_handles_canonical_tmp_and_rejects_escape(self):
+        import io
+        import tarfile
+        def archive(name):
+            output = io.BytesIO()
+            with tarfile.open(fileobj=output, mode='w') as tar:
+                member = tarfile.TarInfo(name); member.size = 2
+                tar.addfile(member, io.BytesIO(b'ok'))
+            return output.getvalue()
+        with tempfile.TemporaryDirectory(dir='/tmp') as temp:
+            work = Path(temp)
+            release.extract_source(archive('.clang-format'), work)
+            self.assertEqual((work / '.clang-format').read_text(), 'ok')
+            for name in ['../escape', '/escape']:
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    release.extract_source(archive(name), work)
+
     def test_publication_tags_even_commit_and_advances_main(self):
         with tempfile.TemporaryDirectory(prefix='xs2-publish-', dir='/tmp') as temp:
             root = Path(temp); repo = root / 'repo'; repo.mkdir()

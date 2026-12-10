@@ -22,6 +22,16 @@ def run(*args, cwd=None, capture=False):
     return result.stdout.strip() if capture else None
 
 
+def extract_source(exported, work):
+    work = work.resolve()
+    with tarfile.open(fileobj=io.BytesIO(exported)) as archive:
+        for member in archive.getmembers():
+            destination = (work / member.name).resolve()
+            if work not in destination.parents or not (member.isdir() or member.isfile()):
+                raise ValueError('unsafe source archive entry: ' + member.name)
+        archive.extractall(work, **({'filter': 'data'} if hasattr(tarfile, 'data_filter') else {}))
+
+
 def publish(target, following, tag, assets, notes):
     (ROOT / 'VERSION').write_text(target + '\n')
     run('git', 'add', 'VERSION')
@@ -80,12 +90,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='xunsearch2-release-', dir='/tmp') as temporary:
         work = Path(temporary)
         exported = subprocess.check_output(['git', 'archive', '--format=tar', 'HEAD'], cwd=ROOT)
-        with tarfile.open(fileobj=io.BytesIO(exported)) as archive:
-            for member in archive.getmembers():
-                destination = (work / member.name).resolve()
-                if work not in destination.parents or not (member.isdir() or member.isfile()):
-                    raise ValueError('unsafe source archive entry: ' + member.name)
-            archive.extractall(work, **({'filter': 'data'} if hasattr(tarfile, 'data_filter') else {}))
+        extract_source(exported, work)
         (work / 'VERSION').write_text(target + '\n')
         run('sh', 'bootstrap', cwd=work)
         build = work / 'build'; build.mkdir()
