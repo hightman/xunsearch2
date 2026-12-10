@@ -11,6 +11,7 @@ AM_LDFLAGS = $(XS_LDFLAGS) $(XS_RPATH)
 LDADD = libxs.la $(XAPIAN_LIBS) $(LIBEVENT_LIBS) $(SQLITE_LIBS) $(CRYPTO_LIBS)
 bin_PROGRAMS = xunsearch2
 xunsearch2_SOURCES = src/main.cpp
+src/xunsearch2-main.$(OBJEXT): Makefile $(srcdir)/VERSION
 xunsearch2_CPPFLAGS = $(AM_CPPFLAGS) -DXS_DEFAULT_CONFIG='"$(XS_DEFAULT_CONFIG)"' -DXS_DEFAULT_DATA='"$(XS_DEFAULT_DATA)"'
 noinst_LTLIBRARIES = libxs.la
 src/api.lo: generated/resources.hpp
