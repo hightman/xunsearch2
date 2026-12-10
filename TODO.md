@@ -181,7 +181,7 @@ Xapian 原生支持通过 stub 配合 xapian-tcpsrv/progsrv 等工具访问远�
 - [x] **Autoconf/Automake/Libtool 构建发布**：bootstrap 补齐 Autotools 支持文件、内嵌 HTTP 资源和拼音表；生成文件不跟踪 Git。Git 开发启用 maintainer mode，make dist 刷新并带入发布包；发布包正常 configure/make/install 不运行 Python 或 Autotools 重生成。仅通过 Xapian 选择 scws2，按实际链接库推导头文件，编译/链接及运行检查拒绝无效或未启用 scws2 的 Xapian；12 项配置边界检查通过。DESTDIR、安装控制脚本与配置已提供。
 - [x] **启动配置文件**：主程序与控制脚本共用 key=value；-c/--config、默认文件、命令行覆盖及 --check-config；完整注释样例，安装保留已有配置与符号链接，最新样例单独提供。
 - [x] **发行政策与脚本**：GPL-2.0-or-later；VERSION 单一来源，patch 奇数开发/偶数发行。release.sh 默认只验证准备，--publish 创建正式提交/tag、上传 GitHub Releases，成功后转下一开发版；源码包、SHA256SUMS 与实验性状态说明随发行提供。
-- [ ] **Dockerfile（下一版本）**：下载 GitHub Release 源码附件构建，首个源码发行版发布后再实施。
+- [x] **Dockerfile**：从 GitHub 正式 Release 校验下载并多阶段构建，/data 持久化配置与项目；首次初始化不覆盖已有配置，前台 PID 1、非 root 默认用户及 bind mount UID 映射。d1 构建及默认安全配置运行验收通过，环境与边界见验证记录。
 - [ ] **稳定性与容量验证**：已完成下列本机混合负载、逐篇一致性和 ENOSPC 批次；继续推进长时间持续负载、更大数据集/更多项目、目标文件系统和真实断电，明确部署环境上的实际容量。
 
 ### 运行诊断与稳定性验收

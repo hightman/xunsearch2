@@ -17,6 +17,36 @@
 
 写入返回 `202 Accepted` 表示已持久接收，未保证立即可检索。应用应保留 `sequence`，通过项目状态确认处理进度；等待期间仍可正常查询已生效内容。字段定义的任何实际变化都会清空原有文档和待处理业务写入，修改前须准备全量数据。
 
+## Docker 部署
+
+Dockerfile 使用 Ubuntu 22.04 多阶段构建，从 GitHub 下载最新正式 Release 及依赖，校验 SHA-256；不会编译当前工作区的服务源码。镜像内版本以 `xunsearch2 --version` 为准，依赖固定版本与来源记录在 `/opt/xunsearch2/share/xunsearch2/image-versions` 和 `sources/` 中。
+
+```sh
+docker build -t xunsearch2:local .
+mkdir -p ./data
+docker run -d --name xunsearch2 --stop-timeout 90 \
+  --user "$(id -u):$(id -g)" \
+  -p 127.0.0.1:8380:8380 -v "$PWD/data:/data" xunsearch2:local
+```
+
+数据与配置共用挂载目录：`./data/xunsearch2.conf` 保存配置，项目位于 `./data/projects/`。首次启动原子生成配置，后续启动、替换容器和升级镜像均不覆盖已有文件。编辑后执行 `docker restart --time 90 xunsearch2`；容器删除不会删除 bind mount 的内容。
+
+初始配置启用 `data=/data`、`host=0.0.0.0`、`port=8380`，其余选项附完整注释。命令行覆盖配置，例如镜像名后加 `--query-threads 8`，不会改写配置文件。修改监听端口时也须调整 Docker 端口映射。需要内网访问时，将映射中的 127.0.0.1 换为宿主机内网地址。
+
+镜像默认 UID/GID 为 10001，直接使用 named volume 时可省略 --user；bind mount 示例使用宿主机 UID/GID，便于直接编辑 0600 配置。已有目录须允许该 UID 读写；镜像不自动递归 chown。主程序以前台 PID 1 运行，docker stop 直接发送 SIGTERM，建议给 90 秒优雅退出时间。容器内不使用 xunsearch2ctl 转为后台。
+
+默认版本 `latest` 在构建时解析；Docker 缓存可能复用旧层，获取新 Release 时加 `--no-cache`，或固定版本和摘要：
+
+```sh
+docker build -t xunsearch2:0.1.2 \
+  --build-arg XUNSEARCH2_VERSION=0.1.2 \
+  --build-arg XUNSEARCH2_SHA256=037d79811edbc73e4fc8eb81c463481301c54e46c19541820c7a0f586d0d6284 .
+```
+
+依赖可用 SCWS2_VERSION/SCWS2_SHA256、XAPIAN_VERSION/XAPIAN_SHA256、SCWS2_DICT_URL/SCWS2_DICT_SHA256 调整；更新时版本和摘要须匹配。BUILD_JOBS 默认 2；下载 Ubuntu 依赖较慢时，可指定 `--build-arg APT_MIRROR=http://mirrors.aliyun.com/ubuntu`，默认仍用 Ubuntu 官方源。完整源包、校验记录与许可证保留在镜像的 `sources/` 中，编译器和开发头文件不进入运行层。此处提供自行构建方式，不代表已发布公共镜像。
+
+容器验收可执行 `python3 tests/docker.py IMAGE --ssh HOST`，在目标主机用 sudo -n docker 创建临时容器和卷，验证中文索引、PID 1、配置/数据/队列持久化、CLI 覆盖和优雅退出；只清理测试创建的资源。 d1 默认安全配置验收通过；d6 的旧 Docker 安全策略存在兼容限制，详见[验证记录](docs/validation.md#docker-部署验收2026-12-10)。
+
 ## 构建与安装
 
 编译需要 C++17 编译器、POSIX make、pkg-config、libevent 2.1+、SQLite3 3.24+、OpenSSL Crypto 3.0+、启用 scws2/inmemory 的 xapian-scws2，以及提供 `scws2_clone` 的 scws2。nlohmann/json 随源码提供。
@@ -96,7 +126,7 @@ make -C build dist
 make -C build distcheck DISTCHECK_CONFIGURE_FLAGS='--with-xapian=/usr/local/xapian2'
 ```
 
-Git 源码的准备与发包需要 Python 3.9+ 和 Autotools；`make dist` 带入 configure、构建支持文件及文档/拼音生成产物。应下载 Release 附件的源码包；GitHub 自动生成的 Source code 归档不含这些产物，需先运行 bootstrap。Dockerfile 计划在已有源码发行包之后的下一版本提供，本版不包含它。
+Git 源码的准备与发包需要 Python 3.9+ 和 Autotools；`make dist` 带入 configure、构建支持文件及文档/拼音生成产物。应下载 Release 附件的源码包；GitHub 自动生成的 Source code 归档不含这些产物，需先运行 bootstrap。Docker 镜像从正式 Release 源码构建，见下方 Docker 部署。
 
 服务运行后可访问：
 

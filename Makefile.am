@@ -72,7 +72,7 @@ PINYIN_INPUTS = third_party/pinyin/sources.json third_party/pinyin/characters.tx
   third_party/pinyin/phrases.txt third_party/pinyin/phrases-extra.txt third_party/pinyin/overrides.txt
 PREPARED = generated/resources.hpp generated/http-help.html generated/openapi.json generated/api-ui.html generated/pinyin/table.inc \
   generated/pinyin/table.json generated/pinyin/pinyin_data.hpp
-EXTRA_DIST = bootstrap release.sh VERSION COPYING RELEASE.md README.md TODO.md scripts/release.py scripts/version.py tests/release.py $(WEB_INPUTS) $(PINYIN_INPUTS) $(PREPARED) \
+EXTRA_DIST = Dockerfile .dockerignore docker/build.sh docker/entrypoint.sh tests/docker.py bootstrap release.sh VERSION COPYING RELEASE.md README.md TODO.md scripts/release.py scripts/version.py tests/release.py $(WEB_INPUTS) $(PINYIN_INPUTS) $(PREPARED) \
   scripts/generate_resources.py scripts/generate_pinyin.py \
   tools/xs-backup.py tests/controller.py tests/distribution.py tests/configure.py tests/startup.py tests/scws_context.py tests/pinyin_resources.py \
   tests/integration.py tests/lifecycle.py tests/diagnostics.py tests/stability.py tests/filesystem_fault.py tests/storage_fault_case.py tests/linux_tmpfs_fault.py tests/backup.py tests/load_smoke.py tests/data/pinyin-cases.tsv \

@@ -750,6 +750,15 @@ make -j4
 make install</code></pre>
 <p>--with-xapian 指定 xapian-scws2 安装前缀；省略则查 PATH 中的 xapian-config，也可设 XAPIAN_CONFIG。configure 自动查找配套 scws2 头文件与库，缺少接口或 scws2 支持时报错。其他依赖用 pkg-config，非标准路径设 PKG_CONFIG_PATH。支持 --prefix、--sysconfdir、--localstatedir 和 DESTDIR。</p>
 <p>直接启动时，--data 指定数据目录，--host/--port 指定监听入口；默认仅监听本机 127.0.0.1:8380。/docs/ 提供离线手册，/docs/api/ 调试接口；--help 或 -h 分组解释完整参数。</p>
+<h3 id="docker">Docker：数据与配置一起持久化</h3>
+<pre><code>docker build -t xunsearch2:local .
+mkdir -p ./data
+docker run -d --name xunsearch2 --stop-timeout 90 \
+  --user "$(id -u):$(id -g)" \
+  -p 127.0.0.1:8380:8380 -v "$PWD/data:/data" xunsearch2:local</code></pre>
+<p>镜像从 GitHub 正式 Release 下载并校验源码，默认 latest；不是当前工作区的服务代码。固定版本可用构建参数 XUNSEARCH2_VERSION 和 XUNSEARCH2_SHA256；获取新的 latest 时注意 Docker 缓存，可加 --no-cache。</p>
+<p>/data 保存项目和 xunsearch2.conf。首次启动生成带注释的完整配置，以 data=/data、host=0.0.0.0、port=8380 启动；已有配置不覆盖。编辑 ./data/xunsearch2.conf 后执行 <code>docker restart --time 90 xunsearch2</code>。删除并重建容器仍使用挂载数据。镜像名后附加启动选项可覆盖配置，不改写文件。</p>
+<p>镜像默认 UID/GID 10001；named volume 可直接使用，bind mount 推荐以上宿主 UID/GID 写法，便于编辑 0600 配置，已有目录须可读写。主程序是容器 PID 1，直接接收 SIGTERM；建议允许 90 秒退出，不在容器内用控制脚本转为后台。镜像源码、校验与许可记录在 /opt/xunsearch2/share/xunsearch2/sources/。</p>
 <h3 id="server-config">主程序配置文件</h3>
 <p>主程序与 xunsearch2ctl 共用 PREFIX/etc/xunsearch2.conf（可用 configure --sysconfdir 调整）。主程序自动读取该路径，不存在则用内置默认值；<code>-c/--config FILE</code> 显式指定时，缺失或不可读即失败。默认数据目录为 PREFIX/var/lib/xunsearch2。</p>
 <p>优先级：<strong>内置默认值 → 配置文件 → 命令行</strong>。命令行无论放在 -c 前后都覆盖配置；可用 --port 8380 或 --port=8380。--check-config 只校验，不启动服务或创建数据目录。</p>
