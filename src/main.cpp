@@ -288,7 +288,7 @@ int main(int argc, char **argv) {
                 return 0;
             }
             if (arg == "--version") {
-                std::cout << "xunsearch2 0.1.0\n";
+                std::cout << "xunsearch2 " PACKAGE_VERSION "\n";
                 return 0;
             }
             if (arg == "--check-config") {

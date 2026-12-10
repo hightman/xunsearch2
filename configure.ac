@@ -1,5 +1,5 @@
 AC_PREREQ([2.69])
-AC_INIT([xunsearch2], [0.1.0])
+AC_INIT([xunsearch2], m4_esyscmd_s([cat VERSION]), [https://github.com/hightman/xunsearch2/issues])
 AC_CONFIG_SRCDIR([src/main.cpp])
 AC_CONFIG_AUX_DIR([build-aux])
 AC_CONFIG_MACRO_DIR([m4])

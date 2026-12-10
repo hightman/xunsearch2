@@ -17,7 +17,7 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 </head>
 <body>
 <a class="skip" href="#main">跳到正文</a>
-<header class="top"><div class="top-inner"><a class="brand" href="/docs/">xunsearch2<span>使用手册 · 0.1.0</span></a><nav aria-label="文档导航"><a href="/docs/" aria-current="page">使用手册</a><a href="/docs/api/">接口调试</a><a href="/openapi.json">OpenAPI JSON</a></nav></div></header>
+<header class="top"><div class="top-inner"><a class="brand" href="/docs/">xunsearch2<span>使用手册 · @VERSION@</span></a><nav aria-label="文档导航"><a href="/docs/" aria-current="page">使用手册</a><a href="/docs/api/">接口调试</a><a href="/openapi.json">OpenAPI JSON</a></nav></div></header>
 <div class="layout">
 <aside class="toc"><details open><summary>文档目录</summary><nav aria-label="章节目录">
 <a href="#overview"><b>01</b>服务能做什么</a><a href="#projects"><b>02</b>项目与文档</a><a href="#quickstart"><b>03</b>从零开始操作</a><a href="#field-design"><b>04</b>如何设计字段</a><a href="#field-types"><b>05</b>五种字段类型</a><a href="#field-properties"><b>06</b>字段属性详解</a><a href="#tokenizers"><b>07</b>分词器与用法</a><a href="#schema-changes"><b>08</b>配置变更与重置</a><a href="#writes"><b>09</b>写入、读取与删除</a><a href="#queries"><b>10</b>查询、过滤与排序</a><a href="#synonyms"><b>11</b>项目同义词</a><a href="#dictionary"><b>12</b>项目词典与分词诊断</a><a href="#search-logs"><b>13</b>搜索日志与辅助检索</a><a href="#rebuild"><b>14</b>全量重建</a><a href="#architecture"><b>15</b>服务端架构</a><a href="#operations"><b>16</b>运行与排障</a><a href="#limits"><b>17</b>运行限制</a><a href="#authorization"><b>18</b>全局与项目鉴权</a>
@@ -326,7 +326,7 @@ GET 项目状态   → 等待 error == "" 且 applied >= 42</code></pre>
 {"query":""}</code></pre>
 <p>每行是独立请求体。默认 AND；空/省略 query 匹配全部可见文档。字段查询要求 index_field=true，未开启字段索引或 numeric 的字段前缀返回 400，而非悄悄当成默认全文。主键字段使用精确原值，其他词项统一 Unicode 小写。</p>
 <p>规则字段的完整参数可用引号包裹，例如 <code>tags:"red,blue"</code>；按目标 tokenizer 拆分后 AND 匹配。default 字段的引号是位置短语语义，需 index_pos=true；NEAR/ADJ 也依赖位置。短语不是任意原文子串搜索。</p>
-<p>邻近查询建议把字段范围放在完整表达式外，例如 <code>title:(alpha NEAR/4 beta)</code>。复杂字段分组不要仅凭 HTTP 200 判断语义，可用 diagnostics=2 核对原生结构。</p>
+<p>NEAR/ADJ 的两侧须为未加引号的简单词，可带字段名，例如 <code>title:alpha NEAR/4 title:beta</code>，也可将完整表达式放入字段分组 <code>title:(alpha NEAR/4 beta)</code>。距离为 1～999999；省略距离使用默认窗口。两侧使用分组或引号、缺少操作数及非法距离返回 400。</p>
 <h3 id="query-composition">结构化组合与可选加分</h3>
 <p class="api-row"><a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a></p>
 <p>query 可为字符串或表达式树；字符串叶子共用查询语法、分词、词典和同义词。表达式的 weight 是本次查询倍率，独立于字段配置，无需重置。</p>

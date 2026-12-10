@@ -19,7 +19,7 @@ make check-http check-backup check-controller
 make dist
 make distcheck DISTCHECK_CONFIGURE_FLAGS='--with-xapian=/usr/local/xapian2'
 cd ..
-python3 tests/distribution.py build/xunsearch2-0.1.0.tar.gz --controller-tests
+python3 tests/distribution.py build/xunsearch2-X.Y.Z.tar.gz --controller-tests
 ```
 
 ASan/UBSan 覆盖本项目编译的代码；外部已安装库未重新插桩。当前没有使用线程竞态或泄漏检测器。
@@ -453,3 +453,11 @@ TMPDIR=/work/tmp-ext4 python3 tests/stability.py ./xunsearch2 \
 - 文件管理员凭据与环境变量整对覆盖；不完整或空环境凭据拒绝启动。配置中的命令替换文字不执行，错误不回显口令。
 - 控制脚本共用原生配置，验证启动就绪、重复启动、重载参数与凭据、无效配置不停止旧服务、PID 身份和停止超时。
 - 发布包在屏蔽 Python/Autotools 生成命令后完成构建、原生检查、DESTDIR 安装及已安装控制脚本 8 项测试；--check-config 通过。重复安装保留修改后的配置和失效符号链接，share 中保留最新样例；卸载只删除未修改样例。
+
+## 首次发行准备（2026-12-10）
+
+普通构建及 ASan/UBSan 各通过 7 项原生/资源检查、15 项查询与诊断专项；启动配置 8 项、发布版本/本地模拟推送 3 项通过。开发源码包通过屏蔽 Python/Autotools 生成命令后的独立构建安装、控制脚本及配置保留检查。
+
+- 不支持的 NEAR/ADJ 分组或引号操作数、缺失操作数及非法窗口返回 400；简单词及字段整体分组仍生成原生位置运算，避免语法退化为普通词。
+- VERSION 为单一来源，程序、生成的 OpenAPI/手册及安装文档保持一致。macOS 大小写不敏感文件系统通过显式 include 路径避开 VERSION 与 C++ <version> 的名称碰撞。
+- release.sh 在临时源码副本执行发行验收；默认只生成资产，--publish 才创建正式提交/tag 并上传 GitHub Release。异常保留已有历史和资产，不强制覆盖。

@@ -134,21 +134,29 @@ QueryInput prepare_query(const std::string &source, const FieldPlan &plan, bool 
         return value;
     };
     const Field *scope = nullptr;
+    bool simple_operand = false, proximity_pending = false;
     std::vector<const Field *> scopes;
     for (std::size_t i = 0; i < source.size();) {
         char c = source[i];
         if (space(c) || c == '+' || c == '-' || c == '~') {
+            require(space(c) || !proximity_pending, "NEAR/ADJ requires simple unquoted operands");
+            if (!space(c))
+                simple_operand = false;
             out.text += c;
             ++i;
             continue;
         }
         if (c == '(') {
+            require(!proximity_pending, "NEAR/ADJ does not accept grouped operands");
+            simple_operand = false;
             scopes.push_back(scope);
             out.text += c;
             ++i;
             continue;
         }
         if (c == ')') {
+            require(!proximity_pending, "Missing NEAR/ADJ operand");
+            simple_operand = false;
             if (!scopes.empty()) {
                 scope = scopes.back();
                 scopes.pop_back();
@@ -158,6 +166,8 @@ QueryInput prepare_query(const std::string &source, const FieldPlan &plan, bool 
             continue;
         }
         if (c == '"') {
+            require(!proximity_pending, "NEAR/ADJ does not accept quoted operands");
+            simple_operand = false;
             auto begin = i;
             auto value = literal(i);
             if (scope && scope->tokenizer.kind != TokenKind::Default)
@@ -178,15 +188,21 @@ QueryInput prepare_query(const std::string &source, const FieldPlan &plan, bool 
             i = probe + 1;
             require(i < source.size(), "Missing field query value");
             if (source[i] == '(') {
+                require(!proximity_pending, "NEAR/ADJ does not accept grouped operands");
+                simple_operand = false;
                 scopes.push_back(scope);
                 scope = &field;
                 out.text += '(';
                 ++i;
                 continue;
             }
+            const bool quoted = source[i] == '"';
+            require(!proximity_pending || !quoted, "NEAR/ADJ does not accept quoted operands");
             auto start = i;
             auto value = literal(i);
             require(!value.empty(), "Empty field query value");
+            simple_operand = !quoted;
+            proximity_pending = false;
             if (field.primary() || field.tokenizer.kind != TokenKind::Default)
                 out.text += marker(value);
             else
@@ -198,12 +214,36 @@ QueryInput prepare_query(const std::string &source, const FieldPlan &plan, bool 
         bool operation = value == "AND" || value == "OR" || value == "NOT" || value == "XOR" ||
                          value == "NEAR" || value == "ADJ" || value.compare(0, 5, "NEAR/") == 0 ||
                          value.compare(0, 4, "ADJ/") == 0;
+        const bool proximity = value == "NEAR" || value == "ADJ" ||
+                               value.compare(0, 5, "NEAR/") == 0 ||
+                               value.compare(0, 4, "ADJ/") == 0;
+        if (proximity) {
+            require(simple_operand && !proximity_pending,
+                    "NEAR/ADJ requires simple unquoted operands");
+            const auto slash = value.find('/');
+            if (slash != std::string::npos) {
+                const auto width = value.substr(slash + 1);
+                require(!width.empty() &&
+                            width.find_first_not_of("0123456789") == std::string::npos &&
+                            width.size() <= 6 && std::stoul(width) > 0,
+                        "NEAR/ADJ distance must be an integer in 1..999999");
+            }
+            proximity_pending = true;
+            simple_operand = false;
+        } else if (operation) {
+            require(!proximity_pending, "Missing NEAR/ADJ operand");
+            simple_operand = false;
+        } else {
+            proximity_pending = false;
+            simple_operand = true;
+        }
         if (!operation &&
             ((scope && scope->tokenizer.kind != TokenKind::Default) || (!scope && custom_mixed)))
             out.text += marker(value);
         else
             out.text += value;
     }
+    require(!proximity_pending, "Missing NEAR/ADJ operand");
     return out;
 }
 class MixedProcessor : public Xapian::FieldProcessor {

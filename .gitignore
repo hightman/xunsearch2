@@ -41,3 +41,5 @@ __pycache__/
 /pinyin_bench
 /storage_bench
 /xunsearch2-*/
+
+/dist/

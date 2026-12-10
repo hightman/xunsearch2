@@ -1155,6 +1155,7 @@ class Integration(unittest.TestCase):
                 self.assertEqual(response.read(), (Path(__file__).resolve().parent.parent / "third_party/swagger-ui" / name).read_bytes())
         spec = self.service.request("GET", "/openapi.json")
         self.assertEqual(spec["openapi"], "3.0.3")
+        self.assertEqual(spec["info"]["version"], subprocess.check_output([BINARY, "--version"], text=True).strip().split()[-1])
         self.assertTrue(spec["paths"])
         self.service.request("PATCH", self.base + "/schema", {}, 404)
         self.assertEqual(self.service.request("GET", self.base)["revision"], 1)
@@ -2585,6 +2586,24 @@ class QueryFeatures(unittest.TestCase):
         self.assertEqual(diagnostic['filters'], filters)
         self.assertNotIn('diagnostics', self.query('title:alpha'))
         self.assertNotIn('diagnostics', self.query('title:alpha', diagnostics=0))
+
+    def test_proximity_group_boundaries_fail_instead_of_becoming_words(self):
+        self.put('a', {'title': 'alpha beta gamma'}); self.wait()
+        for query in ['alpha NEAR/4 beta', 'title:alpha NEAR/4 title:beta',
+                      'title:(alpha NEAR/4 beta)', 'title:(alpha ADJ/4 beta)']:
+            with self.subTest(query=query):
+                result = self.query(query, diagnostics=1, synonyms=False)
+                self.assertEqual(result['hits'][0]['fields']['id'], 'a')
+                self.assertIn(result['diagnostics']['expression']['op'], ['near', 'phrase'])
+        invalid = ['title:alpha NEAR/4 title:(beta gamma)', '(alpha beta) NEAR gamma',
+                   'alpha NEAR (beta gamma)', 'alpha NEAR "beta gamma"',
+                   '"alpha beta" ADJ gamma', 'NEAR alpha', 'alpha NEAR',
+                   'alpha NEAR OR beta', 'alpha NEAR/0 beta', 'alpha NEAR/x beta',
+                   'alpha ADJ/1000000 beta']
+        for query in invalid:
+            with self.subTest(query=query):
+                self.service.request('POST', self.base + '/search', {'query': query}, 400)
+                self.service.request('POST', self.base + '/search', {'query': query, 'diagnostics': 2}, 400)
 
     def test_hit_metadata_percent_and_rank_follow_sort_paging_and_collapse(self):
         documents = [{'id': 'a', 'title': 'alpha', 'price': 3, 'tag': 'group'},

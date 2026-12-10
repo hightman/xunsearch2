@@ -30,7 +30,8 @@ def main():
             archive.extractall(destination, **options)
         source = next((root / 'source').iterdir())
         required = ['configure', 'Makefile.in', 'build-aux/ltmain.sh', 'generated/resources.hpp',
-                    'generated/pinyin/table.inc', 'generated/pinyin/table.json', 'generated/pinyin/pinyin_data.hpp']
+                    'generated/pinyin/table.inc', 'generated/pinyin/table.json', 'generated/pinyin/pinyin_data.hpp',
+                    'generated/http-help.html', 'generated/openapi.json', 'generated/api-ui.html', 'COPYING', 'VERSION']
         for name in required:
             assert (source / name).is_file(), name
         blocked = root / 'blocked'; blocked.mkdir()
@@ -62,10 +63,15 @@ def main():
         run(['make', 'install', 'DESTDIR=' + str(stage)])
         installed = stage / prefix.lstrip('/')
         for file in ['bin/xunsearch2', 'bin/xunsearch2ctl', 'bin/xs-backup', 'etc/xunsearch2.conf',
-                     'share/xunsearch2/openapi.json', 'share/xunsearch2/http-help.html',
+                     'share/xunsearch2/openapi.json', 'share/xunsearch2/http-help.html', 'share/xunsearch2/licenses/xunsearch2/COPYING',
                      'share/xunsearch2/swagger-ui/LICENSE', 'share/xunsearch2/licenses/nlohmann/LICENSE.MIT',
                      'share/xunsearch2/licenses/pinyin/pinyin-data.LICENSE']:
             assert (installed / file).is_file(), file
+        version = (source / 'VERSION').read_text().strip()
+        assert subprocess.check_output([str(installed / 'bin/xunsearch2'), '--version'], text=True).strip() == 'xunsearch2 ' + version
+        import json
+        assert json.loads((installed / 'share/xunsearch2/openapi.json').read_text())['info']['version'] == version
+        assert '@VERSION@' not in (installed / 'share/xunsearch2/http-help.html').read_text()
         config = installed / 'etc/xunsearch2.conf'
         assert config.stat().st_mode & 0o777 == 0o600
         if args.controller_tests:

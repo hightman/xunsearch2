@@ -1,5 +1,7 @@
 # xunsearch2
 
+> **实验性项目：xunsearch2 尚未最终稳定，目前仅建议用于开发、测试和评估，不建议用于生产环境。**
+
 面向内网的 HTTP 全文检索服务，基于 xapian-scws2 和 libevent2。通过 REST API 创建搜索项目、定义字段、提交文档并执行检索，使用手册和 Swagger UI 随服务提供。
 
 ## 能做什么
@@ -71,15 +73,30 @@ xunsearch2ctl -c /path/to/instance.conf start
 
 脚本只管理由它启动的服务；手动运行的服务先按原方式停止，再改用控制脚本。修改数据目录或 PID_FILE 前也应先停止原实例。配置含密码时仅允许服务账号读取。控制脚本不自动切换用户，不安装 systemd 文件。
 
-## 发布源码包
+## 版本与发布
+
+`VERSION` 是唯一版本来源：patch 奇数为开发版，偶数为正式发行版。首次开发版 `0.1.1` → 首次发行 `0.1.2` → 开发版 `0.1.3`。偶数版本表示可下载的发行包，项目仍处于实验阶段，不代表适合生产。
+
+```sh
+./release.sh --dry-run                 # 只检查版本与工作区
+./release.sh                           # 验证并准备 dist/ 资产，不修改 Git 历史
+./release.sh 0.2.0                     # 指定更高的偶数 patch 版本
+./release.sh --publish                 # 验证、提交、打标签、推送、发布 GitHub Release
+# 非默认依赖位置可指定：--xapian-config /path/to/xapian-config
+```
+
+脚本要求干净工作区，使用临时源码副本完成原生、启动、HTTP、控制脚本、运行诊断、生命周期和备份验证，再检查发布包在屏蔽 Python/Autotools 生成命令后可构建安装。输出源码包、`SHA256SUMS` 和由 [RELEASE.md](RELEASE.md) 渲染的发布说明；发布前更新该说明。
+
+只有 `--publish` 会创建正式版本提交和 `vX.Y.Z` 标签，推送 main/tag 并上传资产到 [GitHub Releases](https://github.com/hightman/xunsearch2/releases)，成功后提交下一奇数开发版本。需要已登录的 GitHub CLI `gh` 和仓库推送权限。网络失败保留已有标签和资产，先检查远端状态补齐失败步骤，不强制覆盖或移动已发布标签。
+
+开发者也可直接打包和检查：
 
 ```sh
 make -C build dist
-# 完整的解包、独立构建、安装与卸载检查：
 make -C build distcheck DISTCHECK_CONFIGURE_FLAGS='--with-xapian=/usr/local/xapian2'
 ```
 
-发布者需要 Python 3.9+；`make dist` 会重新生成当前资源后收入 `xunsearch2-0.1.0.tar.gz`。生成文件不进入 Git；发布包中的普通构建默认不运行资源脚本或 Autotools 重生成规则。
+Git 源码的准备与发包需要 Python 3.9+ 和 Autotools；`make dist` 带入 configure、构建支持文件及文档/拼音生成产物。应下载 Release 附件的源码包；GitHub 自动生成的 Source code 归档不含这些产物，需先运行 bootstrap。Dockerfile 计划在已有源码发行包之后的下一版本提供，本版不包含它。
 
 服务运行后可访问：
 
@@ -114,6 +131,7 @@ make -C build check-lifecycle
 make -C build check-backup
 make -C build check-controller
 make -C build check-startup
+make -C build check-release
 make -C build check-dist
 
 mkdir -p build-asan
@@ -131,3 +149,11 @@ make -C build check-filesystem
 服务运行后可读取 `GET /status` 查看进程、线程池排队与耗时；`GET /api/v1/projects/{project}/diagnostics` 提供索引容量、导入批次和最近失败原因。权限、单位、采样周期和计数生命周期见 [运行诊断](docs/http-help.html#runtime-diagnostics)。
 
 `make check` 包含原生检查；发现 Python 3.9+ 时再运行相关资源检查。HTTP、备份和控制脚本测试需要 Python，但不是发布包编译依赖。测试使用临时数据，不构成生产容量承诺；验证范围见 [验证记录](docs/validation.md)，后续工作见 [TODO](TODO.md)。手册为 [HTTP 帮助](docs/http-help.html)，接口规范为 [OpenAPI](docs/openapi.json)。
+
+## 许可证
+
+Copyright (C) 2026 hightman。
+
+本项目自有代码、脚本和文档采用 **GNU General Public License version 2 or later（GPL-2.0-or-later）**，完整条款见 [COPYING](COPYING)。允许依照该许可证使用、修改和再分发；不提供任何担保，包括适销性或特定用途保证。
+
+xapian-scws2 同样采用 GPL-2.0-or-later；scws2 使用 BSD-3-Clause。第三方代码与数据保留各自版权和许可，包括 nlohmann/json、Swagger UI 及拼音词表；许可随源码包和安装内容提供。构建或分发包含依赖的二进制/镜像时，还应履行相应依赖的源码与许可义务，并为组合程序选用兼容的 GPL 版本。独立应用通过 HTTP 调用本服务，不会仅因此被要求采用 GPL。

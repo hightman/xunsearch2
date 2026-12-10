@@ -1,4 +1,7 @@
 ACLOCAL_AMFLAGS = -I m4
+# Avoid shadowing the C++ <version> header with VERSION on case-insensitive filesystems.
+DEFAULT_INCLUDES =
+CONFIGURE_DEPENDENCIES = $(srcdir)/VERSION
 AM_CPPFLAGS = -I$(top_srcdir)/src -I$(top_srcdir)/third_party \
   -I$(top_builddir)/generated -I$(top_srcdir)/generated \
   -I$(top_builddir)/generated/pinyin -I$(top_srcdir)/generated/pinyin \
@@ -66,9 +69,9 @@ WEB_INPUTS = docs/http-help.html docs/openapi.json docs/api-ui.html \
   third_party/swagger-ui/swagger-ui-bundle.js third_party/swagger-ui/swagger-ui.css
 PINYIN_INPUTS = third_party/pinyin/sources.json third_party/pinyin/characters.txt \
   third_party/pinyin/phrases.txt third_party/pinyin/phrases-extra.txt third_party/pinyin/overrides.txt
-PREPARED = generated/resources.hpp generated/pinyin/table.inc \
+PREPARED = generated/resources.hpp generated/http-help.html generated/openapi.json generated/api-ui.html generated/pinyin/table.inc \
   generated/pinyin/table.json generated/pinyin/pinyin_data.hpp
-EXTRA_DIST = bootstrap README.md TODO.md $(WEB_INPUTS) $(PINYIN_INPUTS) $(PREPARED) \
+EXTRA_DIST = bootstrap release.sh VERSION COPYING RELEASE.md README.md TODO.md scripts/release.py scripts/version.py tests/release.py $(WEB_INPUTS) $(PINYIN_INPUTS) $(PREPARED) \
   scripts/generate_resources.py scripts/generate_pinyin.py \
   tools/xs-backup.py tests/controller.py tests/distribution.py tests/configure.py tests/startup.py tests/scws_context.py tests/pinyin_resources.py \
   tests/integration.py tests/lifecycle.py tests/diagnostics.py tests/stability.py tests/filesystem_fault.py tests/storage_fault_case.py tests/linux_tmpfs_fault.py tests/backup.py tests/load_smoke.py tests/data/pinyin-cases.tsv \
@@ -85,9 +88,11 @@ EXTRA_DIST = bootstrap README.md TODO.md $(WEB_INPUTS) $(PINYIN_INPUTS) $(PREPAR
   docs/drain60-linux-2026-12-08.json
 
 if MAINTAINER_MODE
-BUILT_SOURCES = generated/resources.hpp generated/pinyin/pinyin_data.hpp generated/pinyin/table.inc generated/pinyin/table.json
-generated/resources.hpp: $(WEB_INPUTS) $(srcdir)/scripts/generate_resources.py
+BUILT_SOURCES = generated/resources.hpp generated/http-help.html generated/openapi.json generated/api-ui.html generated/pinyin/pinyin_data.hpp generated/pinyin/table.inc generated/pinyin/table.json
+generated/resources.hpp: $(srcdir)/VERSION $(WEB_INPUTS) $(srcdir)/scripts/generate_resources.py
 	$(AM_V_GEN)$(PYTHON) $(srcdir)/scripts/generate_resources.py --output-dir generated
+generated/http-help.html generated/openapi.json generated/api-ui.html: generated/resources.hpp
+	@test -f $@ || { rm -f generated/resources.hpp; $(MAKE) $(AM_MAKEFLAGS) generated/resources.hpp; }
 generated/pinyin/pinyin_data.hpp: $(PINYIN_INPUTS) $(srcdir)/scripts/generate_pinyin.py $(srcdir)/src/pinyin.cpp
 	$(AM_V_GEN)$(PYTHON) $(srcdir)/scripts/generate_pinyin.py --output-dir generated/pinyin
 # These byproducts normally accompany the fingerprint header. Restore a missing
@@ -105,7 +110,15 @@ dist-hook:
 
 nodist_bin_SCRIPTS = tools/xunsearch2ctl
 nodist_pkgdata_DATA = etc/xunsearch2.conf
-dist_pkgdata_DATA = docs/http-help.html docs/openapi.json docs/api-ui.html
+# In a release, prepared documents live in the source tree. Maintainer builds
+# render the current VERSION into build-local documents instead.
+if MAINTAINER_MODE
+nodist_pkgdata_DATA += generated/http-help.html generated/openapi.json generated/api-ui.html
+else
+nodist_pkgdata_DATA += $(srcdir)/generated/http-help.html $(srcdir)/generated/openapi.json $(srcdir)/generated/api-ui.html
+endif
+projectlicensedir = $(pkgdatadir)/licenses/xunsearch2
+dist_projectlicense_DATA = COPYING
 swaggerdir = $(pkgdatadir)/swagger-ui
 dist_swagger_DATA = third_party/swagger-ui/swagger-ui-bundle.js third_party/swagger-ui/swagger-ui.css \
   third_party/swagger-ui/LICENSE third_party/swagger-ui/NOTICE third_party/swagger-ui/swagger-ui-bundle.js.LICENSE.txt
@@ -152,7 +165,10 @@ check-dist: dist
 check-startup: xunsearch2
 	@test "x$(PYTHON)" != xno || { echo 'Startup tests require Python 3.9+' >&2; exit 1; }
 	$(PYTHON) $(srcdir)/tests/startup.py $(abs_builddir)/xunsearch2
-.PHONY: check-startup
+check-release:
+	@test "x$(PYTHON)" != xno || { echo 'Release tests require Python 3.9+' >&2; exit 1; }
+	$(PYTHON) $(srcdir)/tests/release.py
+.PHONY: check-startup check-release
 check-controller: xunsearch2 tools/xunsearch2ctl
 	@test "x$(PYTHON)" != xno || { echo 'Controller tests require Python 3.9+' >&2; exit 1; }
 	$(PYTHON) $(srcdir)/tests/controller.py $(abs_builddir)/tools/xunsearch2ctl $(abs_builddir)/xunsearch2

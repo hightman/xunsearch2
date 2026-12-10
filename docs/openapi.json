@@ -2,8 +2,12 @@
   "openapi": "3.0.3",
   "info": {
     "title": "xunsearch2 HTTP API",
-    "version": "0.1.0",
-    "description": "内网 HTTP 全文检索服务。写入返回 202/sequence，表示持久接收；通过项目 status 确认处理进度。[使用手册](/docs/) · [鉴权](/docs/#authorization)。"
+    "version": "@VERSION@",
+    "description": "内网 HTTP 全文检索服务。写入返回 202/sequence，表示持久接收；通过项目 status 确认处理进度。[使用手册](/docs/) · [鉴权](/docs/#authorization)。",
+    "license": {
+      "name": "GPL-2.0-or-later",
+      "url": "https://github.com/hightman/xunsearch2/blob/main/COPYING"
+    }
   },
   "security": [
     {
