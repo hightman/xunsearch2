@@ -97,11 +97,14 @@ def main():
         run(work / 'configure', '--prefix=' + str(work / 'installed'),
             'XAPIAN_CONFIG=' + str(config), cwd=build)
         run('make', '-j' + str(args.jobs), 'check', cwd=build)
+        # Freeze the candidate before longer checks so platform validation can
+        # use these exact bytes. No asset is promoted until every gate succeeds.
+        run('make', 'dist', cwd=build)
+        package = build / f'xunsearch2-{target}.tar.gz'
+        print('Candidate source archive: ' + str(package), flush=True)
         for check in ('check-release', 'check-startup', 'check-http', 'check-controller',
                       'check-diagnostics', 'check-lifecycle', 'check-backup'):
             run('make', check, cwd=build)
-        run('make', 'dist', cwd=build)
-        package = build / f'xunsearch2-{target}.tar.gz'
         run(sys.executable, work / 'tests/distribution.py', package,
             '--xapian-config=' + str(config), '--controller-tests', cwd=work)
         asset = output / package.name

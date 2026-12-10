@@ -1868,6 +1868,10 @@ class SnippetResults(unittest.TestCase):
             for name, snippet in summaries.items():
                 self.assertTrue(self.fragments(snippet, hit['fields'][name]))
                 self.assertTrue(all(x.lower() == 'alpha' for x in self.fragments(snippet, hit['fields'][name])))
+        # Processing time differs per request; all search semantics must match.
+        for response in [plain, enhanced]:
+            self.assertIsInstance(response['elapsed_ms'], (int, float))
+            self.assertGreaterEqual(response.pop('elapsed_ms'), 0)
         self.assertEqual(enhanced, plain)
         self.assertEqual([h['fields']['id'] for h in plain['hits']], ['near', 'other'])
         self.assertEqual(plain['facets']['checked'], 3)
