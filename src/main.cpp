@@ -9,12 +9,16 @@
 #include <sys/stat.h>
 #include <iostream>
 #include <cstdlib>
+#include <fstream>
+#include <set>
+#include <vector>
 #include <climits>
 #include <xapian.h>
 #include <arpa/inet.h>
 namespace {
 void print_help() {
-    const xs::Config defaults;
+    xs::Config defaults;
+    defaults.root = XS_DEFAULT_DATA;
     auto option = [](const char *syntax, const char *description, const std::string &limits) {
         std::cout << "  " << syntax << "\n      " << description << "\n";
         if (!limits.empty())
@@ -22,9 +26,12 @@ void print_help() {
     };
     std::cout << "xunsearch2 - HTTP 内网全文检索服务\n"
                  "用法: xunsearch2 [选项]\n"
-                 "所有数值参数均使用十进制整数；ms 为毫秒，bytes 为字节。\n\n"
+                 "配置键与长选项同名，不带 --；数值为十进制整数。ms 为毫秒，bytes 为字节。\n\n"
                  "基本选项:\n";
     option("-h, --help", "显示本帮助并退出，不启动服务。", "");
+    option("-c, --config FILE", "读取 key=value 配置；命令行覆盖配置，配置覆盖内置默认值。",
+           "默认 " XS_DEFAULT_CONFIG "（不存在时使用内置默认值）；显式指定文件必须存在");
+    option("--check-config", "检查配置和选项后退出，不创建数据目录或启动服务。", "");
     option("--version", "显示版本并退出。", "");
     option("--data DIR", "数据根目录，保存项目数据及服务运行文件；同一目录只能启动一个服务。",
            "默认 " + defaults.root.string());
@@ -91,19 +98,110 @@ void print_help() {
            "业务候选的周期完整校准间隔；首次初始化、重置或资源变化也会触发。",
            "默认 " + std::to_string(defaults.candidate_full_seconds) +
                " 秒 (24 小时)；范围 1..2592000");
-    std::cout << "\n环境变量:\n"
-                 "  XS_ADMIN_USER / XS_ADMIN_PASSWORD\n"
-                 "      设置全局 Basic 管理员，必须同时设置且非空；均不设置则不启用全局账号。\n"
-                 "      项目密码由项目 API 单独维护。\n"
-                 "  TZ\n"
-                 "      服务本地时区，例如 Asia/Shanghai；未设置时使用系统时区。\n\n"
-                 "示例:\n"
-                 "  xunsearch2 --data ./data --host 127.0.0.1 --port 8380\n"
-                 "  xunsearch2 --workers 4 --query-threads 8 --importers 4\n\n"
-                 "运行后浏览 http://127.0.0.1:8380/docs/ 阅读手册，/docs/api/ 调试接口。\n"
-                 "修改启动参数需重启；向 master 发送 SIGTERM/SIGINT 可优雅停止。\n";
+    std::cout
+        << "\n环境变量:\n"
+           "  配置文件可设置 admin-user/admin-password；以下环境变量优先于文件。\n"
+           "  XS_ADMIN_USER / XS_ADMIN_PASSWORD\n"
+           "      设置全局 Basic "
+           "管理员，必须同时设置且非空；均未设置时沿用配置文件，两处均未设置才关闭全局账号。\n"
+           "      项目密码由项目 API 单独维护。\n"
+           "  TZ\n"
+           "      服务本地时区，例如 Asia/Shanghai；未设置时使用系统时区。\n\n"
+           "示例:\n"
+           "  xunsearch2 -c /etc/xunsearch2.conf --port 8380\n"
+           "  xunsearch2 --data ./data --host 127.0.0.1 --port 8380\n"
+           "  xunsearch2 --workers 4 --query-threads 8 --importers 4\n\n"
+           "运行后浏览 http://127.0.0.1:8380/docs/ 阅读手册，/docs/api/ 调试接口。\n"
+           "修改启动参数需重启；向 master 发送 SIGTERM/SIGINT 可优雅停止。\n";
+}
+std::string trim(const std::string &value) {
+    const auto start = value.find_first_not_of(" \t\r");
+    return start == std::string::npos
+               ? ""
+               : value.substr(start, value.find_last_not_of(" \t\r") - start + 1);
+}
+std::string config_value(const std::string &input) {
+    auto value = trim(input);
+    if (value.empty())
+        return value;
+    if (value.front() != '\'' && value.front() != '"') {
+        for (std::size_t i = 0; i < value.size(); ++i)
+            if (value[i] == '#' && (i == 0 || value[i - 1] == ' ' || value[i - 1] == '\t'))
+                return trim(value.substr(0, i));
+        return value;
+    }
+    const char quote = value.front();
+    std::string result;
+    for (std::size_t i = 1; i < value.size(); ++i) {
+        const char c = value[i];
+        if (c == quote) {
+            const auto rest = trim(value.substr(i + 1));
+            if (!rest.empty() && rest.front() != '#')
+                throw std::runtime_error("Unexpected text after quoted value");
+            return result;
+        }
+        if (c == '\\' && quote == '"') {
+            if (++i >= value.size() || (value[i] != '\\' && value[i] != '"'))
+                throw std::runtime_error("Only escaped quote and backslash are supported");
+            result += value[i];
+        } else {
+            result += c;
+        }
+    }
+    throw std::runtime_error("Unterminated quoted value");
+}
+template <class Apply> void read_config(const xs::fs::path &file, bool required, Apply apply) {
+    std::error_code error;
+    if (!required) {
+        const auto status = xs::fs::symlink_status(file, error);
+        if (status.type() == xs::fs::file_type::not_found &&
+            (!error || error == std::errc::no_such_file_or_directory))
+            return;
+    }
+    if (!xs::fs::is_regular_file(file, error) || error)
+        throw std::runtime_error("Configuration is not a readable regular file: " + file.string());
+    if (xs::fs::file_size(file, error) > 65536 || error)
+        throw std::runtime_error("Cannot read configuration or configuration exceeds 64 KiB: " +
+                                 file.string());
+    std::ifstream input(file);
+    if (!input)
+        throw std::runtime_error("Cannot read configuration: " + file.string());
+    std::string line;
+    std::set<std::string> seen;
+    std::size_t number = 0, bytes = 0;
+    while (std::getline(input, line)) {
+        ++number;
+        try {
+            bytes += line.size() + 1;
+            if (bytes > 65536 || line.size() > 4096)
+                throw std::runtime_error("Configuration exceeds 64 KiB or line exceeds 4096 bytes");
+            if (number == 1 && line.compare(0, 3, "\xef\xbb\xbf") == 0)
+                line.erase(0, 3);
+            line = trim(line);
+            if (line.empty() || line.front() == '#')
+                continue;
+            const auto equal = line.find('=');
+            if (equal == std::string::npos)
+                throw std::runtime_error("Expected key=value");
+            const auto key = trim(line.substr(0, equal));
+            if (!seen.insert(key).second)
+                throw std::runtime_error("Duplicate configuration key: " + key);
+            const auto value = config_value(line.substr(equal + 1));
+            for (unsigned char c : value)
+                if (c < 32 || c == 127)
+                    throw std::runtime_error("Control characters are not allowed in values");
+            apply(key, value);
+        } catch (const std::exception &e) {
+            throw std::runtime_error(file.string() + ":" + std::to_string(number) + ": " +
+                                     e.what());
+        }
+    }
+    if (input.bad())
+        throw std::runtime_error("Cannot read configuration: " + file.string());
 }
 int option_number(const std::string &value, int low, int high) {
+    if (value.empty() || value.find_first_not_of("0123456789") != std::string::npos)
+        throw std::runtime_error("Numeric option must be a decimal integer");
     std::size_t used = 0;
     long n = std::stol(value, &used);
     if (used != value.size() || n < low || n > high)
@@ -162,6 +260,7 @@ int main(int argc, char **argv) {
                                     archive, log_retention_days, candidates);
         }
         xs::Config config;
+        config.root = XS_DEFAULT_DATA;
         std::string executable = argv[0];
         if (executable.find('/') == std::string::npos) {
             std::string paths = std::getenv("PATH") ? std::getenv("PATH") : "";
@@ -179,6 +278,9 @@ int main(int argc, char **argv) {
             }
         }
         config.executable = xs::fs::canonical(executable).string();
+        std::vector<std::pair<std::string, std::string>> arguments;
+        xs::fs::path configuration = XS_DEFAULT_CONFIG;
+        bool explicit_config = false, check = false, controller = false;
         for (int i = 1; i < argc; ++i) {
             std::string arg = argv[i];
             if (arg == "--help" || arg == "-h") {
@@ -189,14 +291,45 @@ int main(int argc, char **argv) {
                 std::cout << "xunsearch2 0.1.0\n";
                 return 0;
             }
-            if (i + 1 >= argc)
-                throw std::runtime_error("Missing value for " + arg);
-            std::string value = argv[++i];
+            if (arg == "--check-config") {
+                check = true;
+                continue;
+            }
+            if (arg == "--controller-settings") {
+                controller = true;
+                continue;
+            }
+            std::string value;
+            const auto equal = arg.find('=');
+            if (equal != std::string::npos) {
+                value = arg.substr(equal + 1);
+                arg.resize(equal);
+            } else {
+                if (i + 1 >= argc)
+                    throw std::runtime_error("Missing value for " + arg);
+                value = argv[++i];
+            }
+            if (arg == "-c" || arg == "--config") {
+                if (explicit_config || value.empty())
+                    throw std::runtime_error("Specify one nonempty configuration file");
+                configuration = xs::fs::absolute(value);
+                explicit_config = true;
+            } else {
+                arguments.emplace_back(arg, value);
+            }
+        }
+        std::string log_file, pid_file, timezone;
+        int start_timeout = 60, stop_timeout = 60;
+        bool file_user = false, file_password = false;
+        auto apply = [&](const std::string &arg, const std::string &value) {
             if (arg == "--data")
                 config.root = value;
-            else if (arg == "--host")
+            else if (arg == "--host") {
+                in_addr address{};
+                if (inet_pton(AF_INET, value.c_str(), &address) != 1)
+                    throw std::runtime_error("host requires an IPv4 address literal");
                 config.host = value;
-            else if (arg == "--port")
+            } else if (arg == "--port")
                 config.port = option_number(value, 0, 65535);
             else if (arg == "--workers")
                 config.workers = option_number(value, 1, 32);
@@ -226,9 +359,11 @@ int main(int argc, char **argv) {
                 config.candidate_full_seconds = option_number(value, 1, 2592000);
             else if (arg == "--log-flush-seconds")
                 config.log_flush_seconds = option_number(value, 1, 3600);
-            else if (arg == "--log-timezone")
+            else if (arg == "--log-timezone") {
+                if (value != "local" && value != "UTC")
+                    throw std::runtime_error("log-timezone must be local or UTC");
                 config.log_timezone = value;
-            else if (arg == "--log-retention-days")
+            } else if (arg == "--log-retention-days")
                 config.log_retention_days = option_number(value, 1, 3660);
             else if (arg == "--archive-documents")
                 config.archive_documents = option_number(value, 0, 1000000000);
@@ -238,7 +373,67 @@ int main(int argc, char **argv) {
                 config.import_policy.max_wait_ms = option_number(value, 1, 3600000);
             else
                 throw std::runtime_error("Unknown option: " + arg);
+        };
+        read_config(configuration, explicit_config,
+                    [&](const std::string &key, const std::string &value) {
+                        const auto directory = xs::fs::absolute(configuration).parent_path();
+                        auto path = [&] {
+                            if (value.empty())
+                                throw std::runtime_error("Empty path: " + key);
+                            xs::fs::path result(value);
+                            return (result.is_absolute() ? result : directory / result)
+                                .lexically_normal()
+                                .string();
+                        };
+                        if (key == "data")
+                            config.root = path();
+                        else if (key == "log-file")
+                            log_file = path();
+                        else if (key == "pid-file")
+                            pid_file = path();
+                        else if (key == "start-timeout")
+                            start_timeout = option_number(value, 1, 3600);
+                        else if (key == "stop-timeout")
+                            stop_timeout = option_number(value, 1, 3600);
+                        else if (key == "admin-user" && !controller) {
+                            if (value.empty() || value.find(':') != std::string::npos)
+                                throw std::runtime_error("Invalid admin-user");
+                            config.auth_user = value;
+                            file_user = true;
+                        } else if (key == "admin-password" && !controller) {
+                            if (value.empty())
+                                throw std::runtime_error("Empty admin-password");
+                            config.auth_password = value;
+                            file_password = true;
+                        } else if (key == "timezone")
+                            timezone = value;
+                        else if (!controller)
+                            apply("--" + key, value);
+                    });
+        if (file_user != file_password)
+            throw std::runtime_error(configuration.string() +
+                                     ": set both admin-user and admin-password");
+        for (const auto &argument : arguments)
+            apply(argument.first, argument.second);
+        if (config.root.empty())
+            throw std::runtime_error("Empty data directory");
+        config.root = xs::fs::absolute(config.root).lexically_normal();
+        if (controller) {
+            // Private controller protocol: five plain lines; no credentials or shell evaluation.
+            std::cout << config.root.string() << '\n'
+                      << (log_file.empty() ? (config.root / "server.log").string() : log_file)
+                      << '\n'
+                      << (pid_file.empty() ? (config.root / "server.ctl.pid").string() : pid_file)
+                      << '\n'
+                      << start_timeout << '\n'
+                      << stop_timeout << '\n';
+            return 0;
         }
+        if (!std::getenv("TZ") && !timezone.empty()) {
+            if (setenv("TZ", timezone.c_str(), 1) != 0)
+                throw std::runtime_error("Cannot set timezone");
+        }
+        tzset();
         xs::configure_log_timezone(config.log_timezone);
         const char *user = std::getenv("XS_ADMIN_USER"),
                    *password = std::getenv("XS_ADMIN_PASSWORD");
@@ -247,13 +442,16 @@ int main(int argc, char **argv) {
         if (user) {
             config.auth_user = user;
             config.auth_password = password;
+        }
+        if (user || !config.auth_user.empty() || !config.auth_password.empty()) {
             if (config.auth_user.empty() || config.auth_password.empty() ||
                 config.auth_user.find(':') != std::string::npos)
                 throw std::runtime_error("Invalid Basic credentials");
         }
-        in_addr parsed{};
-        if (inet_pton(AF_INET, config.host.c_str(), &parsed) != 1)
-            throw std::runtime_error("--host currently requires an IPv4 address literal");
+        if (check) {
+            std::cout << "Configuration OK\n";
+            return 0;
+        }
         umask(0077);
         xs::fs::create_directories(config.root);
         config.root = xs::fs::canonical(config.root);

@@ -15,7 +15,7 @@ usage() {
     echo '  restart  Stop, then start with the current configuration.'
     echo '  reload   Reread configuration and gracefully restart the server.'
     echo '  status   Report running/stopped; exit status 0/3 respectively.'
-    echo '  -c FILE  POSIX shell configuration (default: installed xunsearch2.conf).'
+    echo '  -c FILE  Server key=value configuration (default: installed xunsearch2.conf).'
 }
 case ${1-} in -h|--help) usage; exit 0 ;; esac
 if test "${1-}" = -c || test "${1-}" = --config; then
@@ -27,22 +27,14 @@ action=$1
 case $action in start|stop|restart|reload|status) ;; *) usage >&2; exit 2 ;; esac
 case $CONFIG in /*) ;; *) CONFIG="$PWD/$CONFIG" ;; esac
 test -r "$CONFIG" || { echo "Cannot read configuration: $CONFIG" >&2; exit 1; }
-DATA_DIR="$localstatedir/lib/xunsearch2"
-HOST=127.0.0.1
-PORT=8380
-START_TIMEOUT=60
-STOP_TIMEOUT=60
-set --
-# The administrator-owned configuration may set the extra argument vector.
-. "$CONFIG"
-SERVER=${XS_SERVER:-$SERVER}
-LOG_FILE=${LOG_FILE:-$DATA_DIR/server.log}
-PID_FILE=${PID_FILE:-$DATA_DIR/server.ctl.pid}
-case $DATA_DIR in /*) ;; *) echo 'DATA_DIR must be absolute' >&2; exit 2 ;; esac
-case $PID_FILE in /*) ;; *) echo 'PID_FILE must be absolute' >&2; exit 2 ;; esac
-for value in "$START_TIMEOUT" "$STOP_TIMEOUT"; do
-    case $value in ''|*[!0-9]*|0) echo 'Timeouts must be positive integer seconds' >&2; exit 2 ;; esac
-done
+test -x "$SERVER" || { echo "Cannot execute server: $SERVER" >&2; exit 1; }
+# Let the native parser resolve paths. No shell source/eval of configuration.
+settings=$("$SERVER" -c "$CONFIG" --controller-settings) || exit 1
+DATA_DIR=$(printf '%s\n' "$settings" | sed -n '1p')
+LOG_FILE=$(printf '%s\n' "$settings" | sed -n '2p')
+PID_FILE=$(printf '%s\n' "$settings" | sed -n '3p')
+START_TIMEOUT=$(printf '%s\n' "$settings" | sed -n '4p')
+STOP_TIMEOUT=$(printf '%s\n' "$settings" | sed -n '5p')
 # Birth time is retained with the PID to reject stale PID reuse. Registry files
 # alone are not enough to identify a process left by an earlier server instance.
 process_birth() { LC_ALL=C TZ=UTC0 ps -p "$1" -o lstart= 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'; }
@@ -110,7 +102,7 @@ cleanup_start() {
 }
 start_server() {
     if managed; then echo "xunsearch2 is running (master $pid)"; return 0; fi
-    test -x "$SERVER" || { echo "Cannot execute server: $SERVER" >&2; return 1; }
+    "$SERVER" -c "$CONFIG" --check-config >/dev/null || return 1;
     if test -e "$PID_FILE" && test ! -f "$PID_FILE"; then
         echo "PID_FILE is not a regular file: $PID_FILE" >&2
         return 2
@@ -126,7 +118,7 @@ start_server() {
     trap 'exit 1' 1 2 15
     : >>"$LOG_FILE"
     log_offset=$(wc -c <"$LOG_FILE")
-    nohup "$SERVER" --data "$DATA_DIR" --host "$HOST" --port "$PORT" "$@" >>"$LOG_FILE" 2>&1 </dev/null &
+    nohup "$SERVER" -c "$CONFIG" >>"$LOG_FILE" 2>&1 </dev/null &
     child=$!
     child_birth=$(process_birth "$child")
     starting_pid=$child; starting_birth=$child_birth
@@ -159,7 +151,7 @@ case $action in
     stop) stop_server ;;
     restart|reload)
         test -x "$SERVER" || { echo "Cannot execute server: $SERVER" >&2; exit 1; }
-        "$SERVER" --data "$DATA_DIR" --host "$HOST" --port "$PORT" "$@" --help >/dev/null
+        "$SERVER" -c "$CONFIG" --check-config >/dev/null
         stop_server; start_server "$@" ;;
     status)
         if managed; then echo "xunsearch2 is running (master $pid)"; exit 0; fi

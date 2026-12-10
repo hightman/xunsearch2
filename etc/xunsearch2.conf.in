@@ -1,19 +1,56 @@
-# xunsearch2ctl configuration, POSIX shell syntax. Keep this file private when
-# setting credentials; the controller reads it as the account running the server.
-prefix='@prefix@'
-localstatedir="@localstatedir@"
-DATA_DIR="$localstatedir/lib/xunsearch2"
-HOST=127.0.0.1
-PORT=8380
-LOG_FILE="$DATA_DIR/server.log"
-PID_FILE="$DATA_DIR/server.ctl.pid"
-START_TIMEOUT=60
-STOP_TIMEOUT=60
-# Optional global administrator. Project passwords are managed through the API.
-# export XS_ADMIN_USER='admin'
-# export XS_ADMIN_PASSWORD='replace-me'
-# export TZ='Asia/Shanghai'
+# xunsearch2 服务配置
+# 优先级：内置默认值 < 配置文件 < 命令行（不受参数顺序影响）。
+# 注释赋值列出默认值，按需去掉 # 修改。
+# 键区分大小写，与长选项同名，不带 --；下方鉴权/时区/控制项仅用于文件。
+# 值为字面文本；不执行 shell，不展开环境变量或命令替换，不支持 include。
+# Use single/double quotes for spaces or #; double quotes accept \\ and \" escapes.
+# A # at line start or after whitespace begins a comment outside quotes.
+# data/log-file/pid-file 相对配置所在目录解析，不是工作目录。
+# 未知键、重复键、非法值均拒绝启动；修改配置需重启。
 
-# Extra server arguments. Use normal shell quoting; there is no eval of a string.
-# Keep --data/--host/--port in the variables above.
-set -- --workers 2 --query-threads 4 --control-threads 2 --importers 4
+# 数据目录和 HTTP 入口
+# data = @XS_DEFAULT_DATA@
+# host = 127.0.0.1       # IPv4 literal; Docker usually needs 0.0.0.0
+# port = 8380           # 0..65535; 0 asks the OS for a free port
+
+# 并发与有界排队；同一逻辑索引仍只有一个写者
+# workers = 2           # HTTP processes, 1..32
+# query-threads = 4     # Per worker, 1..64
+# control-threads = 2   # Per worker, 1..16
+# queue-capacity = 256  # Waiting tasks per pool, 1..4096; also byte-limited
+# importers = 4         # Global background process limit, 1..32
+
+# 查询时限，单位毫秒，包含排队等待
+# query-timeout-ms = 60000       # 0..3600000; 0 disables automatic timeout
+# query-cancel-grace-ms = 5000   # 0..600000; wait for cooperative cancellation
+# worker-drain-ms = 60000       # 1..600000; drain before forcibly retiring a worker
+
+# 导入触发：满足任一条件即可启动，不是完成时限
+# import-documents = 1000       # Document operations, 1..5000000
+# import-bytes = 1048576        # Encoded queue bytes, 1..67108864
+# import-idle-ms = 1000         # Since latest pending write, 0..3600000
+# import-max-wait-ms = 5000     # Since oldest pending write, 1..3600000
+
+# 归档：非空实时库达到任一启用阈值时触发，两项为 0 禁用
+# archive-documents = 100000    # 0..1000000000; 0 disables this threshold
+# archive-bytes = 268435456     # 0..2147483647; 0 disables; both 0 disable archive
+
+# 搜索统计与辅助候选
+# log-flush-seconds = 60           # 1..3600; batches may flush earlier
+# log-retention-days = 30          # Daily counts, 1..3660; lifetime total is retained
+# log-timezone = local             # local or UTC; natural weeks begin Monday
+# candidate-update-seconds = 1800  # Incremental refresh, 1..2592000
+# candidate-full-seconds = 86400   # Full calibration, 1..2592000
+
+# 全局 Basic：两项同时设置，或均不设置；项目密码通过 API 管理。
+# XS_ADMIN_USER/XS_ADMIN_PASSWORD 环境变量整对优先覆盖。
+# 配置含凭据时仅允许服务账号读取。
+# admin-user = admin
+# admin-password = 'replace-me'
+# timezone = Asia/Shanghai        # Optional process TZ; TZ environment takes precedence
+
+# 下列四项仅用于 xunsearch2ctl；主程序前台输出仍为 stdout/stderr
+# log-file = /path/to/server.log  # Default: DATA/server.log
+# pid-file = /path/to/server.ctl.pid # Default: DATA/server.ctl.pid
+# start-timeout = 60              # Seconds, 1..3600
+# stop-timeout = 60               # Seconds, 1..3600

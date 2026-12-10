@@ -39,13 +39,13 @@ class Controller(unittest.TestCase):
     def write_config(self, *, workers=2, credentials=False, invalid=False, new_port=None):
         if new_port:
             self.port = new_port
-        text = f'DATA_DIR={shlex.quote(str(self.data))}\nHOST=127.0.0.1\nPORT={self.port}\nSTART_TIMEOUT=8\nSTOP_TIMEOUT=30\n'
+        text = f'data = "{self.data}"\nhost = 127.0.0.1\nport = {self.port}\nstart-timeout = 8\nstop-timeout = 30\n'
         if credentials:
-            text += "export XS_ADMIN_USER=operator\nexport XS_ADMIN_PASSWORD='test-private-password'\nexport TZ=Asia/Shanghai\n"
-        text += f'set -- --workers {workers} --query-threads 1 --control-threads 1'
+            text += "admin-user = operator\nadmin-password = 'test-private-password'\ntimezone = Asia/Shanghai\n"
+        text += f'workers = {workers}\nquery-threads = 1\ncontrol-threads = 1\n'
         if invalid:
-            text += ' --unknown-option invalid'
-        self.config.write_text(text + '\n')
+            text += 'unknown-option = invalid\n'
+        self.config.write_text(text)
 
     def control(self, action, expected=0):
         env = {k: v for k, v in os.environ.items() if k not in ('XS_ADMIN_USER', 'XS_ADMIN_PASSWORD')}
@@ -135,7 +135,7 @@ class Controller(unittest.TestCase):
     def test_stop_timeout_leaves_instance_tracked_until_it_can_exit(self):
         self.control('start')
         pid = self.registry()['master']
-        self.config.write_text(self.config.read_text().replace('STOP_TIMEOUT=30', 'STOP_TIMEOUT=1'))
+        self.config.write_text(self.config.read_text().replace('stop-timeout = 30', 'stop-timeout = 1'))
         os.kill(pid, signal.SIGSTOP)
         try:
             result = self.control('stop', 1)
@@ -151,9 +151,20 @@ class Controller(unittest.TestCase):
     def test_invalid_pid_destination_does_not_start_an_untracked_master(self):
         invalid = self.data / 'pid-directory'
         invalid.mkdir(parents=True)
-        self.config.write_text(self.config.read_text() + 'PID_FILE=' + shlex.quote(str(invalid)) + '\n')
+        self.config.write_text(self.config.read_text() + 'pid-file = ' + str(invalid) + '\n')
         self.control('start', 2)
         self.assertFalse((self.data / 'processes.json').exists())
+
+    def test_configuration_values_are_never_executed_as_shell(self):
+        sentinel = self.root / 'must-not-exist'
+        self.config.write_text(self.config.read_text() + f"admin-user=operator\nadmin-password='$(touch {sentinel})'\n")
+        self.control('start')
+        self.assertFalse(sentinel.exists())
+        token = base64.b64encode(f'operator:$(touch {sentinel})'.encode()).decode()
+        request = urllib.request.Request(f'http://127.0.0.1:{self.port}/health/live',
+                                         headers={'Authorization': 'Basic ' + token})
+        with urllib.request.urlopen(request, timeout=5) as response:
+            self.assertEqual(response.status, 200)
 
     def test_help_needs_no_configuration_or_data(self):
         env = dict(os.environ, XS_CONFIG=str(self.root / 'absent.conf'))

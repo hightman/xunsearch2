@@ -44,4 +44,5 @@
 
 - 全局 Basic 管理全部资源；项目 Basic 完整管理本项目。默认监听本机 8380，Basic 链路加密由部署方提供。
 - 使用 C++17 和 Autoconf/Automake/Libtool；Git 源码由 bootstrap 补齐构建与资源产物，发布包直接 configure/make。
+- 主程序与控制脚本共用字面 key=value 配置；默认值、文件和命令行依次覆盖，安装保留管理员配置。
 - 手册、Swagger UI 及资源随服务离线提供；备份恢复以停机一致性为边界。

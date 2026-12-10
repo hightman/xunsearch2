@@ -8,6 +8,7 @@ AM_LDFLAGS = $(XS_LDFLAGS) $(XS_RPATH)
 LDADD = libxs.la $(XAPIAN_LIBS) $(LIBEVENT_LIBS) $(SQLITE_LIBS) $(CRYPTO_LIBS)
 bin_PROGRAMS = xunsearch2
 xunsearch2_SOURCES = src/main.cpp
+xunsearch2_CPPFLAGS = $(AM_CPPFLAGS) -DXS_DEFAULT_CONFIG='"$(XS_DEFAULT_CONFIG)"' -DXS_DEFAULT_DATA='"$(XS_DEFAULT_DATA)"'
 noinst_LTLIBRARIES = libxs.la
 src/api.lo: generated/resources.hpp
 src/pinyin.lo: generated/pinyin/pinyin_data.hpp generated/pinyin/table.inc
@@ -69,7 +70,7 @@ PREPARED = generated/resources.hpp generated/pinyin/table.inc \
   generated/pinyin/table.json generated/pinyin/pinyin_data.hpp
 EXTRA_DIST = bootstrap README.md TODO.md $(WEB_INPUTS) $(PINYIN_INPUTS) $(PREPARED) \
   scripts/generate_resources.py scripts/generate_pinyin.py \
-  tools/xs-backup.py tests/controller.py tests/distribution.py tests/configure.py tests/scws_context.py tests/pinyin_resources.py \
+  tools/xs-backup.py tests/controller.py tests/distribution.py tests/configure.py tests/startup.py tests/scws_context.py tests/pinyin_resources.py \
   tests/integration.py tests/lifecycle.py tests/diagnostics.py tests/stability.py tests/filesystem_fault.py tests/storage_fault_case.py tests/linux_tmpfs_fault.py tests/backup.py tests/load_smoke.py tests/data/pinyin-cases.tsv \
   tests/fixtures/README.md tests/fixtures/scws2-clone.xdb.gz tests/fixtures/scws2-clone.tsv \
   third_party/pinyin/README.md third_party/pinyin/pinyin-data.LICENSE \
@@ -148,6 +149,10 @@ check-http: $(check_PROGRAMS)
 check-dist: dist
 	@test "x$(PYTHON)" != xno || { echo 'Distribution validation requires Python 3.9+' >&2; exit 1; }
 	$(PYTHON) $(srcdir)/tests/distribution.py $(abs_builddir)/$(PACKAGE)-$(VERSION).tar.gz --xapian-config="$(XAPIAN_CONFIG)" --controller-tests
+check-startup: xunsearch2
+	@test "x$(PYTHON)" != xno || { echo 'Startup tests require Python 3.9+' >&2; exit 1; }
+	$(PYTHON) $(srcdir)/tests/startup.py $(abs_builddir)/xunsearch2
+.PHONY: check-startup
 check-controller: xunsearch2 tools/xunsearch2ctl
 	@test "x$(PYTHON)" != xno || { echo 'Controller tests require Python 3.9+' >&2; exit 1; }
 	$(PYTHON) $(srcdir)/tests/controller.py $(abs_builddir)/tools/xunsearch2ctl $(abs_builddir)/xunsearch2

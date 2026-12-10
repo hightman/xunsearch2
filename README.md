@@ -47,7 +47,16 @@ make install
 
 ## 安装后的服务管理
 
-默认配置为 `PREFIX/etc/xunsearch2.conf`，使用 POSIX shell 语法，包含数据目录、监听地址/端口、日志、启动/停止等待时间及额外服务参数。`set --` 可逐项安全配置全部启动参数；全局凭据和 TZ 通过配置中的 export 设置。默认数据保存在 `PREFIX/var/lib/xunsearch2`，使用有该目录权限的账号运行。
+主程序和控制脚本共用 `PREFIX/etc/xunsearch2.conf`，安装目录可用 `--sysconfdir` 调整。主程序自动读取该路径；文件不存在时用内置默认值，`-c/--config FILE` 显式指定时文件必须可读。优先级为内置默认值 → 配置文件 → 命令行，命令行位置不影响覆盖。默认数据目录为 `PREFIX/var/lib/xunsearch2`。
+
+配置采用 `key=value`，键与长选项同名（不带 `--`）。样例列全选项及默认值，去掉注释即可启用；不执行 shell 或展开环境变量。文件中的相对路径以配置所在目录为基准，命令行相对路径以工作目录为基准。完整语法、凭据和 Docker 用法见[启动配置](docs/http-help.html#server-config)。
+
+```sh
+xunsearch2 -c /etc/xunsearch2.conf --check-config
+xunsearch2 -c /etc/xunsearch2.conf --host 0.0.0.0
+```
+
+首次安装以 0600 权限创建配置；升级保留已有文件及符号链接。最新样例始终安装在 `PREFIX/share/xunsearch2/xunsearch2.conf`，自行比较合并，不自动替换管理员设置。
 
 ```sh
 xunsearch2ctl start
@@ -60,7 +69,7 @@ xunsearch2ctl -c /path/to/instance.conf start
 
 `start` 等待服务就绪；`stop` 优雅停止并等待退出。`restart`/`reload` 重读配置后重启整个服务，监听短暂中断。`status` 退出码：0 运行，3 停止，4 非本脚本启动。脚本核验 PID、启动时间和 master 身份后才发送信号。
 
-脚本只管理由它启动的服务；手动运行的服务先按原方式停止，再改用控制脚本。修改数据目录或 PID_FILE 前也应先停止原实例。配置属于管理员可信脚本；设置密码后应保持文件仅管理员可读。控制脚本不自动切换用户，不安装 systemd 文件。
+脚本只管理由它启动的服务；手动运行的服务先按原方式停止，再改用控制脚本。修改数据目录或 PID_FILE 前也应先停止原实例。配置含密码时仅允许服务账号读取。控制脚本不自动切换用户，不安装 systemd 文件。
 
 ## 发布源码包
 
@@ -104,6 +113,7 @@ make -C build check-diagnostics
 make -C build check-lifecycle
 make -C build check-backup
 make -C build check-controller
+make -C build check-startup
 make -C build check-dist
 
 mkdir -p build-asan

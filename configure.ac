@@ -186,6 +186,13 @@ AC_SUBST([XS_RPATH])
 AC_SUBST([XAPIAN_CXXFLAGS])
 AC_SUBST([XAPIAN_LIBS])
 AC_SUBST([XS_SCWS2_CPPFLAGS])
+xs_saved_prefix=$prefix
+AS_IF([test "x$prefix" = xNONE], [prefix=$ac_default_prefix])
+XS_DEFAULT_CONFIG=`eval echo "$sysconfdir/xunsearch2.conf"`
+XS_DEFAULT_DATA=`eval echo "$localstatedir/lib/xunsearch2"`
+prefix=$xs_saved_prefix
+AC_SUBST([XS_DEFAULT_CONFIG])
+AC_SUBST([XS_DEFAULT_DATA])
 AC_CONFIG_FILES([Makefile etc/xunsearch2.conf])
 AC_CONFIG_FILES([tools/xunsearch2ctl], [chmod +x tools/xunsearch2ctl])
 AC_OUTPUT

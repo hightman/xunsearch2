@@ -71,10 +71,19 @@ def main():
         if args.controller_tests:
             run([sys.executable, str(source / 'tests/controller.py'),
                  str(installed / 'bin/xunsearch2ctl'), str(installed / 'bin/xunsearch2')])
+        run([str(installed / 'bin/xunsearch2'), '-c', str(config), '--check-config'])
+        assert (installed / 'share/xunsearch2/xunsearch2.conf').read_bytes() == config.read_bytes()
         old = config.read_bytes()
         config.write_bytes(old + b'\n# administrator-owned configuration\n')
         run(['make', 'install', 'DESTDIR=' + str(stage)])
         assert config.read_bytes() == old + b'\n# administrator-owned configuration\n'
+        # A symlink is administrator-owned too, including a dangling one.
+        config.unlink()
+        config.symlink_to(installed / 'etc/missing-admin.conf')
+        run(['make', 'install', 'DESTDIR=' + str(stage)])
+        assert config.is_symlink() and not config.exists()
+        assert (installed / 'share/xunsearch2/xunsearch2.conf').read_bytes() == old
+        config.unlink()
         # Restore the installed sample to test a complete clean uninstall.
         config.write_bytes(old)
         run(['make', 'uninstall', 'DESTDIR=' + str(stage)])

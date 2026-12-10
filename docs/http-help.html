@@ -750,6 +750,25 @@ make -j4
 make install</code></pre>
 <p>--with-xapian 指定 xapian-scws2 安装前缀；省略则查 PATH 中的 xapian-config，也可设 XAPIAN_CONFIG。configure 自动查找配套 scws2 头文件与库，缺少接口或 scws2 支持时报错。其他依赖用 pkg-config，非标准路径设 PKG_CONFIG_PATH。支持 --prefix、--sysconfdir、--localstatedir 和 DESTDIR。</p>
 <p>直接启动时，--data 指定数据目录，--host/--port 指定监听入口；默认仅监听本机 127.0.0.1:8380。/docs/ 提供离线手册，/docs/api/ 调试接口；--help 或 -h 分组解释完整参数。</p>
+<h3 id="server-config">主程序配置文件</h3>
+<p>主程序与 xunsearch2ctl 共用 PREFIX/etc/xunsearch2.conf（可用 configure --sysconfdir 调整）。主程序自动读取该路径，不存在则用内置默认值；<code>-c/--config FILE</code> 显式指定时，缺失或不可读即失败。默认数据目录为 PREFIX/var/lib/xunsearch2。</p>
+<p>优先级：<strong>内置默认值 → 配置文件 → 命令行</strong>。命令行无论放在 -c 前后都覆盖配置；可用 --port 8380 或 --port=8380。--check-config 只校验，不启动服务或创建数据目录。</p>
+<pre><code># /etc/xunsearch2.conf
+# 每个注释赋值列出默认值，按需去掉 # 修改
+host = 0.0.0.0
+port = 8380
+data = /var/lib/xunsearch2
+# workers = 2
+# query-threads = 4
+# importers = 4</code></pre>
+<pre><code># 先校验，再前台启动（适合容器）
+xunsearch2 -c /etc/xunsearch2.conf --check-config
+xunsearch2 -c /etc/xunsearch2.conf --workers 4</code></pre>
+<p>每行 key=value，键区分大小写，与长选项同名且不带 --。支持空行、# 注释、CRLF 和 UTF-8 BOM；未加引号的值去首尾空白，空白后的 # 开始注释。单/双引号保留内部空白与 #，双引号仅支持转义双引号和反斜杠。无 shell、环境变量展开、命令替换或 include。未知键、重复键、非法值均报错并标注文件及行号；文件最多 64 KiB，每行最多 4096 字节。</p>
+<p>文件中的 data/log-file/pid-file 相对路径以配置所在目录为基准；命令行 --data 相对当前目录。完整样例按类别说明每个默认值、单位与范围。配置仅在启动时读取，修改后重启；项目字段、同义词和词典仍通过 API 管理。</p>
+<p>admin-user/admin-password 必须同时设置，也可通过 XS_ADMIN_USER/XS_ADMIN_PASSWORD 环境变量整对覆盖。timezone 设进程时区，已有 TZ 环境变量优先；log-timezone 决定统计使用 local 还是 UTC。带口令的配置仅供服务账号读取。</p>
+<p>Docker 可只读挂载配置文件，将 data 指向单独的持久卷，并设 host=0.0.0.0；用上面的前台命令运行。不要在容器内用控制脚本转为后台，容器停止信号应交给主进程。</p>
+<p>make install 首次以 0600 权限安装配置；已有文件或符号链接始终保留。最新样例保存于 PREFIX/share/xunsearch2/xunsearch2.conf，升级后按需比较合并，不自动改写管理员配置。</p>
 <h3 id="server-control">安装后的启动、停止与配置重载</h3>
 <p>make install 安装 xunsearch2ctl 和默认配置 PREFIX/etc/xunsearch2.conf；已有管理员配置保留，当前配置示例另存于 PREFIX/share/xunsearch2/xunsearch2.conf。用拥有数据目录权限的账号运行控制脚本，不自动切换用户。</p>
 <pre><code>xunsearch2ctl start
@@ -757,9 +776,9 @@ xunsearch2ctl status
 xunsearch2ctl reload
 xunsearch2ctl stop
 xunsearch2ctl -c /path/to/instance.conf start</code></pre>
-<p>配置使用 POSIX shell 语法，设置 DATA_DIR、HOST、PORT、LOG_FILE、PID_FILE、START_TIMEOUT 和 STOP_TIMEOUT；后两项单位为秒，默认均为 60。额外服务参数通过 set -- 逐项填写，可直接使用 shell 引号处理包含空格的值。全局账号及 TZ 使用 export 设置。默认数据为 PREFIX/var/lib/xunsearch2，日志与控制 PID 记录默认随该目录保存。</p>
-<p>start 后台启动并等待 master 和全部 HTTP worker 就绪；已运行时不重复启动。stop 优雅停止并等待完成，超时返回错误。reload 和 restart 重新读取配置并优雅重启整个服务，期间监听短暂中断；启动参数与全局凭据随新进程生效。配置有密码时应仅允许管理员读取。多实例使用不同配置、数据目录和 PID_FILE。</p>
-<p>status：运行中返回 0，停止返回 3，发现非本控制脚本启动的服务返回 4。脚本只管理自己启动并核验过的 master；手动启动的服务先按原方式停止，再改用脚本。修改 DATA_DIR 或 PID_FILE 前先停止原实例。控制脚本不安装 systemd 文件。</p>
+<p>控制脚本读取同一配置；log-file/pid-file 默认位于 data 内，start-timeout/stop-timeout 为等待秒数（默认 60，范围 1～3600）。这些四项只影响控制脚本；主程序前台输出仍写 stdout/stderr。多实例指定不同配置、数据目录和 PID 路径。</p>
+<p>start 后台启动并等待 master 和全部 HTTP worker 就绪；已运行时不重复启动。stop 优雅停止并等待完成，超时返回错误。reload 和 restart 重新读取配置并优雅重启整个服务，期间监听短暂中断；先校验配置，通过后才停止旧服务；新参数与凭据随启动生效。</p>
+<p>status：运行中返回 0，停止返回 3，发现非本控制脚本启动的服务返回 4。脚本只管理自己启动并核验过的 master；手动启动的服务先按原方式停止，再改用脚本。修改 data 或 pid-file 前先停止原实例。控制脚本不安装 systemd 文件。</p>
 <p>直接启动的主进程仍可通过 SIGTERM/SIGINT 优雅停止，PID 见 processes.json。项目字段、密码、同义词及词典使用项目 API 在线管理；停止完成后再备份。xs-backup 是可选 Python 3 工具，服务和控制脚本运行不依赖 Python。</p>
 <h3>查看状态与处理失败</h3>
 <p class="api-row"><a class="api-link" href="/docs/api/#/%E6%9C%8D%E5%8A%A1/healthLive">GET /health/live</a><a class="api-link" href="/docs/api/#/%E6%9C%8D%E5%8A%A1/healthReady">GET /health/ready</a><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">GET /projects/{project}/status</a><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/retryProject">POST /projects/{project}/retry</a></p>

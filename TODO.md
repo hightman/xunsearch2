@@ -179,6 +179,7 @@
 - [ ] **导入与检索工具（随 SDK 推进）**：核心稳定、实施 SDK 时再提供 JSON/CSV/数据库数据源、批量导入、命令行检索及诊断，复用 HTTP API。
 Xapian 原生支持通过 stub 配合 xapian-tcpsrv/progsrv 等工具访问远程库；不将底层已有能力列为本项目缺失功能，不另加远程后端 API 或接入层。
 - [x] **Autoconf/Automake/Libtool 构建发布**：bootstrap 补齐 Autotools 支持文件、内嵌 HTTP 资源和拼音表；生成文件不跟踪 Git。Git 开发启用 maintainer mode，make dist 刷新并带入发布包；发布包正常 configure/make/install 不运行 Python 或 Autotools 重生成。仅通过 Xapian 选择 scws2，按实际链接库推导头文件，编译/链接及运行检查拒绝无效或未启用 scws2 的 Xapian；12 项配置边界检查通过。DESTDIR、安装控制脚本与配置已提供。
+- [x] **启动配置文件**：主程序与控制脚本共用 key=value；-c/--config、默认文件、命令行覆盖及 --check-config；完整注释样例，安装保留已有配置与符号链接，最新样例单独提供。
 - [ ] **发行政策**：项目总体许可证及发行政策仍需确定，已保存第三方依赖许可。Linux 构建、安装和验证环境另见下方验收记录。
 - [ ] **稳定性与容量验证**：已完成下列本机混合负载、逐篇一致性和 ENOSPC 批次；继续推进长时间持续负载、更大数据集/更多项目、目标文件系统和真实断电，明确部署环境上的实际容量。
 
