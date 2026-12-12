@@ -411,7 +411,7 @@ Reply execute(const Config &config, const Request &request) {
               path[4] == "flush" ||
               path[4] == "retry" || path[4] == "synonyms" || path[4] == "dictionary" ||
               path[4] == "candidates" || path[4] == "tokenize" || path[4] == "suggest" ||
-              path[4] == "related" || path[4] == "correct")) ||
+              path[4] == "related" || path[4] == "correct" || path[4] == "hot")) ||
             project_put || (path.size() == 4 && method == "DELETE"))
             check_admission(config, request, store);
         if (path.size() == 4 && method == "GET") {
@@ -615,6 +615,15 @@ Reply execute(const Config &config, const Request &request) {
                         throw;
                 }
             }
+        }
+        if (path.size() == 6 && path[4] == "hot" && path[5] == "rules") {
+            if (method == "PUT")
+                return Reply::data(200, replace_hot_rules(store, directory, body_json(request)));
+            require(method == "GET", "Expected GET or PUT for hot search rules");
+            auto reply = Reply::data(200, read_hot_rules(store));
+            reply.scope =
+                ensure_query_current(config, project, project_instance, store.project(project));
+            return reply;
         }
         if (path.size() == 5 && path[4] == "hot" && method == "POST") {
             auto reply =

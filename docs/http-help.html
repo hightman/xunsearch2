@@ -523,10 +523,18 @@ apple NOT green                → apple</code></pre>
 <p class="api-row"><a class="api-link" href="/docs/api/#/%E6%90%9C%E7%B4%A2%E7%BB%9F%E8%AE%A1/getHotSearches">POST /projects/{project}/hot</a></p>
 <pre><code>curl -X POST http://127.0.0.1:8380/api/v1/projects/catalog/hot \
   -H 'Content-Type: application/json' -d '{"period":"week","limit":10}'</code></pre>
-<p>period 默认 total（累计）；today、yesterday 为自然日；week、last_week 为本自然周、上自然周；day 配合 date="YYYY-MM-DD" 查询指定自然日。自然周从周一开始，周编号使用 ISO 周年，跨年不会沿用上一年的周计数。返回 items 中的 text/count，按次数降序，同次数按搜索字 UTF-8 字节序；limit 默认 10、范围 0～100，offset 默认 0、最大 10000。</p>
+<p>period 默认 total（累计）；today、yesterday 为自然日；week、last_week 为本自然周、上自然周；day 配合 date="YYYY-MM-DD" 查询指定自然日。自然周从周一开始，周编号使用 ISO 周年，跨年不会沿用上一年的周计数。返回 items 中的 text/count，默认按次数降序，同分按搜索字 UTF-8 字节序；limit 默认 10、范围 0～100，offset 默认 0、最大 10000。</p>
 <p>累计次数长期保留；逐日默认保留含今天的 30 天（--log-retention-days，1～3660）。本周/上周独立保存，不受逐日天数影响。后台清理过期日/周，停机到期启动后补清；缩短逐日保留期不改累计。</p>
 <p>--log-timezone local（默认）使用服务本地时区，可用 TZ=Asia/Shanghai 指定；UTC 固定用 UTC。自然日按日历及夏令时计算。变更时区不重算历史，部署后宜保持稳定。</p>
-<p>日志是异步统计，搜索返回后热度可能暂时未增加；pending_batches 表示尚未计入结果的已接受批次数。历史热度反映过去的真实搜索，不表示该词现在仍有业务结果。热搜只按真实搜索次数排序；补全、纠错和相关搜索使用下述候选接口。</p>
+<p>日志是异步统计，搜索返回后热度可能暂时未增加；pending_batches 表示尚未计入结果的已接受批次数。历史热度反映过去的真实搜索，不表示该词现在仍有业务结果。人工规则只调整榜单；补全、纠错和相关搜索使用下述候选接口。</p>
+<h3 id="hot-rules">屏蔽热搜词和人工加权</h3>
+<p class="api-row"><a class="api-link" href="/docs/api/#/%E6%90%9C%E7%B4%A2%E7%BB%9F%E8%AE%A1/getHotRules">GET /projects/{project}/hot/rules</a><a class="api-link" href="/docs/api/#/%E6%90%9C%E7%B4%A2%E7%BB%9F%E8%AE%A1/replaceHotRules">PUT /projects/{project}/hot/rules</a></p>
+<p>先用 GET 读取完整规则，修改后用 PUT 整表替换。最多 256 条，任一条无效时保留原表。提交 <code>{"rules":[]}</code> 清空全部规则。规则在修改成功后生效，项目 reset、重建和服务重启均保留。</p>
+<pre><code>curl -X PUT http://127.0.0.1:8380/api/v1/projects/catalog/hot/rules \
+  -H 'Content-Type: application/json' \
+  -d '{"rules":[{"text":"新品","weight":100},{"text":"广告","blocked":true}]}'</code></pre>
+<p>每个 text 只允许设置 blocked=true 或 weight（1～1000000000 的整数）。text 按热搜键匹配，不再分词。已有词可直接复制 <code>items[].text</code>，注意保留中文词之间的空格。服务统一小写、去除首尾空白并合并连续空白，规范化后不能重复。原文和规范化结果均限 1～180 UTF-8 字节。</p>
+<p>规则作用于所有 period。先剔除屏蔽词，再以所选周期的真实次数加 weight 降序排列，同分按文本 UTF-8 字节序升序，最后分页。示例中“新品”即使从未被搜过，也可用 100 分上榜，返回的 count 仍为 0。屏蔽不删除日志，撤销后恢复自然排名。普通检索、输入建议、相关搜索和纠错不受规则影响。</p>
 <h3>统计延迟与排障</h3>
 <p>搜索统计默认每 60 秒聚合一次，用 --log-flush-seconds N 调整，范围 1～3600 秒。搜索持续进行不会无限推迟本轮更新，数据较多时可能提前更新；热度并非每次搜索后立即可见。优雅停机会尝试保存剩余统计。</p>
 <p>搜索统计采用尽力记录：尚未保存的统计可能因进程异常或过载丢失，不影响业务查询。已持久接收的统计可在重启后继续处理，不会因恢复而重复累计。业务 reset 保留历史次数。</p>

@@ -3659,6 +3659,65 @@ class SearchLogs(unittest.TestCase):
         self.assertEqual(self.service.control(message)['status'], 400)
         self.assertEqual(self.counts(), {})
 
+    def test_hot_rules_before_paging_without_changing_counts(self):
+        route = self.base + '/hot/rules'
+        self.assertEqual(self.service.request('GET', route), {'rules': []})
+        rules = {'rules': [{'text': '  NEW\t Promo ', 'weight': 5},
+                           {'text': 'term11', 'weight': 11}, {'text': 'term01', 'blocked': True}]}
+        saved = self.service.request('PUT', route, rules)
+        rules['rules'][0]['text'] = 'new promo'
+        self.assertEqual(saved, rules)
+        self.assertEqual(self.service.request('GET', route), rules)
+        self.assertEqual(self.hot()['items'], [{'text': 'term11', 'count': 0}, {'text': 'new promo', 'count': 0}])
+        self.assertEqual(self.hot(limit=0)['items'], [])
+        self.assertFalse(self.status()['search_log']['created'])
+        day = time.strftime('%Y-%m-%d')
+        natural = [{'text': 'term%02d' % n, 'day': day, 'count': 12 - n} for n in range(12)]
+        self.assertEqual(self.service.control({'type': 'search_logs', 'project': 'demo',
+            'identity': self.identity(), 'source': 'hot-test', 'sequence': 1,
+            'created_ms': int(time.time() * 1000), 'entries': natural})['status'], 200)
+        expected = [{'text': e['text'], 'count': e['count']} for e in natural]
+        adjusted = [expected[0], expected[11], *expected[2:7], {'text': 'new promo', 'count': 0}, *expected[7:11]]
+        self.await_counts({i['text']: i['count'] for i in adjusted}, limit=100)
+        for options in [{}, {'period': 'today'}, {'period': 'week'}, {'period': 'day', 'date': day}]:
+            self.assertEqual(self.hot(limit=100, **options)['items'], adjusted)
+        for offset in range(len(adjusted) + 2):
+            self.assertEqual(self.hot(offset=offset, limit=2)['items'], adjusted[offset:offset+2])
+        self.assertEqual(self.hot(offset=10000)['items'], [])
+        self.assertEqual(self.counts(period='yesterday'), {'term11': 0, 'new promo': 0})
+        self.assertEqual(self.service.request('POST', self.base + '/suggest', {'query': 'new'})['items'], [])
+        self.service.request('PUT', route, {'rules': []})
+        self.assertEqual(self.hot(limit=100)['items'], expected)
+
+    def test_hot_rule_validation_and_lifetime(self):
+        route = self.base + '/hot/rules'
+        entry = {'text': '推荐', 'weight': 1000000000}
+        saved = {'rules': [entry]}
+        self.service.request('PUT', route, saved)
+        invalid = [{}, {'rules': 1}, {'rules': [entry] * 257}, {'rules': [entry, dict(entry, text=' 推荐 ')]},
+                   {'rules': [], 'extra': True}]
+        for bad in [0, -1, 1.5, True, 1000000001, None, '1']:
+            invalid.append({'rules': [dict(entry, weight=bad)]})
+        for bad in [None, {}, dict(entry, text=' '), dict(entry, text='x' * 181),
+                    dict(entry, text='bad\0key'), dict(entry, blocked=True), dict(entry, extra=1),
+                    {'text': 'a', 'blocked': False}, {'text': 'a', 'blocked': 1}]:
+            invalid.append({'rules': [bad]})
+        for body in invalid:
+            with self.subTest(body=body):
+                self.service.request('PUT', route, body, 400)
+        self.service.request('POST', self.base + '/rebuild', {'action': 'reset'})
+        self.service.stop()
+        self.service = Service(self.temp.name)
+        self.assertEqual(self.service.request('GET', route), saved)
+        self.assertEqual(self.counts(), {'推荐': 0})
+        self.service.request('DELETE', self.base)
+        self.service.request('PUT', self.base, {'fields': FIELDS}, 201)
+        self.assertEqual(self.service.request('GET', route), {'rules': []})
+        self.assertEqual(self.counts(), {})
+        self.service.request('PUT', self.base, {'password': 'protected'})
+        self.service.request('GET', route, expected=401)
+        self.service.request('PUT', route, saved, 401)
+
     def test_hot_validation_and_no_recursive_counting(self):
         self.assertEqual(self.hot()['retention_days'], 30)
         self.assertEqual(self.hot()['timezone'], 'local')

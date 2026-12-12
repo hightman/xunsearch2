@@ -1,10 +1,12 @@
 #include "search_log.hpp"
 #include "candidates.hpp"
+#include "fields.hpp"
 #include "index_storage.hpp"
 #include "ipc.hpp"
 #include <ctime>
 #include <limits>
 #include <map>
+#include <set>
 #include <iostream>
 #include <thread>
 #include <mutex>
@@ -166,6 +168,54 @@ json accept_search_counts(const Config &config, const json &message) {
     store.commit();
     return {{"status", 200}};
 }
+json read_hot_rules(Store &store) {
+    auto row = store.sql("SELECT value FROM metadata WHERE key='hot.rules'");
+    if (row.step())
+        return json::parse(row.text(0));
+    return {{"rules", json::array()}};
+}
+json replace_hot_rules(Store &store, const ProjectDirectory &directory, json body) {
+    keys(body, {"rules"});
+    require(body.contains("rules") && body["rules"].is_array() && body["rules"].size() <= 256,
+            "Expected an array of at most 256 hot search rules");
+    std::set<std::string> seen;
+    for (auto &rule : body["rules"]) {
+        keys(rule, {"text", "blocked", "weight"});
+        const auto text = str(rule, "text");
+        require(text.size() <= 180, "Hot search text exceeds 180 bytes");
+        std::string normalized;
+        bool space = false;
+        for (auto it = Xapian::Utf8Iterator(text); it != Xapian::Utf8Iterator(); ++it) {
+            if (*it == '\t' || *it == '\r' || *it == '\n' ||
+                Xapian::Unicode::get_category(*it) == Xapian::Unicode::SPACE_SEPARATOR) {
+                space = !normalized.empty();
+                continue;
+            }
+            if (space)
+                normalized += ' ';
+            space = false;
+            Xapian::Unicode::append_utf8(normalized, Xapian::Unicode::tolower(*it));
+        }
+        valid_literal_term(normalized);
+        require(seen.insert(normalized).second, "Duplicate hot search rule");
+        rule["text"] = normalized;
+        if (rule.contains("blocked"))
+            require(rule["blocked"] == true && !rule.contains("weight"),
+                    "Use blocked=true or weight, not both");
+        else
+            require(rule.contains("weight") && rule["weight"].is_number_integer() &&
+                        rule["weight"] >= 1 && rule["weight"] <= 1000000000,
+                    "Hot search weight must be an integer in 1..1000000000");
+    }
+    ProjectGate gate(directory, false);
+    store.begin();
+    auto save = store.sql("INSERT OR REPLACE INTO metadata(key,value) VALUES('hot.rules',?)");
+    save.bind(1, body.dump()).step();
+    if (!directory.current())
+        throw Error(409, "project_changed", "Project changed during hot search rule update");
+    store.commit();
+    return body;
+}
 json read_hot_searches(const Config &config, const std::string &project, Store &store,
                        const json &body) {
     keys(body, {"period", "limit", "offset", "date"});
@@ -209,30 +259,72 @@ json read_hot_searches(const Config &config, const std::string &project, Store &
         result["date"] = date;
     auto exists = store.sql("SELECT 1 FROM databases WHERE project=? AND name='log'");
     exists.bind(1, project);
-    if (!exists.step())
-        return result;
-    const auto state = store.database(project, "log");
-    result["pending_batches"] = store.pending(project, "log").operations;
-    result["failed"] = state["error"] != "";
-    require(state["role"] == "log", "Invalid log role");
-    if (state["applied"] == 0 || limit == 0)
-        return result;
-    Xapian::Database db(
-        locate_index(project_directory(config.root, project), online_components(state).front())
-            .string());
-    Xapian::Enquire enquire(db);
-    enquire.set_query(
-        Xapian::Query(Xapian::Query::OP_AND, Xapian::Query(bucket),
-                      Xapian::Query(Xapian::Query::OP_VALUE_GE, 0, Xapian::sortable_serialise(1))));
-    Xapian::MultiValueKeyMaker key;
-    key.add_value(0, true);
-    key.add_value(1);
-    enquire.set_sort_by_key(&key, false);
-    const auto matches = enquire.get_mset(offset, limit);
-    for (auto it = matches.begin(); it != matches.end(); ++it) {
-        const auto entry = json::parse(it.get_document().get_data());
-        result["items"].push_back({{"text", entry.at("text")}, {"count", entry.at("count")}});
+    std::optional<IndexReader> reader;
+    if (exists.step()) {
+        const auto state = store.database(project, "log");
+        result["pending_batches"] = store.pending(project, "log").operations;
+        result["failed"] = state["error"] != "";
+        require(state["role"] == "log", "Invalid log role");
+        if (state["applied"] != 0 && limit)
+            reader.emplace(project_directory(config.root, project), online_components(state).front());
     }
+    auto *db = reader ? &reader->database() : nullptr;
+    if (!limit)
+        return result;
+    struct Item {
+        std::string text;
+        std::uint64_t count, score;
+    };
+    std::vector<Item> items;
+    std::vector<Xapian::Query> excluded;
+    const auto config_rules = read_hot_rules(store);
+    for (const auto &rule : config_rules.at("rules")) {
+        const auto text = str(rule, "text");
+        const auto id = "Q" + bucket + ":" + text;
+        // Reinsert weighted terms exactly once, including those without history.
+        excluded.emplace_back(id);
+        if (rule.contains("blocked"))
+            continue;
+        std::uint64_t count = 0;
+        if (db) {
+            auto it = db->postlist_begin(id);
+            if (it != db->postlist_end(id)) {
+                const auto entry = json::parse(db->get_document(*it).get_data());
+                count = entry.at("count").get<std::uint64_t>();
+            }
+        }
+        items.push_back({text, count, count + rule.at("weight").get<std::uint64_t>()});
+    }
+    // With N promoted entries at most N natural hits can be displaced. Fetch
+    // only that extra window, even for deep pages, then merge before slicing.
+    const auto skip = std::max(0, offset - static_cast<int>(items.size()));
+    if (db) {
+        using Query = Xapian::Query;
+        Query query(Query::OP_AND, Query(bucket),
+                    Query(Query::OP_VALUE_GE, 0, Xapian::sortable_serialise(1)));
+        if (!excluded.empty())
+            query = Query(Query::OP_AND_NOT, query,
+                          Query(Query::OP_OR, excluded.begin(), excluded.end()));
+        Xapian::Enquire enquire(*db);
+        enquire.set_query(query);
+        Xapian::MultiValueKeyMaker key;
+        key.add_value(0, true);
+        key.add_value(1);
+        enquire.set_sort_by_key(&key, false);
+        const auto matches = enquire.get_mset(skip, offset + limit - skip);
+        for (auto it = matches.begin(); it != matches.end(); ++it) {
+            const auto entry = json::parse(it.get_document().get_data());
+            const auto count = entry.at("count").get<std::uint64_t>();
+            items.push_back({str(entry, "text"), count, count});
+        }
+    }
+    if (!excluded.empty())
+        std::sort(items.begin(), items.end(), [](const Item &a, const Item &b) {
+            return a.score != b.score ? a.score > b.score : a.text < b.text;
+        });
+    const auto end = std::min<std::size_t>(items.size(), offset - skip + limit);
+    for (std::size_t i = offset - skip; i < end; ++i)
+        result["items"].push_back({{"text", items[i].text}, {"count", items[i].count}});
     return result;
 }
 struct SearchLogClient::Impl {

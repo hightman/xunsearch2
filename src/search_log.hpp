@@ -10,6 +10,8 @@ void apply_search_counts(Xapian::WritableDatabase &db, Xapian::TermGenerator &in
 void prune_search_counts(Xapian::WritableDatabase &db, int days,
                          const std::function<bool()> &current);
 json accept_search_counts(const Config &config, const json &message);
+json read_hot_rules(Store &store);
+json replace_hot_rules(Store &store, const ProjectDirectory &directory, json body);
 json read_hot_searches(const Config &config, const std::string &project, Store &store,
                        const json &body);
 class SearchLogClient {

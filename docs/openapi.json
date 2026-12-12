@@ -2359,7 +2359,7 @@
         ],
         "summary": "获取热门搜索统计",
         "operationId": "getHotSearches",
-        "description": "按真实搜索次数降序，同次数按文本字节序；默认累计统计。[计次、周期与延迟](/docs/#search-logs)。",
+        "description": "默认累计。应用屏蔽和加权规则后按真实次数加人工分降序，同分按 UTF-8 字节序。返回的 count 只含真实次数。[计次与规则](/docs/#search-logs)。",
         "parameters": [
           {
             "name": "project",
@@ -2387,7 +2387,7 @@
         },
         "responses": {
           "200": {
-            "description": "统计结果，尚未产生日志时 items 为空。",
+            "description": "热搜结果。加权词即使无搜索记录也可上榜，此时 count 为 0。",
             "content": {
               "application/json": {
                 "schema": {
@@ -2413,6 +2413,146 @@
                 "schema": {
                   "$ref": "#/components/schemas/Error"
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project}/hot/rules": {
+      "get": {
+        "operationId": "getHotRules",
+        "tags": [
+          "搜索统计"
+        ],
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "demo"
+          }
+        ],
+        "summary": "读取热搜规则",
+        "description": "仅影响本项目 /hot 的各周期榜单，按规则屏蔽、加分后再分页。不会增加真实次数或改变输入建议、相关搜索和纠错。",
+        "responses": {
+          "200": {
+            "description": "当前规范化规则。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HotRules"
+                },
+                "example": {
+                  "rules": [
+                    {
+                      "text": "新品",
+                      "weight": 100
+                    },
+                    {
+                      "text": "广告",
+                      "blocked": true
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "参数、权限、项目或索引错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "请求未在查询时限内完成，返回 query_timeout。默认 60000 ms，包含等待处理的时间；不返回迟到结果，也不计为成功搜索。可减少查询复杂度、返回量或稍后重试；管理员可调整 --query-timeout-ms。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "replaceHotRules",
+        "tags": [
+          "搜索统计"
+        ],
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "demo"
+          }
+        ],
+        "summary": "替换全部热搜规则",
+        "description": "仅影响本项目 /hot 的各周期榜单，按规则屏蔽、加分后再分页。不会增加真实次数或改变输入建议、相关搜索和纠错。提交 {\"rules\":[]} 清空规则，校验失败保留原表。",
+        "responses": {
+          "200": {
+            "description": "当前规范化规则。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HotRules"
+                },
+                "example": {
+                  "rules": [
+                    {
+                      "text": "新品",
+                      "weight": 100
+                    },
+                    {
+                      "text": "广告",
+                      "blocked": true
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "参数、权限、项目或索引错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HotRules"
+              },
+              "example": {
+                "rules": [
+                  {
+                    "text": "新品",
+                    "weight": 100
+                  },
+                  {
+                    "text": "广告",
+                    "blocked": true
+                  }
+                ]
               }
             }
           }
@@ -5647,6 +5787,63 @@
                   "value"
                 ]
               }
+            ]
+          }
+        ]
+      },
+      "HotRules": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "rules"
+        ],
+        "properties": {
+          "rules": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "$ref": "#/components/schemas/HotRule"
+            }
+          }
+        },
+        "description": "整表替换，空数组清空。适用于所有热搜周期，保留真实搜索次数。项目 reset 和重建保留规则。"
+      },
+      "HotRule": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 180,
+            "description": "热搜词键，不再次分词。原始和规范化后均为 1～180 UTF-8 字节。统一小写并合并空白后不可重复。"
+          },
+          "blocked": {
+            "type": "boolean",
+            "enum": [
+              true
+            ],
+            "description": "从热搜榜隐藏。"
+          },
+          "weight": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000000000,
+            "description": "加在所选周期真实次数上的人工分。"
+          }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "blocked"
+            ]
+          },
+          {
+            "required": [
+              "weight"
             ]
           }
         ]
