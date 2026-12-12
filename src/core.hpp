@@ -116,6 +116,7 @@ struct Config {
     std::string executable;
     std::string auth_user, auth_password;
     std::function<void(const std::string &)> pause_importers, resume_importers;
+    std::function<void()> wake_importers;
 };
 Reply execute(const Config &config, const Request &request);
 bool is_query_request(const Request &request);

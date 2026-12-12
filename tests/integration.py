@@ -4617,6 +4617,81 @@ class ImportScheduling(unittest.TestCase):
         self.assertEqual(self.service.request('GET', self.base + '/documents/same')['fields']['title'], 'latest')
         self.service.request('GET', self.base + '/documents/gone', expected=404)
 
+    def test_flush_survives_restart_drains_multiple_importers_and_expires(self):
+        self.start('--import-idle-ms', '60000', '--import-max-wait-ms', '60000',
+                   '--import-bytes', '67108864')
+        route = self.base + '/flush'
+        before = self.state()['accepted']
+        self.assertEqual(self.service.request('POST', route, expected=202),
+                         {'accepted': True, 'sequence': before})
+        for body in [[], {'unknown': True}]:
+            self.service.request('POST', route, body, 400)
+        # One importer handles at most eight 64-operation batches. The tail
+        # must also be scheduled, even though it is below all thresholds.
+        for i in range(513):
+            seq = self.post({'id': 'same', 'title': str(i)})
+        self.assertFalse(self.state()['import_trigger']['eligible'])
+        with (Path(self.temp.name) / 'projects/demo/db.import.lock').open('r+b') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for _ in range(2):
+                self.assertEqual(self.service.request('POST', route, {}, 202),
+                                 {'accepted': True, 'sequence': seq})
+            state = self.state()
+            self.assertEqual(state['import_trigger']['reason'], 'manual')
+            self.assertEqual(state['pending']['operations'], 513)
+            self.assertEqual(state['accepted'], seq)
+            self.service.stop()
+        self.service = Service(self.temp.name, *self.options)
+        self.assertEqual(self.wait(seq)['pending']['operations'], 0)
+        self.assertEqual(self.service.request('GET', self.base + '/documents/same')['fields']['title'], '512')
+        self.service.stop()
+        self.service = Service(self.temp.name, *self.options)
+        self.post({'id': 'later'})
+        self.assertFalse(self.state()['import_trigger']['eligible'])
+
+    def test_flush_respects_failure_and_rebuild_visibility(self):
+        self.start('--import-idle-ms', '60000', '--import-max-wait-ms', '60000')
+        route = self.base + '/flush'
+        seq = self.post({'id': 'old'})
+        with self.service.metadata(Path(self.temp.name) / 'projects/demo/metadata.sqlite3') as db:
+            db.execute("UPDATE databases SET error='blocked' WHERE name='db'")
+        self.assertEqual(self.service.request('POST', route, {}, 503)['error']['code'], 'importer_failed')
+        self.assertTrue(self.state()['error'])
+        self.service.request('POST', self.base + '/retry', {}, 202)
+        self.assertEqual(self.service.request('POST', route, {}, 202)['sequence'], seq)
+        self.wait(seq, timeout=5)
+        self.service.request('POST', self.base + '/rebuild', {'action': 'begin'}, 202)
+        self.wait()
+        seq = self.post({'id': 'new'})
+        self.assertEqual(self.service.request('POST', route, {}, 202)['sequence'], seq)
+        self.assertEqual(self.wait(seq, timeout=5)['mode'], 'rebuilding')
+        self.service.request('GET', self.base + '/documents/old')
+        self.service.request('GET', self.base + '/documents/new', expected=404)
+        self.service.request('POST', self.base + '/rebuild', {'action': 'finish'}, 202)
+        self.wait()
+        self.service.request('GET', self.base + '/documents/new')
+
+    def test_flush_is_project_local_and_reset_discards_its_target(self):
+        self.start('--import-idle-ms', '60000', '--import-max-wait-ms', '60000')
+        other = '/api/v1/projects/other'
+        self.service.request('PUT', other, {'fields': FIELDS}, 201)
+        self.service.request('POST', other + '/documents', {'id': 'other'}, 202)
+        project = Path(self.temp.name) / 'projects/demo'
+        with (project / 'db.import.lock').open('r+b') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.post({'id': 'old'})
+            self.service.request('POST', self.base + '/flush', {}, 202)
+            self.assertEqual(self.state()['import_trigger']['reason'], 'manual')
+            with self.service.metadata(project / 'metadata.sqlite3') as db:
+                db.execute("UPDATE databases SET error='blocked' WHERE name='db'")
+        reset = self.service.request('POST', self.base + '/rebuild', {'action': 'reset'})
+        self.assertEqual(reset['discarded']['documents'], 1)
+        self.post({'id': 'new'})
+        for project in [self.base, other]:
+            state = self.service.request('GET', project + '/status')
+            self.assertEqual(state['pending']['documents'], 1)
+            self.assertFalse(state['import_trigger']['eligible'])
+
     def test_document_threshold_counts_documents_and_orders_batches(self):
         self.start('--import-documents', '4', '--import-bytes', '67108864',
                    '--import-idle-ms', '60000', '--import-max-wait-ms', '60000')

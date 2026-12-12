@@ -1119,6 +1119,67 @@
         "description": "begin/finish/cancel 在线重建，发布前保留旧内容查询；调用方须提交全量数据。reset 立即清空文档及待处理业务写入，保留配置、同义词、词典、密码和统计。[操作流程](/docs/#rebuild)。"
       }
     },
+    "/api/v1/projects/{project}/flush": {
+      "post": {
+        "summary": "手动触发业务导入",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "demo"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "已接受触发请求。项目未重置或替换且 status.applied ≥ sequence 时，目标已处理。在线重建期间数据在发布后可见。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Accepted"
+                },
+                "example": {
+                  "accepted": true,
+                  "sequence": 42
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Request, conflict, authorization, capacity or index error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": false
+              },
+              "example": {}
+            }
+          }
+        },
+        "tags": [
+          "重建与进度"
+        ],
+        "operationId": "flushProject",
+        "description": "推动处理当前已接受的业务操作，跳过数量、容量和等待阈值。空请求或空对象均可。返回当前目标序号，不额外入队。已无积压时也返回 202。导入故障先通过 retry 恢复。[进度判断](/docs/#manual-flush)。"
+      }
+    },
     "/api/v1/projects/{project}/retry": {
       "post": {
         "summary": "清除导入错误并重试",
@@ -3357,6 +3418,7 @@
                 "type": "string",
                 "enum": [
                   "",
+                  "manual",
                   "documents",
                   "bytes",
                   "idle",
@@ -3365,7 +3427,7 @@
                   "clock_adjustment",
                   "blocked"
                 ],
-                "description": "优先原因：blocked 故障；control 控制操作；documents/bytes 数量/容量；clock_adjustment 时钟回退；max_wait 最长等待；idle 空闲。无积压或未达阈值为空。"
+                "description": "优先原因：blocked 故障；manual 手动触发导入，control 控制操作；documents/bytes 数量/容量；clock_adjustment 时钟回退；max_wait 最长等待；idle 空闲。无积压或未达阈值为空。"
               },
               "limits": {
                 "type": "object",

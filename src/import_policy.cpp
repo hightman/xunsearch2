@@ -10,6 +10,8 @@ std::string import_reason(const ImportPolicy &policy, const PendingImport &pendi
                           std::int64_t now) {
     if (!pending.operations)
         return {};
+    if (pending.manual)
+        return "manual";
     if (pending.control)
         return "control";
     if (pending.documents >= policy.documents)

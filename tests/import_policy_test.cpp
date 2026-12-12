@@ -29,6 +29,9 @@ int main() {
         expect(policy, pending, 10000, "control");
         pending.control = false;
         pending.newest_ms = pending.oldest_ms = 10000;
+        pending.manual = true;
+        expect(policy, pending, 10000, "manual");
+        pending.manual = false;
         policy.idle_ms = 0;
         expect(policy, pending, 10000, "idle");
         std::cout << "Import trigger boundaries passed\n";

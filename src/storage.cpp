@@ -683,15 +683,19 @@ json Store::project_status(const std::string &project, const Config &config) {
     return result;
 }
 PendingImport Store::pending(const std::string &project, const std::string &db) {
+    // Queue IDs are AUTOINCREMENT. The flush watermark survives importer restarts
+    // and naturally expires when the last covered row is applied or reset.
     auto s = sql(
         "SELECT count(*),coalesce(sum(documents),0),"
         "coalesce(sum(bytes),0),"
         "coalesce(min(created_ms),0),coalesce(max(created_ms),0),"
-        "coalesce(max(CASE WHEN kind NOT IN ('upsert','delete','delete_ids') THEN 1 ELSE 0 END),0) "
+        "coalesce(max(CASE WHEN kind NOT IN ('upsert','delete','delete_ids') THEN 1 ELSE 0 END),0),"
+        "min(id)<=(SELECT CAST(value AS INTEGER) FROM metadata WHERE key=?) "
         "FROM queue WHERE project=? AND db=?");
-    s.bind(1, project).bind(2, db);
+    s.bind(1, "flush." + db).bind(2, project).bind(3, db);
     s.step();
-    return {s.number(0), s.number(1), s.number(2), s.number(3), s.number(4), s.number(5) != 0};
+    return {s.number(0), s.number(1), s.number(2), s.number(3), s.number(4),
+            s.number(5) != 0, s.number(6) != 0};
 }
 std::int64_t Store::enqueue(const std::string &project, const std::string &db, int generation,
                             const std::string &kind, const json &payload, const json &schema) {

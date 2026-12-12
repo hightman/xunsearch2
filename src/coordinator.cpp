@@ -32,7 +32,7 @@ class Imports {
     std::thread thread_;
     std::mutex mutex_;
     std::condition_variable wake_;
-    bool stopping_ = false;
+    bool stopping_ = false, rescan_ = false;
     std::atomic<bool> finished_{false};
     Pool cleaner_{1, 1};
     std::atomic<bool> cleaning_{false};
@@ -337,6 +337,7 @@ class Imports {
                     break;
                 if (stopping_)
                     continue;
+                rescan_ = false;
             }
             try {
                 flush_failures();
@@ -507,7 +508,7 @@ class Imports {
             const bool full = children_.size() >= static_cast<std::size_t>(config_.importers);
             const auto delay = children_.empty() ? 1000 : (full ? 100 : 250);
             wake_.wait_for(lock, std::chrono::milliseconds(delay),
-                           [this] { return stopping_ || !pauses_.empty(); });
+                           [this] { return stopping_ || rescan_ || !pauses_.empty(); });
         }
         // Persisted queue remains recoverable. Allow current bounded batches to finish, then
         // terminate.
@@ -539,6 +540,13 @@ class Imports {
     }
 
   public:
+    void rescan() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            rescan_ = true;
+        }
+        wake_.notify_one();
+    }
     void pause(const std::string &project) {
         auto done = std::make_shared<std::promise<void>>();
         auto ready = done->get_future();
@@ -849,6 +857,7 @@ struct IpcServer {
           }) {
         config.pause_importers = [this](const std::string &project) { imports.pause(project); };
         config.resume_importers = [this](const std::string &project) { imports.resume(project); };
+        config.wake_importers = [this] { imports.rescan(); };
     }
     ~IpcServer() {
         writer.join();

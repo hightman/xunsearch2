@@ -408,6 +408,7 @@ Reply execute(const Config &config, const Request &request) {
                         "Project changed before the write was accepted; retry with current fields");
         if ((path.size() >= 5 &&
              (path[4] == "documents" || path[4] == "search" || path[4] == "rebuild" ||
+              path[4] == "flush" ||
               path[4] == "retry" || path[4] == "synonyms" || path[4] == "dictionary" ||
               path[4] == "candidates" || path[4] == "tokenize" || path[4] == "suggest" ||
               path[4] == "related" || path[4] == "correct")) ||
@@ -670,6 +671,22 @@ Reply execute(const Config &config, const Request &request) {
             auto status = store.project_status(project, config);
             store.commit();
             return Reply::data(200, status);
+        }
+        if (path.size() == 5 && path[4] == "flush" && method == "POST") {
+            keys(body_json(request), {});
+            store.begin();
+            const auto db = store.primary(project);
+            writable(db);
+            const auto sequence = db["accepted"].get<std::int64_t>();
+            const bool pending = sequence > db["applied"].get<std::int64_t>();
+            if (pending) {
+                auto mark = store.sql("INSERT OR REPLACE INTO metadata(key,value) VALUES(?,?)");
+                mark.bind(1, "flush." + str(db, "name")).bind(2, sequence).step();
+            }
+            store.commit();
+            if (pending && config.wake_importers)
+                config.wake_importers();
+            return accepted(sequence);
         }
         if (path.size() < 5 ||
             (path[4] != "retry" && path[4] != "rebuild" && path[4] != "documents"))
