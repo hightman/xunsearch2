@@ -331,8 +331,12 @@ class Imports {
             process_pauses();
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                if (stopping_)
+                // A pause can arrive between process_pauses() and request_stop().
+                // Its writer waits on a promise that only this thread can fulfill.
+                if (stopping_ && pauses_.empty())
                     break;
+                if (stopping_)
+                    continue;
             }
             try {
                 flush_failures();
@@ -521,8 +525,13 @@ class Imports {
         }
         for (const auto &child : children_)
             kill(child.first, SIGTERM);
+        // A stopped importer cannot process SIGTERM. Give all children one
+        // shared grace period before waiting, within the supervisor's deadline.
+        if (!children_.empty())
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
         for (const auto &child : children_) {
             int status;
+            kill(child.first, SIGKILL);
             while (waitpid(child.first, &status, 0) < 0 && errno == EINTR) {
             }
         }

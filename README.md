@@ -95,13 +95,13 @@ xunsearch2ctl start
 xunsearch2ctl status
 xunsearch2ctl reload
 xunsearch2ctl stop
-# 多实例使用不同配置、数据目录和 PID_FILE：
+# 多实例使用不同配置、数据目录和 pid-file：
 xunsearch2ctl -c /path/to/instance.conf start
 ```
 
 `start` 等待服务就绪；`stop` 优雅停止并等待退出。`restart`/`reload` 重读配置后重启整个服务，监听短暂中断。`status` 退出码：0 运行，3 停止，4 非本脚本启动。脚本核验 PID、启动时间和 master 身份后才发送信号。
 
-脚本只管理由它启动的服务；手动运行的服务先按原方式停止，再改用控制脚本。修改数据目录或 PID_FILE 前也应先停止原实例。配置含密码时仅允许服务账号读取。控制脚本不自动切换用户，不安装 systemd 文件。
+脚本只管理由它启动的服务；手动运行的服务先按原方式停止，再改用控制脚本。修改数据目录或 pid-file 前也应先停止原实例。配置含密码时仅允许服务账号读取。控制脚本不自动切换用户，不安装 systemd 文件。
 
 ## 版本与发布
 
@@ -128,7 +128,7 @@ make -C build dist
 make -C build distcheck DISTCHECK_CONFIGURE_FLAGS='--with-xapian=/usr/local/xapian2'
 ```
 
-Git 源码的准备与发包需要 Python 3.9+ 和 Autotools；`make dist` 带入 configure、构建支持文件及文档/拼音生成产物。应下载 Release 附件的源码包；GitHub 自动生成的 Source code 归档不含这些产物，需先运行 bootstrap。Docker 镜像从正式 Release 源码构建，见下方 Docker 部署。
+Git 源码的准备与发包需要 Python 3.9+ 和 Autotools；`make dist` 带入 configure、构建支持文件及文档/拼音生成产物。应下载 Release 附件的源码包；GitHub 自动生成的 Source code 归档不含这些产物，需先运行 bootstrap。Docker 镜像从正式 Release 源码构建，见上方 Docker 部署。
 
 服务运行后可访问：
 
@@ -136,7 +136,7 @@ Git 源码的准备与发包需要 Python 3.9+ 和 Autotools；`make dist` 带�
 - [Swagger UI](http://127.0.0.1:8380/docs/api/)：查看参数并直接调用接口。
 - [OpenAPI JSON](http://127.0.0.1:8380/openapi.json)：接口规范。
 
-文档离线可用。本地 `demo` 项目可直接查询；手册的从零示例使用 `catalog`，避免覆盖样例。默认未配置账号；启用全局管理员或项目密码的方法见[鉴权说明](docs/http-help.html#authorization)。
+文档离线可用。首次启动不会自动创建项目。可按手册用尚未占用的 `catalog` 从零建库，或在 Swagger UI 中把示例项目名 `demo` 换成已有项目名。默认未配置账号；启用全局管理员或项目密码的方法见[鉴权说明](docs/http-help.html#authorization)。
 
 ## 日常操作
 

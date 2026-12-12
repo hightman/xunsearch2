@@ -1,6 +1,7 @@
 #pragma once
 #include "core.hpp"
 #include <memory>
+#include <string_view>
 #include <unordered_map>
 namespace xs {
 enum class TokenKind { Default, Full, None, Split, Xlen, Xstep };
@@ -35,6 +36,7 @@ struct FieldPlan {
     std::vector<Field> fields;
     std::unordered_map<std::string, std::size_t> names;
     const Field &at(const std::string &name) const;
+    const Field *term_field(std::string_view term) const;
 };
 std::shared_ptr<const FieldPlan> field_plan(const json &schema);
 json normalize_field(const json &input, unsigned vno);

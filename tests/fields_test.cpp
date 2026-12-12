@@ -46,7 +46,14 @@ int main() {
         check(fields.size() == 256 && fields.back()["vno"] == 255,
               "Boundary schema was rejected or misnumbered");
         auto schema = xs::json{{"format", 2}, {"fields", fields}};
-        check(xs::field_plan(schema)->fields.size() == 256, "Boundary plan failed");
+        auto plan = xs::field_plan(schema);
+        check(plan->fields.size() == 256, "Boundary plan failed");
+        for (unsigned n = 1; n < 256; ++n)
+            check(plan->term_field(xs::prefix(n) + "word") == &plan->fields[n],
+                  "Term resolved to a different field");
+        check(plan->term_field(xs::key_term("ABC")) == &plan->fields[0] &&
+                  !plan->term_field("word") && !plan->term_field(xs::presence_term(17)),
+              "Key, mixed or internal term resolved to the wrong field");
         schema["fields"].back()["vno"] = 256;
         rejected([&] { xs::field_plan(schema); });
         input.push_back({{"name", "overflow"}});

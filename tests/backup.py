@@ -125,6 +125,24 @@ class OfflineBackup(unittest.TestCase):
         self.service.request('POST', self.base + '/rebuild', {'action': 'finish'}, 202); self.wait(mode='normal')
         self.assertEqual([h['fields']['id'] for h in self.query()['hits']], ['new'])
 
+    def test_source_missing_required_project_files_is_rejected(self):
+        self.service.request('PUT', self.base + '/dictionary', {'text': '星际蓝鲸号 1000000 nz\n'})
+        self.service.request('POST', self.base + '/rebuild', {'action': 'reset'})
+        self.service.request('POST', self.base + '/rebuild', {'action': 'begin'}, 202)
+        self.wait(mode='rebuilding')
+        self.service.stop()
+        project = self.root / 'projects/demo'
+        for path in (project / 'metadata.sqlite3', project / 'db', project / 'db_re',
+                     next(project.glob('.dict-*.txt'))):
+            with self.subTest(path=path.name):
+                moved = self.parent / path.name
+                path.rename(moved)
+                try:
+                    self.assertIn('Missing', self.tool('backup', expected=1, data=self.root, output=self.archive))
+                    self.assertFalse(self.archive.exists())
+                finally:
+                    moved.rename(path)
+
     def test_tampering_missing_extra_symlink_and_traversal_are_rejected(self):
         self.backup()
         manifest_path = self.archive / 'backup-manifest.json'

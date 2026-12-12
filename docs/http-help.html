@@ -142,7 +142,7 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <p>预期 202，返回 <code>{"accepted":true,"sequence":…}</code>。顶层对象表示单篇，数组表示批量，每篇直接带业务字段，不包裹 fields。price 在本例约定为分。</p></div>
 <div class="step"><h3>第三步：查看进度</h3><a class="api-link" href="/docs/api/#/%E9%87%8D%E5%BB%BA%E4%B8%8E%E8%BF%9B%E5%BA%A6/getProjectStatus">GET /projects/{project}/status</a>
 <pre><code>curl http://127.0.0.1:8380/api/v1/projects/catalog/status</code></pre>
-<p>error 为空且 applied ≥ 写入返回的 sequence 表示该操作已处理；accepted==applied 表示当前无未确认操作。202 后可继续查询，允许暂时搜不到新文档。完整字段见<a href="#project-status">进度说明</a>。</p></div>
+<p>在同一项目、未重置的情况下，error 为空且 applied ≥ 写入返回的 sequence 表示该操作已处理；accepted==applied 表示当前无未确认操作。202 后可继续查询，允许暂时搜不到新文档。完整字段见<a href="#project-status">进度说明</a>。</p></div>
 <div class="step"><h3>第四步：全文检索与词项过滤</h3><a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a>
 <pre><code>curl -X POST http://127.0.0.1:8380/api/v1/projects/catalog/search \
   -H 'Content-Type: application/json' \
@@ -254,7 +254,7 @@ curl -X PUT http://127.0.0.1:8380/api/v1/projects/catalog \
 curl -X POST http://127.0.0.1:8380/api/v1/projects/catalog/rebuild \
   -H 'Content-Type: application/json' -d '{"action":"reset"}'</code></pre>
 <p>重置成功返回后，原有文档立即不可检索，尚未处理的业务写入也被作废，不会稍后重新出现。discarded.operations 表示作废的操作数，discarded.documents 表示其中的写入文档及已知主键删除次数，不是实际去重文档数。同义词、词典、项目密码和搜索统计保留。</p>
-<p>重置前已开始接收或处理的旧请求可能返回 409/project_changed。调用方应读取当前项目字段后重新提交，不要按旧字段继续写入。重置成功后发起的新请求使用新配置；并发修改配置应由调用方自行串行安排。</p>
+<p>项目 PUT 在接收期间遇到字段重置或同名替换，或在转发期间遇到其他请求创建或删除该项目，会返回 409/project_changed。重置前已开始的文档写入和检索也可能返回此错误。调用方应读取当前项目字段后重新提交，不要按旧字段继续写入。重置成功后发起的新请求使用新配置；并发修改配置应由调用方自行串行安排。</p>
 <p>同结构全量替换用<a href="#rebuild">在线重建</a>，发布前保留旧内容查询。字段变化或 reset 会取消当前重建；DELETE 项目则连同配置和统计一起删除。</p>
 </section>
 <section id="writes"><h2><small>09</small>文档与补充索引</h2>
@@ -468,7 +468,7 @@ GET 项目状态   → 等待 error == "" 且 applied >= 42</code></pre>
 <p>每个源词对应若干目标；关系是单向的，双向需要分别配置，扩展只做一层，不递归追踪。词及短语统一 Unicode 小写，去首尾 ASCII 空格、合并多余 ASCII 空格，目标去重、自环忽略；每项 1～180 UTF-8 字节，禁止控制字符。一批最多 1000 个源词、每源词 128 个目标、总共 5000 对关系，HTTP 正文上限 1 MiB。</p>
 <p>修改整批验证后返回 202/sequence，按接受顺序处理。它会推动前序任务处理，列表与查询只读已提交词表；通过项目 status 的 accepted/applied 确认进度。无需重建文档即可使用新的同义词。</p>
 <div class="table-wrap"><table><thead><tr><th>API</th><th>作用</th></tr></thead><tbody>
-<tr><td><a href="/docs/api/#/%E5%90%8C%E4%B9%89%E8%AF%8D/modifySynonyms">POST /projects/{project}/synonyms</a></td><td>默认 action=add 追加关系；action=set 替换给出的源词，action=remove 删除给出的关系。set/remove 的空目标数组删除该源词，未提供的源词保持。</td></tr>
+<tr><td><a href="/docs/api/#/%E5%90%8C%E4%B9%89%E8%AF%8D/modifySynonyms">POST /projects/{project}/synonyms</a></td><td>默认 action=add 追加关系；action=set 替换给出的源词，action=remove 删除给出的关系。set/remove 的空目标数组删除该源词，未提供的源词保持。remove 只传源词自身时忽略该关系，保留其他目标。</td></tr>
 <tr><td><a href="/docs/api/#/%E5%90%8C%E4%B9%89%E8%AF%8D/replaceSynonyms">PUT /projects/{project}/synonyms</a></td><td>以 {"synonyms":{...}} 完整替换全部词表；空对象清空。</td></tr>
 <tr><td><a href="/docs/api/#/%E5%90%8C%E4%B9%89%E8%AF%8D/setSynonym">PUT /projects/{project}/synonyms/{source}</a></td><td>以 {"synonyms":[...]} 替换一个源词，空数组删除。</td></tr>
 <tr><td><a href="/docs/api/#/%E5%90%8C%E4%B9%89%E8%AF%8D/deleteSynonymRelation">DELETE /projects/{project}/synonyms/{source}/{target}</a></td><td>幂等删除一对关系，不自动删除反向关系。</td></tr>
@@ -682,7 +682,7 @@ apple NOT green                → apple</code></pre>
 <p>在线重建发布前，以最新完整联合词表替换构建库词表，不能简单取并集，否则已删除关系会复活；reset 准备空库前读取联合词表，并保留已接受的词表修改。归档 compact 同样保留同义词。</p>
 <p>dict.txt 是待生效项目词典。reset 开始时冻结并激活；rebuild begin 冻结为 .dict-*.txt 快照供构建，finish 才切换在线版。旧查询保持原快照，无引用后回收；重启、空库和副本文件更新时间都不隐式激活。</p>
 <p>每个 HTTP worker 先初始化默认 scws2 模板，有界缓存最多 8 个项目模板。scws2_clone 在进程内共享只读词典数据，提供独立可变上下文；克隆模板时加锁，实际分词不持该锁。importer 复用 TermGenerator，每篇重置 document 与 termpos。分词二进制词典使用 XDB2；系统临时目录中的派生缓存不是项目词典数据源。</p>
-<p>项目凭据保存在项目元数据中，使用随机盐和 PBKDF2-HMAC-SHA256（600000 轮），不保存明文；成功校验采用有界指纹缓存，凭据变化即失效。HTTP worker 读取当前记录，协调进程执行变更前再次授权。全局凭据来自启动环境，不写进项目备份。</p>
+<p>项目凭据保存在项目元数据中，使用随机盐和 PBKDF2-HMAC-SHA256（600000 轮），不保存明文；成功校验采用有界指纹缓存，凭据变化即失效。HTTP worker 读取当前记录，协调进程执行变更前再次授权。全局凭据来自启动配置文件或环境变量，不写入项目元数据。</p>
 <h3 id="index-logs">搜索日志与辅助索引</h3>
 <p>业务搜索在结果通过版本检查、准备发送成功响应时采集。净化重新使用 QueryParser 提取正向无字段主词，排除字段、负条件、过滤与可选加分；不将 prefix、补词或同义词扩展记成真实搜索输入。</p>
 <p>每个 worker 的独立日志线程默认按 60 秒或 256 个不同键聚合发送，内存缓冲限制为 4096 个键和 1 MiB 搜索字。协调进程在项目事务中持久接收批次与回执；log importer 在同一原生事务更新计数和检查点，再确认回收。IPC 回复丢失可安全重试，已提交批次不重复累计。未持久化的 worker 缓冲可能在异常退出或过载后丢弃。</p>
@@ -726,8 +726,8 @@ apple NOT green                → apple</code></pre>
 
 <h3 id="backup-internals">停机备份的校验边界</h3>
 <p>xs-backup 在服务停止后持有 server/coordinator 和项目锁，复制全部项目元数据、WAL、索引、词典及恢复产物，保留目录结构，生成文件大小与 SHA-256 清单。根目录 control.sock、processes.json 及其临时文件、server.ctl.pid 和 server.log 不进入备份。</p>
-<p>SQLite 校验在隔离副本上执行 quick_check，避免打开备份时改动其共享内存文件；正常 db/db_a/db_re/log 组件使用匹配版本的 xapian-check 检查。备份保留未发布 compact 产物和计划，启动按已有恢复机制处理，而非把半成品视作在线完成态。</p>
-<p>恢复只接受新目录，复制与核验完成前保留 .restore-incomplete；服务拒绝启动标记未清除的目录，也拒绝直接以备份目录启动。项目凭据随元数据恢复，全局环境凭据与可执行文件不在 data 内，需由部署配置另外恢复。操作命令见<a href="#backup">停机备份与恢复</a>。</p>
+<p>工具检查项目元数据和引用的词典快照，在 SQLite 隔离副本上执行 quick_check。根据项目状态检查主库、归档库、已初始化的重建库和已确认写入的日志库是否存在。发布中目录可能已改名，此时跳过业务库固定目录的存在性检查。对现存的常规 db/db_a/db_re/log 组件运行匹配版本的 xapian-check。备份保留未发布 compact 产物和计划，启动按已有恢复机制处理，而非把半成品视作在线完成态。</p>
+<p>恢复只接受新目录，复制与核验完成前保留 .restore-incomplete；服务拒绝启动标记未清除的目录，也拒绝直接以备份目录启动。项目凭据随元数据恢复。环境变量需另行配置。放在数据目录内的配置文件（如 Docker 的 /data/xunsearch2.conf）也会复制，可能包含明文全局口令，请限制备份目录的访问权限。操作命令见<a href="#backup">停机备份与恢复</a>。</p>
 <h3>IPC 失败与结果不确定性</h3><p>HTTP worker 转交写入后不会自动重放失败请求。传输异常返回 coordinator_unavailable，写入可能已经持久接受；调用方需先核对业务状态。server.log 记录固定的 IPC 连接失败、连接断开、等待超时或响应异常原因及进程 PID，不记录请求正文、响应内容或凭据。</p>
 <h3>项目移除后的进程回收</h3><p>importer 在取任务、处理批次及提交/发布前校验项目实例。协调进程约每秒发现目录移除或同名替换，先向失效进程发送 SIGTERM；250 ms 后仍未退出则异步发送 SIGKILL 并回收。停止期间不为同一库启动第二个写进程，回收后新实例才取得调度位置；旧实例的迟到确认不会作用于新实例。强制回收不能约束内核不可中断 I/O 的退出时间。</p>
 <h3>项目词典缓存的回收</h3><p>每个 HTTP worker 最多保留 8 个自定义词典模板。约每 5 秒向有界查询池安排一次合并的回收任务，移除已不再存在的快照模板；检查不在事件线程执行，任务有 5 秒协作执行预算，阻塞仍受主进程的退役保险保护。查询池繁忙时回收会延后，不无限积累维护任务。移除模板不破坏已借出的 scws2_clone，旧查询可完成，新请求仍按项目实例、字段版本和当前词典快照取得上下文。</p>
@@ -906,7 +906,7 @@ curl http://127.0.0.1:8380/api/v1/projects/catalog/diagnostics</code></pre>
 </section>
 <section id="limits"><h2><small>17</small>输入、结果与运行限制</h2>
 <div class="table-wrap"><table><thead><tr><th>内容</th><th>限制</th><th>使用建议</th></tr></thead><tbody>
-<tr><td>请求体 / 请求头</td><td>1 MiB / 16 KiB</td><td>批量文档同时受篇数和正文大小限制，较大的数据分批提交。</td></tr>
+<tr><td>请求体 / 请求头</td><td>1 MiB / 16 KiB</td><td>使用 UTF-8 JSON 正文和 Content-Type: application/json，可带 charset=UTF-8。媒体类型错误返回 415。</td></tr>
 <tr><td>响应体</td><td>4 MiB</td><td>减小 limit 或摘要长度；大字段确实无需返回时，可省略原值并用 _index 提交检索词。</td></tr>
 <tr><td>字段与原值</td><td>最多 256 字段，单字段原值最多 256 KiB</td><td>仅接受标量；标签等多个词使用 split 或 _index。</td></tr>
 <tr><td>批量文档 / 批量删除</td><td>每请求 1～500 项</td><td>进度按 sequence 确认，批量主键数不等于实际删除数。</td></tr>
@@ -921,7 +921,7 @@ curl http://127.0.0.1:8380/api/v1/projects/catalog/diagnostics</code></pre>
 <p>服务繁忙时会拒绝新的请求，返回 503 和 Retry-After；不要用无限并发重试扩大积压。内存占用及实际吞吐还取决于文档、查询、词典和硬件，应在部署环境测量。当前验证范围见仓库中的验证记录。</p>
 </section>
 <section id="authorization"><h2><small>18</small>全局管理员与项目管理员</h2>
-<p>服务只提供两级 Basic 账号，不设用户中心或只读角色。默认没有全局账号，未设置项目密码的项目也开放。启用全局管理员需在启动前同时设置：</p>
+<p>Authorization 头的值最多 4096 字节，全局账号的用户名、分隔冒号和密码合计最多 3066 字节。服务只提供两级 Basic 账号，不设用户中心或只读角色。默认没有全局账号，未设置项目密码的项目也开放。启用全局管理员需在启动前同时设置：</p>
 <pre><code>export XS_ADMIN_USER=admin
 export XS_ADMIN_PASSWORD='替换为你的全局口令'
 ./build/xunsearch2 --data ./data</code></pre>

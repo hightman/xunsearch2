@@ -124,6 +124,9 @@ int main() {
         check(watcher > 0 && waitpid(watcher, &watcher_status, 0) == watcher,
               "Worker watch child failed");
         check(config.runtime->retirement(4) == 1, "Retirement request was not process-shared");
+        config.runtime->retire_worker(4, 2);
+        config.runtime->retire_worker(4, 1);
+        check(config.runtime->retirement(4) == 2, "Late signal revoked drain authorization");
         config.runtime->reset_worker(4);
         check(config.runtime->retirement(4) == 0 && !config.runtime->worker_overdue(4, UINT64_MAX),
               "Reused watch retained old state");

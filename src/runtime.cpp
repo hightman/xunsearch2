@@ -62,7 +62,11 @@ std::uint64_t Runtime::retirement(unsigned worker) const {
     return clock_->workers[worker].retirement.load();
 }
 void Runtime::retire_worker(unsigned worker, std::uint64_t state) {
-    clock_->workers[worker].retirement.store(state);
+    // A repeated SIGUSR1 must not undo the master's drain authorization.
+    auto &retirement = clock_->workers[worker].retirement;
+    auto previous = retirement.load();
+    while (previous < state && !retirement.compare_exchange_weak(previous, state)) {
+    }
 }
 StorageMeasurements::StorageMeasurements(Runtime *runtime) : previous_(storage_measurements) {
     storage_measurements = runtime;

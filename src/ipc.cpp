@@ -101,7 +101,14 @@ class Client {
             static std::atomic<std::uint64_t> counter{0};
             auto id = std::to_string(getpid()) + ":" + std::to_string(++counter);
             message["rpc_id"] = id;
-            auto body = message.dump();
+            std::string body;
+            try {
+                body = message.dump();
+            } catch (const json::type_error &) {
+                if (message.at("type") == "http")
+                    throw Error(400, "invalid_request", "Request must use valid UTF-8");
+                throw;
+            }
             require(body.size() <= max_ipc_frame, "IPC message too large");
             std::uint32_t size = htonl(static_cast<std::uint32_t>(body.size()));
             transfer(reinterpret_cast<char *>(&size), sizeof(size), true, end);
@@ -127,6 +134,8 @@ json coordinator_call(const fs::path &root, json message, int timeout_ms) {
     thread_local Client client;
     try {
         return client.call(root, std::move(message), timeout_ms);
+    } catch (const Error &) {
+        throw;
     } catch (const std::exception &error) {
         // Only report fixed transport diagnostics, never reply text or payloads.
         const char *reason = "Invalid IPC response or local processing failure";

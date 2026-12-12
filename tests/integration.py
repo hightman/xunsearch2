@@ -447,9 +447,10 @@ class Integration(unittest.TestCase):
         self.assertTrue((project / 'db/iamglass').exists())
         self.assertEqual(self.service.request('GET', self.base)['revision'], schema['revision'])
 
-    def partial_request(self, body, *, chunked=False, first_byte=False):
+    def partial_request(self, body, *, chunked=False, first_byte=False, project_put=False):
         encoded = json.dumps(body).encode()
-        header = (f'POST {self.base}/documents HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n' +
+        target = f'PUT {self.base}' if project_put else f'POST {self.base}/documents'
+        header = (f'{target} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n' +
                   ('Transfer-Encoding: chunked\r\n' if chunked else f'Content-Length: {len(encoded)}\r\n') + 'Connection: close\r\n\r\n').encode()
         payload = (f'{len(encoded):x}\r\n'.encode() + encoded + b'\r\n0\r\n\r\n') if chunked else encoded
         full = header + payload
@@ -468,6 +469,41 @@ class Integration(unittest.TestCase):
         self.assertEqual(response.status, expected, value)
         response.close(); channel.close()
         return value
+
+    def test_stale_project_put_cannot_reset_new_fields(self):
+        channel, tail = self.partial_request({'fields': FIELDS}, project_put=True)
+        fields = FIELDS + [{'name': 'extra'}]
+        updated = self.service.request('PUT', self.base, {'fields': fields})
+        self.put('kept', {'extra': 'new schema'})
+        self.finish_partial(channel, tail, 409)
+        self.assertEqual(self.service.request('GET', self.base)['revision'], updated['revision'])
+        self.wait()
+        self.assertEqual(self.query()['hits'][0]['fields']['extra'], 'new schema')
+
+    def test_forwarded_project_put_cannot_switch_between_create_and_update(self):
+        with self.service.metadata(Path(self.temp.name) / 'projects/demo/metadata.sqlite3') as db:
+            identity = db.execute("SELECT value FROM metadata WHERE key='instance'").fetchone()[0]
+            barrier = json.loads(db.execute("SELECT value FROM metadata WHERE key='http.barrier'").fetchone()[0])
+        message = {'type': 'http', 'method': 'PUT', 'path': self.base,
+                   'body': json.dumps({'fields': FIELDS + [{'name': 'extra'}]}),
+                   'ingress_session': barrier['session'], 'ingress_epoch': barrier['epoch']}
+        self.assertEqual(self.service.control(message)['status'], 409)
+        self.service.request('DELETE', self.base)
+        self.assertEqual(self.service.control(dict(message, instance=identity, revision=1))['status'], 409)
+        self.assertNotIn('demo', self.service.request('GET', '/api/v1/projects')['projects'])
+
+    def test_json_media_type_and_encoding(self):
+        for mime, status in [('application/jsonp', 415), ('application/json-patch+json', 415),
+                             ('Application/JSON; charset=UTF-8', 200)]:
+            with self.subTest(mime=mime):
+                self.service.request('POST', self.base + '/search', {'query': ''}, status,
+                                     headers={'Content-Type': mime})
+        with closing(http.client.HTTPConnection('127.0.0.1', self.service.port, timeout=5)) as conn:
+            for body in (b'{"id":"\xff"}', b'{"id":"partial"}\x00trailing'):
+                conn.request('POST', self.base + '/documents', body,
+                             {'Content-Type': 'application/json'})
+                response = conn.getresponse()
+                self.assertEqual(response.status, 400, response.read())
 
     def test_incomplete_document_request_is_rejected_after_reset(self):
         with self.service.metadata(Path(self.temp.name) / 'projects/demo/metadata.sqlite3') as db:
@@ -522,6 +558,9 @@ class Integration(unittest.TestCase):
         connection = http.client.HTTPConnection('127.0.0.1', self.service.port, timeout=5)
         self.addCleanup(connection.close)
         connection.request('GET', self.base)
+        response = connection.getresponse(); response.read()
+        self.assertEqual(response.status, 200)
+        connection.request('GET', '/status')
         response = connection.getresponse(); response.read()
         self.assertEqual(response.status, 200)
         self.service.request('POST', self.base + '/rebuild', {'action': 'reset'})
@@ -914,6 +953,21 @@ class Integration(unittest.TestCase):
         self.service.request('POST', self.base + '/search', {'filters': [{'field': 'ordered', 'term': 'b'}]}, 400)
         self.assertEqual(self.service.request('GET', self.base + '/documents/first')['fields']['none_only'], '不可检索')
         self.assertNotIn('ordered', self.service.request('GET', self.base + '/documents/missing')['fields'])
+
+    def test_position_checks_use_the_complete_field_prefix(self):
+        # AB and BB share their low digit with the id and title slots.
+        self.add_fields([{'name': 'pad' + str(i)} for i in range(len(FIELDS), 16)] + [
+            {'name': 'pos16', 'index_field': True},
+            {'name': 'nopos17', 'index_field': True, 'index_pos': False},
+        ])
+        self.put('wide', {'pos16': 'alpha beta', 'nopos17': 'alpha beta'})
+        self.wait()
+        for expression in ['{}:"alpha beta"', '{}:(alpha NEAR beta)']:
+            result = self.query(expression.format('pos16'), diagnostics=1)
+            self.assertEqual([hit['fields']['id'] for hit in result['hits']], ['wide'])
+            self.assertEqual({t['field'] for t in result['diagnostics']['terms']}, {'pos16'})
+            self.service.request('POST', self.base + '/search',
+                                 {'query': expression.format('nopos17')}, 400)
 
     def test_positions_weight_and_supplemental_index(self):
         self.add_fields([
@@ -3670,6 +3724,8 @@ class Synonyms(unittest.TestCase):
         self.service.request('GET', route + '/mobile', expected=404)
         self.assertFalse((Path(self.temp.name) / 'projects/demo/db_a').exists())
         self.mutate('POST', {'synonyms': {'phone': ['handset']}})
+        self.assertEqual(self.table()['phone'], ['handset', 'mobile'])
+        self.mutate('POST', {'action': 'remove', 'synonyms': {'phone': [' PHONE ']}})
         self.assertEqual(self.table()['phone'], ['handset', 'mobile'])
         self.mutate('POST', {'action': 'set', 'synonyms': {'phone': ['new'], 'other': ['value']}})
         self.assertEqual(self.table()['phone'], ['new'])

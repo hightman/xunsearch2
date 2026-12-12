@@ -34,11 +34,11 @@ json synonym_table(const json &body) {
         std::set<std::string> targets;
         for (const auto &value : *entry) {
             require(value.is_string(), "Synonym targets must be strings");
-            const auto target = synonym_term(value.get<std::string>());
-            if (target != key)
-                targets.insert(target);
+            // Preserve a self-only list until the action is applied. An empty
+            // list explicitly removes every relation for a source on subtract.
+            targets.insert(synonym_term(value.get<std::string>()));
         }
-        pairs += targets.size();
+        pairs += targets.size() - targets.count(key);
         require(pairs <= 5000, "At most 5000 synonym relations per request");
         result[key] = targets;
     }
@@ -86,6 +86,8 @@ void apply_synonyms(const std::vector<Xapian::WritableDatabase *> &databases, co
                         check();
                     } else
                         for (const auto &target : entry.value()) {
+                            if (target == entry.key())
+                                continue;
                             db->remove_synonym(entry.key(), target.get<std::string>());
                             check();
                         }
@@ -99,6 +101,8 @@ void apply_synonyms(const std::vector<Xapian::WritableDatabase *> &databases, co
                 }
             // The last component is db_a when present; no empty archive is created.
             for (const auto &target : entry.value()) {
+                if (target == entry.key())
+                    continue;
                 databases.back()->add_synonym(entry.key(), target.get<std::string>());
                 check();
             }

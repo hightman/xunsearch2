@@ -297,6 +297,24 @@ const Field &FieldPlan::at(const std::string &name) const {
         throw Error(400, "unknown_field", "Unknown field: " + name);
     return fields[found->second];
 }
+const Field *FieldPlan::term_field(std::string_view term) const {
+    if (term.empty())
+        return nullptr;
+    if (term.front() == 'Q')
+        return &fields.front();
+    auto digit = [](char c) { return c >= 'A' && c <= 'P'; };
+    if (!digit(term.front()))
+        return nullptr;
+    // Ordinary words are lowercased. A second uppercase digit belongs to the
+    // prefix, so e.g. BB (slot 17) must never match B (slot 1).
+    unsigned vno = term.front() - 'A';
+    if (term.size() > 1 && digit(term[1])) {
+        if (term[1] == 'A')
+            return nullptr;
+        vno += (term[1] - 'A') << 4;
+    }
+    return vno && vno < fields.size() && fields[vno].vno == vno ? &fields[vno] : nullptr;
+}
 std::shared_ptr<const FieldPlan> field_plan(const json &schema) {
     require(schema.value("format", 0) == 2, "Invalid project schema format");
     static std::mutex mutex;

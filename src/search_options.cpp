@@ -52,26 +52,12 @@ json term_info(std::string term, const FieldPlan &plan) {
     if (term.empty())
         return nullptr;
     json result = json::object();
-    if (term[0] == 'Q') {
-        result["field"] = plan.fields.front().name;
-        term.erase(0, 1);
-    } else if (term[0] >= 'A' && term[0] <= 'P') {
-        unsigned vno = term[0] - 'A';
-        std::size_t length = 1;
-        if (term.size() > 1 && term[1] >= 'A' && term[1] <= 'P') {
-            vno += (term[1] - 'A') << 4;
-            length = 2;
-        }
-        bool found = false;
-        for (const auto &field : plan.fields)
-            if (field.vno == vno && prefix(vno) == term.substr(0, length)) {
-                result["field"] = field.name;
-                found = true;
-                break;
-            }
-        if (!found)
+    if (term[0] >= 'A' && term[0] <= 'Q') {
+        const auto *field = plan.term_field(term);
+        if (!field)
             return nullptr;
-        term.erase(0, length);
+        result["field"] = field->name;
+        term.erase(0, field->primary() ? 1 : prefix(field->vno).size());
     }
     result["term"] = term;
     if (stemmed)

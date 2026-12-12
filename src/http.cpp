@@ -32,6 +32,18 @@
 extern char **environ;
 namespace xs {
 namespace {
+bool json_content_type(const char *header) {
+    if (!header)
+        return false;
+    std::string type(header);
+    if (auto end = type.find(';'); end != type.npos)
+        type.resize(end);
+    const auto start = type.find_first_not_of(" \t");
+    if (start == type.npos)
+        return false;
+    type = type.substr(start, type.find_last_not_of(" \t") - start + 1);
+    return evutil_ascii_strcasecmp(type.c_str(), "application/json") == 0;
+}
 struct Server;
 struct Ingress {
     Server *server;
@@ -435,6 +447,18 @@ struct Server {
             if (server.config.worker_watch >= 0 &&
                 server.config.runtime->retirement(server.config.worker_watch) == 2)
                 server.begin_drain();
+            Request request;
+            auto *bev = evhttp_connection_get_bufferevent(evhttp_request_get_connection(req));
+            auto captured = server.ingress.find(bev);
+            if (captured == server.ingress.end())
+                throw std::runtime_error("Missing HTTP ingress state");
+            auto &input_state = *captured->second;
+            request.ingress_epoch = input_state.epoch;
+            request.ingress_session = server.config.runtime->session;
+            // Buffered pipelining retains the older admission boundary conservatively.
+            if (evbuffer_get_length(bufferevent_get_input(bev)) == 0 &&
+                evbuffer_get_length(bufferevent_get_input(bufferevent_get_underlying(bev))) == 0)
+                input_state.reading = false;
             // A bounded, shared-memory-only status read remains available even
             // when both task pools are saturated. Draining keepalives still reject.
             if (!server.stopping && evhttp_request_get_command(req) == EVHTTP_REQ_GET &&
@@ -482,18 +506,6 @@ struct Server {
                 server.send(req, reply);
                 return;
             }
-            Request request;
-            auto *bev = evhttp_connection_get_bufferevent(evhttp_request_get_connection(req));
-            auto captured = server.ingress.find(bev);
-            if (captured == server.ingress.end())
-                throw std::runtime_error("Missing HTTP ingress state");
-            auto &input_state = *captured->second;
-            request.ingress_epoch = input_state.epoch;
-            request.ingress_session = server.config.runtime->session;
-            // Buffered pipelining retains the older admission boundary conservatively.
-            if (evbuffer_get_length(bufferevent_get_input(bev)) == 0 &&
-                evbuffer_get_length(bufferevent_get_input(bufferevent_get_underlying(bev))) == 0)
-                input_state.reading = false;
             if (server.stopping ||
                 server.pending.size() >= static_cast<std::size_t>(server.config.capacity * 2 +
                                                                   server.config.query_threads +
@@ -548,7 +560,7 @@ struct Server {
             if (size) {
                 auto *content =
                     evhttp_find_header(evhttp_request_get_input_headers(req), "Content-Type");
-                if (!content || std::string(content).rfind("application/json", 0) != 0) {
+                if (!json_content_type(content)) {
                     server.send(
                         req, failure(Error(415, "unsupported_media_type", "Use application/json")));
                     return;

@@ -172,7 +172,7 @@ template <class Apply> void read_config(const xs::fs::path &file, bool required,
     while (std::getline(input, line)) {
         ++number;
         try {
-            bytes += line.size() + 1;
+            bytes += line.size() + (input.eof() ? 0 : 1);
             if (bytes > 65536 || line.size() > 4096)
                 throw std::runtime_error("Configuration exceeds 64 KiB or line exceeds 4096 bytes");
             if (number == 1 && line.compare(0, 3, "\xef\xbb\xbf") == 0)
@@ -447,6 +447,11 @@ int main(int argc, char **argv) {
             if (config.auth_user.empty() || config.auth_password.empty() ||
                 config.auth_user.find(':') != std::string::npos)
                 throw std::runtime_error("Invalid Basic credentials");
+            // "Basic " plus the padded base64 encoding of user:password.
+            const auto bytes = config.auth_user.size() + 1 + config.auth_password.size();
+            if (6 + 4 * ((bytes + 2) / 3) > 4096)
+                throw std::runtime_error(
+                    "Administrator credentials exceed Authorization header limit");
         }
         if (check) {
             std::cout << "Configuration OK\n";

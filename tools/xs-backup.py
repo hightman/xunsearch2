@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import sqlite3
 import stat
@@ -72,9 +73,51 @@ def inventory(root, data=False):
     return {'directories': sorted(directories), 'files': files}
 
 
+def check_components(project, database):
+    row = database.execute("SELECT mode,layout FROM databases WHERE project=? AND role='primary'",
+                           (project.name,)).fetchone()
+    if not row:
+        raise ValueError(f'Missing primary database metadata: {project}')
+    mode, encoded = row
+    layout = json.loads(encoded)
+    if not isinstance(layout, dict) or not layout.get('delta'):
+        raise ValueError(f'Invalid primary database layout: {project}')
+    for key in (None, 'rebuild', 'publication'):
+        component = layout if key is None else layout.get(key, {})
+        if not isinstance(component, dict):
+            raise ValueError(f'Invalid index component: {project}')
+        snapshot = component.get('dictionary')
+        if snapshot and (not isinstance(snapshot, str) or not re.fullmatch('[0-9a-f]{32}', snapshot)
+                         or not (project / f'.dict-{snapshot}.txt').is_file()):
+            raise ValueError(f'Missing or invalid dictionary snapshot: {project}')
+
+    required = []
+    # A pending publication may already have moved canonical components.
+    # A new rebuild or log may still be waiting for its first import.
+    if mode != 'publishing':
+        required.append('db')
+        if 'archive' in layout:
+            required.append('db_a')
+        if mode in ('rebuilding', 'finishing') and not database.execute(
+                "SELECT 1 FROM queue WHERE db='db' AND kind='init'").fetchone():
+            required.append('db_re')
+    if database.execute("SELECT 1 FROM databases WHERE role='log' AND applied>0").fetchone():
+        required.append('log')
+    for name in required:
+        if not (project / name).is_dir():
+            raise ValueError(f'Missing index component: {project / name}')
+
+
 def semantic_check(root, checker):
     # Work on disposable SQLite copies: opening WAL databases may rebuild -shm.
-    for path in sorted(root.glob('projects/*/metadata.sqlite3')):
+    for project in sorted((root / 'projects').iterdir()):
+        if not project.is_dir():
+            continue
+        path = project / 'metadata.sqlite3'
+        if not path.is_file():
+            if project.name.startswith('.'):
+                continue
+            raise ValueError(f'Missing project metadata: {path}')
         with tempfile.TemporaryDirectory(prefix='xs-backup-sql-') as temporary:
             target = Path(temporary) / 'metadata.sqlite3'
             shutil.copyfile(path, target)
@@ -87,6 +130,8 @@ def semantic_check(root, checker):
                 tables = {r[0] for r in database.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 if not {'metadata', 'projects', 'databases', 'queue', 'queue_usage'} <= tables:
                     raise ValueError(f'Incomplete project metadata: {path}')
+                if not project.name.startswith('.'):
+                    check_components(project, database)
     # Incomplete compact/publication artifacts are preserved for startup recovery,
     # rather than treated as live databases. Check the ordinary component paths.
     for project in sorted((root / 'projects').iterdir()):

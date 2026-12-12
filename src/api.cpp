@@ -105,6 +105,7 @@ json synonym_options(const Request &request) {
 json body_json(const Request &request) {
     if (request.body.empty())
         return json::object();
+    require(request.body.find('\0') == std::string::npos, "Unexpected NUL in JSON body");
     return json::parse(request.body, [](int depth, json::parse_event_t, json &) {
         require(depth <= 64, "JSON nesting exceeds 64 levels");
         return true;
@@ -324,8 +325,10 @@ Reply execute(const Config &config, const Request &request) {
         require(path.size() >= 4, "Project name is required");
         auto project = path[3];
         valid_name(project);
-        if (path.size() == 4 && method == "PUT" &&
-            !fs::exists(project_directory(config.root, project))) {
+        const bool project_put = path.size() == 4 && method == "PUT";
+        if (project_put && !fs::exists(project_directory(config.root, project))) {
+            if (!request.instance.empty())
+                throw Error(409, "project_changed", "Project was deleted before update");
             authorize_service(config, request);
             auto body = body_json(request);
             keys(body, {"fields", "password", "authorization", "name", "revision", "status",
@@ -394,6 +397,10 @@ Reply execute(const Config &config, const Request &request) {
         if (!directory.current())
             throw Error(404, "project_not_found", "Project was removed or replaced");
         authorize_project(config, request, project, store);
+        // The worker binds updates to an instance and leaves creates unbound.
+        // A delayed create must never become a destructive schema replacement.
+        if (project_put && request.instance.empty())
+            throw Error(409, "project_changed", "Project was created before this write");
         const auto project_instance = store.identity();
         if (!request.instance.empty() && (request.instance != project_instance ||
                                           request.revision != store.project(project)["revision"]))
@@ -404,7 +411,7 @@ Reply execute(const Config &config, const Request &request) {
               path[4] == "retry" || path[4] == "synonyms" || path[4] == "dictionary" ||
               path[4] == "candidates" || path[4] == "tokenize" || path[4] == "suggest" ||
               path[4] == "related" || path[4] == "correct")) ||
-            (path.size() == 4 && method == "DELETE"))
+            project_put || (path.size() == 4 && method == "DELETE"))
             check_admission(config, request, store);
         if (path.size() == 4 && method == "GET") {
             store.begin(false);
@@ -416,7 +423,7 @@ Reply execute(const Config &config, const Request &request) {
                                       {{"status", status},
                                        {"authorization", authorization_info(store, project)}}));
         }
-        if (path.size() == 4 && method == "PUT") {
+        if (project_put) {
             auto body = body_json(request);
             keys(body, {"fields", "password", "authorization", "name", "revision", "status",
                         "result", "discarded"});

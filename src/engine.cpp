@@ -297,15 +297,10 @@ void check_positions(const Xapian::Query &query, const FieldPlan &plan) {
     auto type = query.get_type();
     if (type == Xapian::Query::OP_PHRASE || type == Xapian::Query::OP_NEAR) {
         for (auto t = query.get_terms_begin(); t != query.get_terms_end(); ++t) {
-            auto term = *t;
-            bool matched = false;
-            for (const auto &f : plan.fields)
-                if (term.compare(0, prefix(f.vno).size(), prefix(f.vno)) == 0) {
-                    require(f.index_pos, "Position queries require index_pos=true: " + f.name);
-                    matched = true;
-                    break;
-                }
-            if (!matched) {
+            if (const auto *field = plan.term_field(*t))
+                require(field->index_pos,
+                        "Position queries require index_pos=true: " + field->name);
+            else {
                 bool enabled = false;
                 for (const auto &f : plan.fields)
                     if (f.mixed() && f.index_pos)
@@ -527,6 +522,10 @@ int run_importer(const fs::path &root, const std::string &project, const std::st
                 s.bind(1, project).bind(2, name);
                 std::size_t bytes = 0;
                 while (s.step()) {
+                    // A rebuild can begin after the scheduler state read. Resolve
+                    // the layout on the same SQLite snapshot as the first job.
+                    if (jobs.empty())
+                        state = store.database(project, name);
                     auto payload = s.text(3), schema = s.text(4);
                     bytes += payload.size() + schema.size();
                     jobs.push_back({{"id", s.number(0)},

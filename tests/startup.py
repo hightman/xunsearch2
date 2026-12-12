@@ -72,7 +72,14 @@ class Startup(unittest.TestCase):
         self.config.write_text('\n'.join(lines) + '\n')
         self.run_options('-c', str(self.config), '--check-config')
 
+    def test_basic_header_limit(self):
+        for length, expected in [(3060, 0), (3061, 1)]:
+            self.config.write_text('admin-user=admin\nadmin-password=' + 'x' * length)
+            self.run_options('-c', str(self.config), '--check-config', expected=expected)
+
     def test_config_size_limit(self):
+        self.config.write_text(('#' * 4095 + '\n') * 15 + '#' * 4096)
+        self.run_options('-c', str(self.config), '--check-config')
         self.config.write_text('#' * 4097)
         self.run_options('-c', str(self.config), '--check-config', expected=1)
         self.config.write_text(('# comment\n' * 8000))

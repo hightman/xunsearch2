@@ -3,7 +3,7 @@
   "info": {
     "title": "xunsearch2 HTTP API",
     "version": "@VERSION@",
-    "description": "内网 HTTP 全文检索服务。写入返回 202/sequence，表示持久接收；通过项目 status 确认处理进度。[使用手册](/docs/) · [鉴权](/docs/#authorization)。",
+    "description": "内网 HTTP 全文检索服务。请求正文使用 UTF-8 编码的 application/json。文档写入返回 202/sequence 表示持久接收，通过项目 status 确认处理进度。[使用手册](/docs/) · [鉴权](/docs/#authorization)。",
     "license": {
       "name": "GPL-2.0-or-later",
       "url": "https://github.com/hightman/xunsearch2/blob/main/COPYING"
@@ -80,6 +80,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Project"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "项目在请求期间发生创建、删除、替换或重置。重新读取项目状态和字段后再决定是否提交。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -3607,7 +3617,7 @@
               "remove"
             ],
             "default": "add",
-            "description": "add 追加关系；set 替换提供的源词，空数组删除该源词；remove 删除提供的关系，空数组删除该源词。未提供的源词保留。"
+            "description": "add 追加关系；set 替换提供的源词，空数组删除该源词；remove 删除提供的关系，显式空数组删除该源词，只传源词自身时保留原有关联。未提供的源词保留。"
           }
         },
         "required": [
