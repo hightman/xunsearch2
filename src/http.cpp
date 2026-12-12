@@ -506,8 +506,12 @@ struct Server {
                 server.send(req, reply);
                 return;
             }
-            if (server.stopping ||
-                server.pending.size() >= static_cast<std::size_t>(server.config.capacity * 2 +
+            if (server.stopping) {
+                server.send(req,
+                            failure(Error(503, "server_busy", "Worker is draining; retry later")));
+                return;
+            }
+            if (server.pending.size() >= static_cast<std::size_t>(server.config.capacity * 2 +
                                                                   server.config.query_threads +
                                                                   server.config.control_threads)) {
                 server.send(req, failure(Error(503, "server_busy",

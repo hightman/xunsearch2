@@ -163,6 +163,8 @@ with tempfile.TemporaryDirectory(prefix='xs2-stability-') as root:
                 # Apply successful mutations by the returned admission sequence when
                 # deriving final state, including repeated IDs and archive updates.
                 # No ambiguous transport failures are retried.
+                rejection_samples = []
+                sample_lock = threading.Lock()
                 def lane(client):
                     events = []; counter = 0
                     while time.monotonic() < deadline:
@@ -201,6 +203,15 @@ with tempfile.TemporaryDirectory(prefix='xs2-stability-') as root:
                         if status not in (200, 202, 503): raise AssertionError((status, data))
                         if status == 200 and len(data['hits']) != min(5, max(0, args.documents - 1)):
                             raise AssertionError(('Search result changed under load', data))
+                        if status == 503:
+                            error = data.get('error', {})
+                            with sample_lock:
+                                if len(rejection_samples) < 8:
+                                    item = {'at_seconds': round(time.monotonic() - started, 3),
+                                            'method': method, 'code': error.get('code')}
+                                    if item['code'] == 'server_busy':
+                                        item['message'] = error.get('message', '')[:120]
+                                    rejection_samples.append(item)
                         events.append((latency, status, method, p, change, data.get('sequence', 0), data.get('error', {}).get('code') or 'unspecified'))
                     return events
                 with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
@@ -251,6 +262,7 @@ with tempfile.TemporaryDirectory(prefix='xs2-stability-') as root:
                                'statuses': {str(code): sum(e[1] == code for e in events) for code in sorted({e[1] for e in events})},
                                'accepted_writes_drained': True, 'accepted_per_project': per_project, 'retirement': retirement,
                                'write_stages_ms': stages, 'coordinator_pool': coordinator, 'surviving_control_pools': controls,
+                               'rejection_samples': rejection_samples,
                                'rejection_codes': {code: sum(e[6] == code for e in events if e[1] == 503) for code in sorted({e[6] for e in events if e[1] == 503})}})
             if rebuilding: rebuilding.result()
 
