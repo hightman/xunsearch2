@@ -2990,11 +2990,11 @@ class Candidates(unittest.TestCase):
             time.sleep(.05)
         self.fail('Candidates did not settle: ' + str(state) + '\n' + (Path(self.temp.name) / 'server.log').read_text()[-7000:])
 
-    def entries(self):
+    def entries(self, command='candidates'):
         project = Path(self.temp.name) / 'projects/demo'
         with (project / 'publish.lock').open('r+b') as lock:
             fcntl.flock(lock, fcntl.LOCK_SH)
-            output = subprocess.check_output([str(Path(BINARY).parent / 'index_fixture'), 'candidates', str(project / 'log')])
+            output = subprocess.check_output([str(Path(BINARY).parent / 'index_fixture'), command, str(project / 'log')])
         return json.loads(output)
 
     def refresh(self, kind='full'):
@@ -3173,6 +3173,95 @@ class Candidates(unittest.TestCase):
         self.wait(); self.wait_candidates(lambda state: state['dirty_terms'] == 0)
         self.assertNotIn('firstword', self.entries())
         self.assertIn('secondword', self.entries())
+
+    def wait_candidate_failure(self):
+        until = time.monotonic() + 20
+        while time.monotonic() < until:
+            state = self.candidate_status()
+            if state['failed']:
+                return state
+            time.sleep(.05)
+        self.fail(str(state))
+
+    def fail_first_candidate_checkpoint(self):
+        # Fail the SQL progress write *after* Xapian has committed the first chunk.
+        # Keep the native checkpoint intact and let business imports continue.
+        db = self.service.metadata(Path(self.temp.name) / 'projects/demo/metadata.sqlite3')
+        with db:
+            db.execute("""CREATE TRIGGER reject_progress BEFORE UPDATE ON metadata
+                          WHEN NEW.key='candidates.state' AND NEW.value LIKE '%"progress":%'
+                          BEGIN SELECT RAISE(ABORT, 'candidate progress write failed'); END""")
+        self.put('source', {'title': 'aaobsolete zzobsolete ' + ' '.join('middle%04d' % i for i in range(600))})
+        watermark = self.wait()['applied']
+        self.wait_candidate_failure()
+        with db:
+            db.execute('DROP TRIGGER reject_progress')
+            state = json.loads(db.execute("SELECT value FROM metadata WHERE key='candidates.state'").fetchone()[0])
+        self.assertEqual(state['job']['watermark'], watermark)
+        self.assertNotIn('progress', state['job'])
+        partial = self.entries()
+        self.assertIn('aaobsolete', partial)
+        self.assertNotIn('zzobsolete', partial)
+
+    def test_failed_full_chunk_replays_across_archive_and_newer_writes(self):
+        self.fail_first_candidate_checkpoint()
+        self.service.stop()
+        self.service = Service(self.temp.name, '--archive-documents', '2', '--archive-bytes', '0',
+                               '--import-idle-ms', '0')
+        # Change terms on both sides of the persisted scan cursor. Archive the
+        # changes, then change the same terms again in the new delta.
+        self.put('source', {'title': 'aanew zznew'})
+        self.put('second', {'title': 'aanew zznew'})
+        AutoArchive.wait(self, archives=1)
+        self.put('source', {'title': 'aanew zzlast'})
+        self.wait()
+        self.assertGreater(self.candidate_status()['dirty_terms'], 0)
+        self.refresh('incremental')
+        self.service.request('POST', self.base + '/retry', {}, 202)
+        self.wait_candidates(lambda state: state['dirty_terms'] == 0)
+        entries = self.entries()
+        self.assertEqual({k: v['business_count'] for k, v in entries.items()},
+                         {'aanew': 2, 'zznew': 1, 'zzlast': 1})
+        self.assertEqual(self.entries('spellings'), {'aanew': 1, 'zznew': 1, 'zzlast': 1})
+        self.assertEqual(self.service.request('POST', self.base + '/hot', {})['items'], [])
+
+    def test_reset_discards_failed_candidate_scan_and_its_spellings(self):
+        self.fail_first_candidate_checkpoint()
+        self.service.request('POST', self.base + '/rebuild', {'action': 'reset'})
+        self.put('source', {'title': 'replacement'})
+        self.wait()
+        # Reset may have scheduled the new full scan before this write.
+        self.refresh('incremental')
+        self.service.request('POST', self.base + '/retry', {}, 202)
+        self.wait_candidates(lambda state: state['dirty_terms'] == 0)
+        self.assertEqual(set(self.entries()), {'replacement'})
+        self.assertEqual(self.entries('spellings'), {'replacement': 1})
+
+    def test_failed_native_candidate_commit_preserves_newer_dirty_terms(self):
+        self.put('source', {'title': 'before'})
+        self.wait(); self.wait_candidates()
+        self.put('source', {'title': 'intermediate'})
+        self.wait()
+        # Glass commits its new revision via v.tmp. Occupy this path in the
+        # disposable log only, leaving business and SQL storage writable.
+        obstacle = Path(self.temp.name) / 'projects/demo/log/v.tmp'
+        obstacle.mkdir()
+        self.refresh('incremental')
+        failed = self.wait_candidate_failure()
+        self.assertEqual(failed['job']['kind'], 'incremental')
+        self.assertEqual(failed['dirty_terms'], 2)
+        self.assertEqual(self.entries('spellings'), {'before': 1})
+        self.put('source', {'title': 'latest'})
+        self.wait()
+        obstacle.rmdir()
+        self.service.request('POST', self.base + '/retry', {}, 202)
+        self.wait_candidates()
+        # Only the old watermark was acknowledged. Newer changes survive.
+        self.assertEqual(self.candidate_status()['dirty_terms'], 2)
+        self.refresh('incremental')
+        self.wait_candidates(lambda state: state['dirty_terms'] == 0)
+        self.assertEqual(set(self.entries()), {'latest'})
+        self.assertEqual(self.entries('spellings'), {'latest': 1})
 
     def test_multichunk_full_refresh_resumes_across_service_restart(self):
         docs = [{'id': 'id' + str(i), 'title': 'rareword' + str(i)} for i in range(1400)]

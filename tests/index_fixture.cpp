@@ -89,6 +89,14 @@ int main(int argc, char **argv) {
             db.commit();
             return 0;
         }
+        if (argc == 3 && std::string(argv[1]) == "spellings") {
+            Xapian::Database db(argv[2]);
+            nlohmann::json result = nlohmann::json::object();
+            for (auto word = db.spellings_begin(); word != db.spellings_end(); ++word)
+                result[*word] = word.get_termfreq();
+            std::cout << result.dump();
+            return 0;
+        }
         if (argc == 3 && std::string(argv[1]) == "candidates") {
             Xapian::Database db(argv[2]);
             nlohmann::json result = nlohmann::json::object();
