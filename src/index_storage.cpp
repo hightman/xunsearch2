@@ -244,11 +244,13 @@ void move_publication(const ProjectDirectory &directory, const fs::path &path, c
             throw std::runtime_error("Index publication became obsolete");
         const auto id = str(move, "id");
         const auto from = path / str(move, "from"), to = path / str(move, "to");
-        if (index_identity(to) == id)
-            continue;
-        require(!fs::exists(to), "Index publication destination is occupied");
-        require(index_identity(from) == id, "Index publication source is unavailable");
-        fs::rename(from, to);
+        if (index_identity(to) != id) {
+            require(!fs::exists(to), "Index publication destination is occupied");
+            require(index_identity(from) == id, "Index publication source is unavailable");
+            fs::rename(from, to);
+        }
+        // A previous attempt may have renamed the directory but failed its fsync.
+        // Replay the durability barrier before acknowledging the move in SQLite.
         sync_index_directory(path);
     }
 }

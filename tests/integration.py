@@ -4276,18 +4276,110 @@ class PublicationRecovery(unittest.TestCase):
     def test_rebuild_recovers_after_every_move_and_before_sql_acknowledgement(self):
         self.move_prefix_matrix('rebuild')
 
+    def wait_for_publication_error(self, mode, accepted):
+        until = time.monotonic() + 15
+        while time.monotonic() < until:
+            state = self.status()
+            if state['error']:
+                self.assertEqual(state['mode'], mode)
+                self.assertEqual(state['accepted'], accepted)
+                self.assertLess(state['applied'], accepted)
+                return
+            time.sleep(.03)
+        self.fail(str(state))
+
+    def test_rebuild_synonym_copy_failure_keeps_old_view_and_pending_updates(self):
+        self.start('--archive-documents', '0', '--archive-bytes', '0')
+        self.put('old', {'title': 'online'})
+        self.service.request('POST', self.base + '/synonyms', {'synonyms': {'phone': ['mobile']}}, 202)
+        self.wait()
+        self.service.request('POST', self.base + '/rebuild', {'action': 'begin'}, 202)
+        self.put('new', {'title': 'mobile'})
+        Integration.wait(self, mode='rebuilding')
+        # Block the native writable open for synonym copying, after db_re is complete.
+        with (self.project / 'db.import.lock').open('r+b') as writer:
+            fcntl.flock(writer, fcntl.LOCK_EX)
+            lock = self.project / 'db_re/flintlock'
+            lock.unlink()
+            lock.mkdir()
+            self.service.request('POST', self.base + '/rebuild', {'action': 'finish'}, 202)
+            self.service.request('DELETE', self.base + '/documents/new', expected=202)
+            last = self.put('new', {'title': 'mobile replacement'})
+        self.wait_for_publication_error('finishing', last['sequence'])
+        self.assertEqual([h['fields']['id'] for h in self.query()['hits']], ['old'])
+        self.assertEqual(self.native('db_re')['synonyms'], {})
+        lock.rmdir()
+        self.service.request('POST', self.base + '/retry', {}, 202)
+        self.assertEqual(self.wait()['applied'], last['sequence'])
+        self.assertEqual([h['fields']['title'] for h in self.query('phone')['hits']], ['mobile replacement'])
+        self.assertEqual(self.native('db_a')['documents'] + self.native('db')['documents'], 1)
+        until = time.monotonic() + 10
+        while list(self.project.glob('.prepared-*')) and time.monotonic() < until:
+            time.sleep(.05)
+        self.assertFalse(list(self.project.glob('.prepared-*')))
+
+    def test_archive_sql_rollback_after_moves_and_cleanup_retry(self):
+        source, plan, accepted = self.frozen_publication('archive')
+        root = self.clone(source, plan)
+        metadata = self.project / 'metadata.sqlite3'
+        with closing(sqlite3.connect(metadata)) as db, db:
+            db.execute("""CREATE TRIGGER fail_publish BEFORE UPDATE OF mode ON databases
+                          WHEN OLD.name='db' AND OLD.mode='publishing' AND NEW.mode='normal'
+                          BEGIN SELECT RAISE(ABORT,'publication rollback'); END""")
+        self.service = Service(root, '--import-idle-ms', '0', '--archive-documents', '0', '--archive-bytes', '0')
+        self.wait_for_publication_error('publishing', accepted)
+        for move in plan['moves']:
+            self.assertTrue((self.project / move['to']).is_dir())
+        self.assertCountEqual([h['fields']['id'] for h in self.query()['hits']], ['a', 'c', 'keep'])
+        retired = plan['retired'][0]
+        path = self.project / ('.retired-' + retired['id'])
+        db = self.service.metadata(metadata)
+        with db:
+            db.execute('DROP TRIGGER fail_publish')
+            # Roll back only the GC acknowledgement, after removal of the old files.
+            db.execute(f"""CREATE TRIGGER fail_cleanup BEFORE UPDATE OF layout ON databases
+                           WHEN OLD.name='db' AND instr(OLD.layout,'{retired["id"]}')>0
+                           AND instr(NEW.layout,'{retired["id"]}')=0
+                           BEGIN SELECT RAISE(ABORT,'cleanup rollback'); END""")
+        def retained():
+            layout = db.execute("SELECT layout FROM databases WHERE name='db'").fetchone()[0]
+            return retired['id'] in {item['id'] for item in json.loads(layout)['retired']}
+        with (self.project / f'reader.db.g{retired["generation"]}.lock').open('r+b') as reader:
+            fcntl.flock(reader, fcntl.LOCK_SH)
+            self.service.request('POST', self.base + '/retry', {}, 202)
+            # A concurrent reader may see any committed prefix of the queued writes.
+            until = time.monotonic() + 15
+            while time.monotonic() < until:
+                ids = sorted(h['fields']['id'] for h in self.query()['hits'])
+                self.assertIn(ids, [['a', 'c', 'keep'], ['a', 'c', 'keep', 'pre'],
+                                    ['a', 'c', 'keep', 'post', 'pre'], ['a', 'c', 'post', 'pre']])
+                if self.status()['applied'] == accepted:
+                    break
+                time.sleep(.02)
+            self.check_recovered('archive', accepted)
+            self.assertTrue(path.is_dir())
+            self.assertTrue(retained())
+        until = time.monotonic() + 10
+        while 'cleanup rollback' not in (Path(root) / 'server.log').read_text() and time.monotonic() < until:
+            time.sleep(.05)
+        self.assertIn('cleanup rollback', (Path(root) / 'server.log').read_text())
+        self.assertFalse(path.exists())
+        self.assertTrue(retained())
+        with db:
+            db.execute('DROP TRIGGER fail_cleanup')
+        until = time.monotonic() + 10
+        while retained() and time.monotonic() < until:
+            time.sleep(.05)
+        self.assertFalse(retained())
+        self.check_recovered('archive', accepted)
+
     def test_occupied_publication_destination_keeps_old_view_and_retry_preserves_queue(self):
         source, plan, accepted = self.frozen_publication('archive')
         root = self.clone(source, plan)
         obstacle = self.project / plan['moves'][1]['to']
         obstacle.write_text('reserved destination')
         self.service = Service(root, '--archive-documents', '0', '--archive-bytes', '0')
-        until = time.monotonic() + 15
-        while not self.status()['error'] and time.monotonic() < until:time.sleep(.03)
-        state = self.status()
-        self.assertTrue(state['error'])
-        self.assertEqual(state['accepted'], accepted)
-        self.assertLess(state['applied'], accepted)
+        self.wait_for_publication_error('publishing', accepted)
         self.assertEqual({h['fields']['id'] for h in self.query()['hits']}, {'a', 'c', 'keep'})
         self.assertTrue((self.project / plan['moves'][0]['to']).exists())
         obstacle.unlink()

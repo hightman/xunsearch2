@@ -1,5 +1,6 @@
 #include "runtime.hpp"
 #include "fields.hpp"
+#include "index_storage.hpp"
 #include "facets.hpp"
 #include <sys/wait.h>
 #include <sys/file.h>
@@ -20,6 +21,37 @@ template <typename F> void changed(F call) {
         return;
     }
     throw std::runtime_error("Stale operation was accepted");
+}
+void test_publication_sync_retry(const xs::ProjectDirectory &directory, const xs::fs::path &path) {
+    if (geteuid() == 0)
+        return; // Root can open the directory despite the restricted mode.
+    const std::string id(32, 'c');
+    xs::create_index(path / "prepared", id, 1, 0);
+    xs::json plan = {{"moves", {{{"id", id}, {"from", "prepared"}, {"to", "published"}}}}};
+    auto publish = [&] { xs::move_publication(directory, path, plan, [] { return true; }); };
+    // Permit rename and lookup, but not opening the parent for fsync. Both
+    // the original move and a replay of the already moved component must fail.
+    const auto mode = xs::fs::status(path).permissions();
+    xs::fs::permissions(path, xs::fs::perms::owner_write | xs::fs::perms::owner_exec);
+    unsigned failures = 0;
+    try {
+        for (int i = 0; i < 2; ++i) {
+            try {
+                publish();
+            } catch (const std::runtime_error &e) {
+                if (std::string(e.what()) != "Cannot open index parent directory")
+                    throw;
+                ++failures;
+            }
+        }
+    } catch (...) {
+        xs::fs::permissions(path, mode);
+        throw;
+    }
+    xs::fs::permissions(path, mode);
+    check(failures == 2 && xs::index_identity(path / "published") == id,
+          "Replayed directory move skipped the durability barrier");
+    publish();
 }
 struct CancelAfterThree final : Xapian::MatchSpy {
     xs::FacetCollector facets;
@@ -177,6 +209,7 @@ int main() {
         config.runtime->publish(initial);
         xs::ProjectDirectory directory(path);
         directory.touch("publish.lock");
+        test_publication_sync_retry(directory, path);
         xs::Request request;
         request.ingress_session = config.runtime->session;
         request.ingress_epoch = initial;
