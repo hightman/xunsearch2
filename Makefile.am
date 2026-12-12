@@ -79,10 +79,11 @@ EXTRA_DIST = Dockerfile .dockerignore docker/build.sh docker/entrypoint.sh tests
   tests/fixtures/README.md tests/fixtures/scws2-clone.xdb.gz tests/fixtures/scws2-clone.tsv \
   third_party/pinyin/README.md third_party/pinyin/pinyin-data.LICENSE \
   third_party/pinyin/phrase-pinyin-data.LICENSE \
-  third_party/nlohmann/json.hpp third_party/nlohmann/LICENSE.MIT \
+  third_party/README.md third_party/nlohmann/json.hpp third_party/nlohmann/LICENSE.MIT \
+  third_party/swagger-ui/README.md third_party/swagger-ui/provenance.json \
   third_party/swagger-ui/LICENSE third_party/swagger-ui/NOTICE \
   third_party/swagger-ui/swagger-ui-bundle.js.LICENSE.txt docs/validation.md docs/design-discussion.md docs/write-profile-2026-12-12.json \
-  docs/capacity-2026-12-07.json docs/enospc-2026-12-07.json \
+  docs/load-smoke-runtime-2026-12-03.json docs/capacity-2026-12-07.json docs/enospc-2026-12-07.json \
   docs/capacity-32-macos-2026-12-08.json docs/write-profile-macos-2026-12-08.json \
   docs/linux-2026-12-08.json docs/capacity-32-linux-2026-12-08.json docs/write-profile-linux-2026-12-08.json \
   docs/enospc-linux-2026-12-08.json docs/overload-128-linux-2026-12-08.json \
