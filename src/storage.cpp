@@ -24,7 +24,8 @@ std::string filesystem_token(const fs::path &path) {
 // Only the coordinator writer observes and reserves usage. Importers never insert
 // into SQL queues. A failed transaction may over-reserve, never under-reserve.
 // At most 128 read-only metadata descriptors pin file identities against inode
-// reuse. No SQLite connections or persistent catalogue are retained.
+// reuse. Up to 32 of these entries also retain an idle read-only connection.
+// No read transaction survives a budget check.
 struct BudgetSnapshots {
     struct Pin {
         int fd = -1;
@@ -38,6 +39,7 @@ struct BudgetSnapshots {
         Usage usage;
         std::shared_ptr<Pin> pin;
         std::uint64_t touched;
+        std::shared_ptr<Store> reader;
     };
     std::mutex mutex;
     std::map<fs::path, Entry> entries;
@@ -79,13 +81,38 @@ struct BudgetSnapshots {
                 });
             entries.erase(oldest);
         }
-        entries[path] = {token, value, std::move(pin), ++clock};
+        entries[path] = {token, value, std::move(pin), ++clock, nullptr};
+    }
+    Usage read(const fs::path &path) {
+        const auto token = filesystem_token(path);
+        std::shared_ptr<Store> reader;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            auto it = entries.find(path);
+            if (it != entries.end() && it->second.token == token)
+                reader = it->second.reader;
+        }
+        // Only the serialized coordinator writer uses these NOMUTEX connections.
+        // Take a reference while pruning can run, but never hold the lock over SQL.
+        if (reader)
+            return reader->observe_queue_usage();
+        reader = std::make_shared<Store>(path, false, true);
+        auto usage = reader->observe_queue_usage();
+        std::lock_guard<std::mutex> lock(mutex);
+        auto it = entries.find(path);
+        if (it != entries.end() && it->second.token == token &&
+            std::count_if(entries.begin(), entries.end(),
+                          [](const auto &pair) { return pair.second.reader != nullptr; }) < 32)
+            it->second.reader = std::move(reader);
+        return usage;
     }
     Usage known(const fs::path &path) {
         const auto token = filesystem_token(path);
         std::lock_guard<std::mutex> lock(mutex);
         const auto found = entries.find(path);
         if (!token.empty() && found != entries.end() && found->second.token == token) {
+            // Retry a failed read with a fresh connection on the next admission.
+            found->second.reader.reset();
             found->second.touched = ++clock;
             return found->second.usage;
         }
@@ -682,8 +709,7 @@ std::int64_t Store::enqueue(const std::string &project, const std::string &db, i
                 continue;
             Usage usage;
             try {
-                Store other(path, false, true);
-                usage = other.observe_queue_usage();
+                usage = budget_snapshots().read(path);
             } catch (const std::exception &) {
                 usage = budget_snapshots().known(path);
             }

@@ -325,7 +325,7 @@ class Imports {
             fs::remove_all(path);
     }
     void run() {
-        std::size_t project_cursor = 0;
+        std::string last_project;
         auto next_cleanup = std::chrono::steady_clock::now() + std::chrono::seconds(1);
         while (true) {
             process_pauses();
@@ -343,17 +343,17 @@ class Imports {
                 reap();
                 if (children_.size() < static_cast<std::size_t>(config_.importers)) {
                     auto projects = list_projects(config_.root);
-                    if (!projects.empty()) {
-                        std::rotate(projects.begin(),
-                                    projects.begin() + project_cursor % projects.size(),
-                                    projects.end());
-                        ++project_cursor;
-                    }
+                    // Resume after the last project examined, even if one pass
+                    // consumed several slots. A hot prefix must not monopolize them.
+                    std::rotate(projects.begin(),
+                                std::upper_bound(projects.begin(), projects.end(), last_project),
+                                projects.end());
                     for (const auto &project : projects) {
-                        if (paused(project))
-                            continue;
                         if (children_.size() >= static_cast<std::size_t>(config_.importers))
                             break;
+                        last_project = project;
+                        if (paused(project))
+                            continue;
                         try {
                             Store store(project_directory(config_.root, project), false, true);
                             auto identity = store.identity();
@@ -502,11 +502,11 @@ class Imports {
                 std::cerr << "scheduler: " << e.what() << '\n';
             }
             std::unique_lock<std::mutex> lock(mutex_);
-            const bool retiring =
-                std::any_of(children_.begin(), children_.end(), [](const auto &entry) {
-                    return entry.second.obsolete && !entry.second.obsolete_kill_sent;
-                });
-            wake_.wait_for(lock, std::chrono::milliseconds(retiring ? 250 : 1000),
+            // Short-lived importers can finish long before the idle scan.
+            // Reap a full pool promptly so queued projects get the released slots.
+            const bool full = children_.size() >= static_cast<std::size_t>(config_.importers);
+            const auto delay = children_.empty() ? 1000 : (full ? 100 : 250);
+            wake_.wait_for(lock, std::chrono::milliseconds(delay),
                            [this] { return stopping_ || !pauses_.empty(); });
         }
         // Persisted queue remains recoverable. Allow current bounded batches to finish, then

@@ -5010,6 +5010,17 @@ class QueueBudgetIsolation(unittest.TestCase):
                        "SELECT 'bad','db',1,'init','{}',schema FROM n,projects", (count,))
             db.execute("UPDATE databases SET accepted=(SELECT max(id) FROM queue) WHERE name='db'")
 
+    def test_budget_reader_observes_new_commits_and_releases_wal_snapshot(self):
+        self.put('warm')
+        self.seed_count(9999)
+        self.assertEqual(self.put('blocked', expected=503)['error']['code'], 'write_queue_full')
+        db = self.service.metadata(self.path() / 'metadata.sqlite3')
+        with db:
+            db.execute("DELETE FROM queue WHERE id=(SELECT min(id) FROM queue)")
+        self.assertEqual(db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0], 0)
+        self.put('last')
+        self.assertEqual(self.put('full', expected=503)['error']['code'], 'write_queue_full')
+
     def test_known_failed_project_keeps_count_reserved_and_other_writes_progress(self):
         self.seed_count(9998)
         self.put('prime')
