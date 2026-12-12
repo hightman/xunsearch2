@@ -448,7 +448,13 @@ GET 项目状态   → 等待 error == "" 且 applied >= 42</code></pre>
 <p class="api-row"><a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a></p>
 <pre><code>{"query":"手机","facets":{"fields":["category","price"],"limit":10}}
 {"query":"手机","limit":0,"facets":{"fields":["category"],"exact":true}}</code></pre>
-<p>facets.fields 为 1～8 个不重复的 sortable 字段，按整值分类：字符串区分大小写，空串单列，缺失/null 计入 missing；numeric 按 double 分组，1 与 1.0 同类。分类值返回比较值，hits.fields 仍返回原值。</p>
+<p>facets.fields 为 1～8 个不重复的字段。默认 mode=value，要求 sortable=true，按整值分类。字符串区分大小写，空串单列，缺失/null 计入 missing；numeric 按 double 分组，1 与 1.0 同类。分类值返回比较值，hits.fields 仍返回原值。</p>
+<h4>多值标签与空值回退</h4>
+<p><code>mode=terms</code> 按字段索引词统计。适用于启用 index_field 的 string、title、body 字段，无需 sortable。统计包含分词器生成的词项和 <code>_index</code> 补充的字段词，不包含混合索引和其他字段的词。同一篇文档可属于多个类别，同一词重复出现只算一篇。没有词项的文档计入 missing。</p>
+<pre><code>{"name":"tags","index_field":true,"tokenizer":"split(,)","weight":0}</code></pre>
+<p>例如两篇文档的 tags 分别为 <code>手机,苹果,手机</code> 与 <code>手机,华为</code>，下面的请求返回手机 2、苹果 1、华为 1。terms 使用索引中的小写形式，适合标签、分类等独立词项。</p>
+<pre><code>{"limit":0,"facets":{"fields":["tags"],"mode":"terms","exact":true}}</code></pre>
+<p><code>mode=auto</code> 沿用旧版的回退方式。逐篇逐字段优先统计非空的 sortable 值，值缺失、为空串或没有有序值槽时改用该字段的索引词。两者都没有时计入 missing。数值 0 是有效值。若 tags 同时 sortable 且有原值，auto 会将整串标签算作一类，需要拆开统计时选 terms。一个请求的 mode 作用于所有分类字段。</p>
 <p>统计范围是整个项目中符合 query 与全部 filters 的文档，在 collapse 和 offset/limit 之前进行。分类不会自动忽略自身字段的过滤条件。只需统计时可设搜索 limit=0，不返回命中文档，也不记搜索日志；正常返回命中的首页仍按原搜索规则计一次，不按分类项或统计文档数计次。</p>
 <h4>预算与精确性</h4>
 <p>默认 exact=false、budget=10000，最多将 1 万篇匹配文档纳入聚合；budget 可设 1～100000。响应 facets.checked 是实际聚合的文档数，facets.exact 表示是否覆盖全部匹配。小结果集在预算模式下也可 exact=true。需要全量时设 exact=true，此时不能同时提供 budget；服务将遍历全部匹配，耗时随结果集增大。</p>

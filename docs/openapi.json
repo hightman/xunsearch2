@@ -4029,7 +4029,7 @@
         "required": [
           "fields"
         ],
-        "description": "按 sortable 整值分类，在 cutoff/collapse/分页前计数；exact=true 与 budget 互斥。[精确性与预算](/docs/#facets)。",
+        "description": "在 cutoff、collapse 和分页前分类，exact=true 与 budget 互斥。每篇文档对同一字段的同一类别最多计一次。[模式与预算](/docs/#facets)。",
         "properties": {
           "fields": {
             "type": "array",
@@ -4057,6 +4057,16 @@
             "minimum": 1,
             "maximum": 100000,
             "description": "最多参与聚合的匹配文档数，仅预算模式使用。"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "value",
+              "terms",
+              "auto"
+            ],
+            "default": "value",
+            "description": "value 按 sortable 整值统计。terms 统计 index_field=true 的非主键字符串字段索引词，含补充词。auto 优先采用非空 sortable 值，否则按字段索引词统计。"
           }
         }
       },
@@ -4092,7 +4102,7 @@
           "missing": {
             "type": "integer",
             "minimum": 0,
-            "description": "已统计文档中缺失/null 的数量。"
+            "description": "已统计文档中，按所选模式没有任何类别的文档数。"
           },
           "distinct": {
             "type": "integer",

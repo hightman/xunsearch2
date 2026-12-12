@@ -2,18 +2,27 @@
 #include "runtime.hpp"
 #include <set>
 namespace xs {
-FacetCollector::FacetCollector(const json &options, const FieldPlan &plan) {
-    keys(options, {"fields", "limit", "exact", "budget"});
+FacetCollector::FacetCollector(const json &options, const FieldPlan &plan) : plan_(plan) {
+    keys(options, {"fields", "limit", "exact", "budget", "mode"});
+    const auto mode = options.value("mode", std::string("value"));
+    if (mode == "terms")
+        mode_ = Mode::Terms;
+    else if (mode == "auto")
+        mode_ = Mode::Auto;
+    else
+        require(mode == "value", "facets.mode must be value, terms or auto");
     require(options.contains("fields") && options["fields"].is_array() &&
                 !options["fields"].empty() && options["fields"].size() <= 8,
-            "facets.fields must contain 1..8 unique sortable field names");
+            "facets.fields must contain 1..8 unique field names");
     std::set<std::string> names;
     for (const auto &name : options["fields"]) {
         require(name.is_string(), "Facet field name must be a string");
         const auto &field = plan.at(name.get<std::string>());
-        require(field.sortable, "Facets require sortable=true: " + field.name);
+        const bool terms = field.self() && !field.primary() && !field.numeric();
+        require((mode_ != Mode::Terms && field.sortable) || (mode_ != Mode::Value && terms),
+                "Field does not support requested facet mode: " + field.name);
         require(names.insert(field.name).second, "Duplicate facet field: " + field.name);
-        counters_.push_back({field, {}, 0});
+        counters_.push_back({field, terms ? prefix(field.vno) : "", {}, 0});
     }
     if (options.contains("exact")) {
         require(options["exact"].is_boolean(), "facets.exact must be boolean");
@@ -31,30 +40,56 @@ FacetCollector::FacetCollector(const json &options, const FieldPlan &plan) {
     budget_ = integer("budget", 10000, 100000);
     require(!exact_ || !options.contains("budget"), "facets.budget cannot accompany exact=true");
 }
+void FacetCollector::count(Counter &counter, const std::string &raw) {
+    auto found = counter.values.find(raw);
+    if (found == counter.values.end()) {
+        if (keys_ >= 10000 || raw.size() > 8 * 1024 * 1024 - bytes_)
+            throw Error(413, "facets_too_large",
+                        "Facet aggregation exceeds 10000 distinct values or 8 MiB; narrow the "
+                        "query or reduce the budget/fields");
+        ++keys_;
+        bytes_ += raw.size();
+        found = counter.values.emplace(raw, 0).first;
+    }
+    ++found->second;
+}
 void FacetCollector::operator()(const Xapian::Document &document, double) {
     query_checkpoint();
     if (!exact_ && checked_ >= budget_)
         return;
     ++checked_;
     for (auto &counter : counters_) {
-        const auto raw = document.get_value(counter.field.vno);
-        if (raw.empty()) {
+        if (mode_ != Mode::Terms && counter.field.sortable) {
+            const auto raw = document.get_value(counter.field.vno);
+            if (!raw.empty()) {
+                if (raw.front() != '\x01')
+                    throw Error(503, "index_data_invalid", "Invalid facet value encoding");
+                if (mode_ == Mode::Value || counter.field.numeric() || raw.size() > 1) {
+                    count(counter, raw);
+                    continue;
+                }
+            }
+        }
+        bool matched = false;
+        const auto &key = counter.term_prefix;
+        if (mode_ != Mode::Value && !key.empty()) {
+            // A document's term list is unique regardless of WDF or position count.
+            auto it = document.termlist_begin();
+            it.skip_to(key);
+            for (; it != document.termlist_end(); ++it) {
+                query_checkpoint();
+                const auto term = *it;
+                if (term.compare(0, key.size(), key) != 0)
+                    break;
+                // A single digit prefix can also start a two-digit field.
+                if (term.size() > key.size() && plan_.term_field(term) == &counter.field) {
+                    count(counter, "\x01" + term.substr(key.size()));
+                    matched = true;
+                }
+            }
+        }
+        if (!matched)
             ++counter.missing;
-            continue;
-        }
-        if (raw.front() != '\x01')
-            throw Error(503, "index_data_invalid", "Invalid facet value encoding");
-        auto found = counter.values.find(raw);
-        if (found == counter.values.end()) {
-            if (keys_ >= 10000 || raw.size() > 8 * 1024 * 1024 - bytes_)
-                throw Error(413, "facets_too_large",
-                            "Facet aggregation exceeds 10000 distinct values or 8 MiB; narrow the "
-                            "query or reduce the budget/fields");
-            ++keys_;
-            bytes_ += raw.size();
-            found = counter.values.emplace(raw, 0).first;
-        }
-        ++found->second;
     }
 }
 Xapian::doccount FacetCollector::check_at_least(Xapian::doccount documents) const {

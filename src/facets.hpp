@@ -5,11 +5,16 @@
 namespace xs {
 class FacetCollector final : public Xapian::MatchSpy {
     struct Counter {
-        Field field;
+        const Field &field;
+        std::string term_prefix;
         std::map<std::string, Xapian::doccount> values;
         Xapian::doccount missing = 0;
     };
+    enum class Mode { Value, Terms, Auto };
+    Mode mode_ = Mode::Value;
+    const FieldPlan &plan_;
     std::vector<Counter> counters_;
+    void count(Counter &counter, const std::string &raw);
     Xapian::doccount budget_ = 10000, checked_ = 0;
     unsigned limit_ = 10;
     bool exact_ = false;

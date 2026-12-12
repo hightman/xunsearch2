@@ -2787,6 +2787,52 @@ class Facets(unittest.TestCase):
     canonical_schema = Integration.canonical_schema
     seed_groups = ResultFeatures.seed_groups
 
+    def test_term_facets_and_auto_fallback(self):
+        fields = FIELDS + [{'name': 'tags', 'tokenizer': 'split(,)', 'index_field': True,
+                            'sortable': True, 'weight': 0}]
+        self.service.request('PUT', self.base, {'fields': fields})
+        self.put('a', {'tags': 'Phone,APPLE,phone', 'price': 1,
+                       '_index': {'tags': {'terms': ['apple', '5G']}}})
+        self.put('b', {'tags': '', '_index': {'tags': {'terms': ['Phone', '5g']}}})
+        self.put('c', {'_index': {'tags': {'terms': ['5G', '5g']}}})
+        self.put('d', {'title': 'other'})
+        self.wait()
+        def collect(mode):
+            return self.query(limit=0, facets={'mode': mode, 'fields': ['tags'], 'exact': True})['facets']['fields']['tags']
+        terms = collect('terms')
+        self.assertEqual(terms['items'], [{'value': '5g', 'count': 3}, {'value': 'phone', 'count': 2},
+                                          {'value': 'apple', 'count': 1}])
+        self.assertEqual(terms['missing'], 1)
+        auto = collect('auto')
+        self.assertEqual(auto['items'], [{'value': '5g', 'count': 2}, {'value': 'Phone,APPLE,phone', 'count': 1},
+                                         {'value': 'phone', 'count': 1}])
+        self.assertEqual(auto['missing'], 1)
+        self.assertEqual(collect('value')['missing'], 2)
+        auto = self.query(facets={'mode': 'auto', 'fields': ['tags', 'price'], 'exact': True})
+        self.assertEqual(auto['facets']['fields']['price']['items'], [{'value': 1, 'count': 1}])
+        self.assertEqual(auto['facets']['fields']['price']['missing'], 3)
+        stats = self.query({'field': 'tags', 'term': 'phone'}, limit=0,
+                           facets={'mode': 'terms', 'fields': ['tags'], 'budget': 1})['facets']
+        self.assertEqual(stats['checked'], 1)
+        self.assertFalse(stats['exact'])
+        for mode, field in [('terms', 'price'), ('terms', 'id'), ('terms', 'body'), ('bad', 'tags')]:
+            self.service.request('POST', self.base + '/search',
+                                 {'facets': {'fields': [field], 'mode': mode}}, 400)
+
+    def test_term_facets_isolate_overlapping_prefixes(self):
+        fields = FIELDS + [{'name': 'pad' + str(i)} for i in range(len(FIELDS), 17)]
+        fields.append({'name': 'other', 'index_field': True, 'tokenizer': 'full'})
+        self.service.request('PUT', self.base, {'fields': fields})
+        self.put('a', {'title': 'Alpha alpha', 'other': 'Beta'})
+        self.put('b', {'other': 'Beta'})
+        self.wait()
+        for mode in ('terms', 'auto'):
+            result = self.query(facets={'mode': mode, 'fields': ['title', 'other'], 'exact': True})
+            counts = result['facets']['fields']
+            self.assertEqual(counts['title']['items'], [{'value': 'alpha', 'count': 1}])
+            self.assertEqual(counts['title']['missing'], 1)
+            self.assertEqual(counts['other']['items'], [{'value': 'beta', 'count': 2}])
+
     def test_exact_values_missing_filters_and_result_limit(self):
         self.seed_groups()
         result = self.query('common', limit=0, facets={'fields': ['tag', 'price'], 'exact': True, 'limit': 2})
