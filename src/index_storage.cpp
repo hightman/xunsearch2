@@ -6,6 +6,10 @@
 #include <set>
 #include <fstream>
 #include <cerrno>
+#include <atomic>
+#include <chrono>
+#include <mutex>
+#include <sys/stat.h>
 namespace xs {
 namespace {
 void valid_index_id(const std::string &id) {
@@ -77,6 +81,119 @@ fs::path locate_index(const fs::path &directory, const IndexComponent &component
         }
     }
     throw Error(503, "project_index_unavailable", "An expected index component is unavailable");
+}
+struct ReaderHandle {
+    fs::path path;
+    std::string id;
+    dev_t device;
+    ino_t inode;
+    Xapian::Database db;
+    std::chrono::steady_clock::time_point idle_since;
+
+    ReaderHandle(const fs::path &path, const std::string &id, const struct stat &info)
+        : path(path), id(id), device(info.st_dev), inode(info.st_ino), db(path.string()) {}
+};
+
+namespace {
+// Xapian copies share a backend. Only idle handles are pooled, never a live
+// request's shards or the combined database built from them.
+struct ReaderPool {
+    static constexpr unsigned limit = 16;
+    std::mutex mutex;
+    std::vector<std::unique_ptr<ReaderHandle>> idle;
+    std::atomic<unsigned> count{0};
+
+    ReaderPool() { idle.reserve(limit); }
+
+    std::unique_ptr<ReaderHandle> take(const fs::path &path, const std::string &id,
+                                       const struct stat &info) {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (auto it = idle.rbegin(); it != idle.rend(); ++it) {
+            const auto &entry = **it;
+            if (entry.path == path && entry.id == id && entry.device == info.st_dev &&
+                entry.inode == info.st_ino) {
+                auto handle = std::move(*it);
+                idle.erase(std::next(it).base());
+                count = idle.size();
+                return handle;
+            }
+        }
+        return {};
+    }
+
+    void put(std::unique_ptr<ReaderHandle> handle) {
+        std::unique_ptr<ReaderHandle> evicted;
+        std::lock_guard<std::mutex> lock(mutex);
+        if (idle.size() == limit) {
+            evicted = std::move(idle.front());
+            idle.erase(idle.begin());
+        }
+        handle->idle_since = std::chrono::steady_clock::now();
+        idle.push_back(std::move(handle));
+        count = idle.size();
+    }
+};
+ReaderPool &reader_pool() {
+    static ReaderPool pool;
+    return pool;
+}
+} // namespace
+
+bool has_idle_index_readers() {
+    return reader_pool().count != 0;
+}
+void prune_index_readers() {
+    auto &pool = reader_pool();
+    const auto cutoff = std::chrono::steady_clock::now() - std::chrono::seconds(5);
+    std::vector<std::unique_ptr<ReaderHandle>> expired;
+    std::lock_guard<std::mutex> lock(pool.mutex);
+    while (!pool.idle.empty() && pool.idle.front()->idle_since <= cutoff) {
+        expired.push_back(std::move(pool.idle.front()));
+        pool.idle.erase(pool.idle.begin());
+    }
+    pool.count = pool.idle.size();
+}
+
+IndexReader::IndexReader(const fs::path &directory, const IndexComponent &component) {
+    valid_index_id(component.id);
+    for (const auto &name : {fs::path(component.canonical), retired_path(component.id)}) {
+        const auto path = directory / name;
+        struct stat info{};
+        if (lstat(path.c_str(), &info) || !S_ISDIR(info.st_mode) ||
+            !fs::is_regular_file(path / "iamglass"))
+            continue;
+        auto cached = reader_pool().take(path, component.id, info);
+        if (cached) {
+            try {
+                cached->db.reopen();
+                if (cached->db.get_metadata("xs.index_id") == component.id) {
+                    handle_ = std::move(cached);
+                    return;
+                }
+            } catch (const Xapian::DatabaseError &) {
+                // A failed reopen invalidates the handle. Try a fresh open below.
+            }
+            cached.reset();
+        }
+        try {
+            auto fresh = std::make_unique<ReaderHandle>(path, component.id, info);
+            if (fresh->db.get_metadata("xs.index_id") == component.id) {
+                handle_ = std::move(fresh);
+                return;
+            }
+        } catch (const Xapian::Error &) {
+            // Publication may already have moved this shard to its retired path.
+        }
+    }
+    throw Error(503, "project_index_unavailable", "An expected index component is unavailable");
+}
+IndexReader::IndexReader(IndexReader &&) noexcept = default;
+IndexReader::~IndexReader() {
+    if (handle_ && !std::uncaught_exceptions())
+        reader_pool().put(std::move(handle_));
+}
+Xapian::Database &IndexReader::database() const {
+    return handle_->db;
 }
 void sync_index_directory(const fs::path &directory) {
     int fd = open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);

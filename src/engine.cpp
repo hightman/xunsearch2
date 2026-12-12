@@ -342,7 +342,7 @@ void erase_matching(Xapian::WritableDatabase &database, const std::string &term,
     }
 }
 struct IndexView {
-    std::vector<Xapian::Database> indexes;
+    std::vector<IndexReader> readers;
     Xapian::Database combined;
     IndexView(const fs::path &root, const std::string &project, const json &states) {
         ProjectDirectory directory(project_directory(root, project));
@@ -352,9 +352,8 @@ struct IndexView {
             if (pending_write(project_directory(root, project), state))
                 throw Error(503, "index_recovering", "Index write recovery is pending");
             for (const auto &component : online_components(state)) {
-                const auto path = locate_index(project_directory(root, project), component);
-                indexes.emplace_back(path.string());
-                combined.add_database(indexes.back());
+                readers.emplace_back(project_directory(root, project), component);
+                combined.add_database(readers.back().database());
             }
         }
     }
@@ -1107,7 +1106,8 @@ Reply read_synonyms(const fs::path &root, const std::string &project, const json
 json read_document(const fs::path &root, const std::string &project, const json &schema,
                    const json &states, const std::string &id) {
     IndexView view(root, project, states);
-    for (auto &index : view.indexes) {
+    for (auto &reader : view.readers) {
+        auto &index = reader.database();
         auto it = index.postlist_begin(key_term(id));
         if (it == index.postlist_end(key_term(id)))
             continue;
@@ -1145,9 +1145,6 @@ json search_auxiliary(const fs::path &root, const std::string &project, const js
     const auto normalized = canonical(input);
     if (!limit || normalized.empty() || log_states.empty())
         return result;
-    for (const auto &component : online_components(log_states.front()))
-        if (!fs::exists(locate_index(project_directory(root, project), component) / "iamglass"))
-            return result;
     IndexView candidates(root, project, log_states), business(root, project, business_states);
     auto &db = candidates.combined;
     const auto dictionary =

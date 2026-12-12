@@ -6,6 +6,19 @@ struct IndexComponent {
     std::string id, canonical;
     int generation = 0;
 };
+// A reader must outlive every Xapian object derived from its database.
+struct ReaderHandle;
+class IndexReader {
+    std::unique_ptr<ReaderHandle> handle_;
+
+  public:
+    IndexReader(const fs::path &directory, const IndexComponent &component);
+    IndexReader(IndexReader &&) noexcept;
+    ~IndexReader();
+    Xapian::Database &database() const;
+};
+bool has_idle_index_readers();
+void prune_index_readers();
 json initial_layout(Store &store);
 void save_layout(Store &store, const std::string &project, const std::string &name,
                  const json &layout);

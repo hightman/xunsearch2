@@ -22,6 +22,49 @@ template <typename F> void changed(F call) {
     }
     throw std::runtime_error("Stale operation was accepted");
 }
+void test_reader_reuse(const xs::fs::path &path) {
+    const xs::IndexComponent shard{std::string(32, 'd'), "view", 1};
+    const auto dir = path / shard.canonical;
+    xs::create_index(dir, shard.id, 1, 0);
+    {
+        xs::IndexReader first(path, shard);
+        check(!first.database().get_doccount(), "New shard contains documents");
+    }
+    check(xs::has_idle_index_readers(), "Read handle not returned");
+    {
+        Xapian::WritableDatabase writer(dir.string(), Xapian::DB_OPEN);
+        writer.add_document(Xapian::Document());
+        writer.commit();
+    }
+    {
+        xs::IndexReader refreshed(path, shard);
+        check(!xs::has_idle_index_readers(), "Active handle still available to another reader");
+        check(refreshed.database().get_doccount() == 1, "Reused handle returned an old revision");
+        xs::IndexReader concurrent(path, shard);
+        check(&concurrent.database() != &refreshed.database(), "Readers shared a live handle");
+    }
+    // A restored tree may have the original component ID but different files.
+    xs::fs::rename(dir, path / "original");
+    xs::create_index(dir, shard.id, 1, 0);
+    {
+        xs::IndexReader restored(path, shard);
+        check(!restored.database().get_doccount(), "Replaced directory reused an old handle");
+    }
+    xs::fs::rename(dir, path / xs::retired_path(shard.id));
+    xs::create_index(dir, std::string(32, 'e'), 2, 0);
+    {
+        xs::IndexReader retired(path, shard);
+        check(retired.database().get_metadata("xs.index_id") == shard.id,
+              "Reader switched generations during publication");
+    }
+    xs::fs::remove_all(path / xs::retired_path(shard.id));
+    try {
+        xs::IndexReader missing(path, shard);
+        throw std::runtime_error("Missing shard served from a cached handle");
+    } catch (const xs::Error &error) {
+        check(error.code == "project_index_unavailable", "Wrong missing shard error");
+    }
+}
 void test_publication_sync_retry(const xs::ProjectDirectory &directory, const xs::fs::path &path) {
     if (geteuid() == 0)
         return; // Root can open the directory despite the restricted mode.
@@ -210,6 +253,7 @@ int main() {
         xs::ProjectDirectory directory(path);
         directory.touch("publish.lock");
         test_publication_sync_retry(directory, path);
+        test_reader_reuse(path);
         xs::Request request;
         request.ingress_session = config.runtime->session;
         request.ingress_epoch = initial;
