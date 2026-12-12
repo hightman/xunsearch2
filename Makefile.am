@@ -89,7 +89,7 @@ EXTRA_DIST = Dockerfile .dockerignore docker/build.sh docker/entrypoint.sh tests
   docs/drain60-linux-2026-12-08.json
 
 if MAINTAINER_MODE
-BUILT_SOURCES = generated/resources.hpp generated/http-help.html generated/openapi.json generated/api-ui.html generated/pinyin/pinyin_data.hpp generated/pinyin/table.inc generated/pinyin/table.json
+BUILT_SOURCES = $(PREPARED)
 generated/resources.hpp: $(srcdir)/VERSION $(WEB_INPUTS) $(srcdir)/scripts/generate_resources.py
 	$(AM_V_GEN)$(PYTHON) $(srcdir)/scripts/generate_resources.py --output-dir generated
 generated/http-help.html generated/openapi.json generated/api-ui.html: generated/resources.hpp
@@ -103,9 +103,10 @@ generated/pinyin/table.inc generated/pinyin/table.json: generated/pinyin/pinyin_
 endif
 
 # Release production needs Python; configure/make/install from the archive do not.
+# distcheck copies read-only files. Unlink every staged output before regenerating it.
 dist-hook:
-	rm -f "$(distdir)/generated/resources.hpp" "$(distdir)/generated/pinyin/table.inc" "$(distdir)/generated/pinyin/table.json" "$(distdir)/generated/pinyin/pinyin_data.hpp"
 	@test "x$(PYTHON)" != xno || { echo 'make dist requires Python 3.9+; ordinary release builds do not' >&2; exit 1; }
+	@for file in $(PREPARED); do rm -f "$(distdir)/$$file" || exit 1; done
 	$(PYTHON) $(srcdir)/scripts/generate_resources.py --output-dir "$(distdir)/generated"
 	$(PYTHON) $(srcdir)/scripts/generate_pinyin.py --output-dir "$(distdir)/generated/pinyin"
 
