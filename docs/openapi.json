@@ -5498,7 +5498,7 @@
           },
           "field": {
             "type": "string",
-            "description": "term 省略字段时查混合索引。"
+            "description": "term 省略字段时查混合索引。maybe 直接指定 field 和 term 时，字段配置的 weight 必须大于 0，否则返回 400 并指出字段名。"
           },
           "term": {
             "type": "string",

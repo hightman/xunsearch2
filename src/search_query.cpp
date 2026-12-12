@@ -27,11 +27,13 @@ Query value_filter(const json &item, const Field &field) {
     return Query(Query::OP_AND, condition, Query(presence_term(field.vno)));
 }
 
-Query literal(const json &item, const FieldPlan &plan) {
+Query literal(const json &item, const FieldPlan &plan, bool maybe) {
     auto term = str(item, "term");
     const auto *field = item.contains("field") ? &plan.at(str(item, "field")) : nullptr;
     if (field) {
         require(field->self(), "Field term requires index_field=true: " + field->name);
+        require(!maybe || field->weight > 0,
+                "Cannot use maybe with term on field " + field->name + " because its weight is 0");
         if (field->primary()) {
             valid_id(term);
             return Query(key_term(term));
@@ -72,7 +74,7 @@ Xapian::Query build_search_query(const json &body, const FieldPlan &plan,
                  (item.contains("from") || item.contains("to") || item.contains("value")))
             condition = value_filter(item, plan.at(str(item, "field")));
         else
-            condition = literal(item, plan);
+            condition = literal(item, plan, op == "maybe");
 
         if (op == "filter") {
             filters.push_back(condition);

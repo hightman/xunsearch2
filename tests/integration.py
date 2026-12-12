@@ -2362,7 +2362,6 @@ class QueryScoring(unittest.TestCase):
         term = {'field': 'body', 'term': 'beta'}
         self.assertEqual(scores(extras=[dict(term, op='filter', weight=8)]), {'a': original['a']})
         self.assertEqual(scores(extras=[dict(term, weight=0)]), {'a': original['a']})
-        self.assertEqual(scores(extras=[{'op': 'maybe', 'field': 'tag', 'term': 'A B', 'weight': 100}]), original)
         self.assertGreater(scores(extras=[term])['a'], original['a'])
         bonus = dict(term, op='maybe', weight=10)
         boosted = scores(extras=[bonus])
@@ -2371,6 +2370,22 @@ class QueryScoring(unittest.TestCase):
         self.assertGreater(boosted['a'], scores(extras=[term])['a'])
         self.assertGreater(scores(extras=[bonus, bonus])['a'], boosted['a'])
 
+
+    def test_maybe_rejects_direct_terms_on_zero_weight_fields(self):
+        tag = {'field': 'tag', 'term': 'A B'}
+        for item in [dict(tag, op='maybe'), dict(tag, op='maybe', weight=100),
+                     {'op': 'maybe', 'field': 'id', 'term': 'a'}]:
+            for mode in [0, 2]:
+                with self.subTest(item=item, diagnostics=mode):
+                    body = {'query': 'alpha', 'extras': [item], 'diagnostics': mode}
+                    error = self.service.request('POST', self.base + '/search', body, 400)['error']
+                    self.assertEqual(error['code'], 'invalid_request')
+                    self.assertIn('field ' + item['field'], error['message'])
+                    self.assertIn('weight is 0', error['message'])
+        for op in ['and', 'filter']:
+            self.assertEqual(self.ids('alpha', extras=[dict(tag, op=op)]), {'a'})
+        self.assertEqual(self.ids('alpha', extras=[dict(tag, op='or')]), {'a', 'b', 'c'})
+        self.assertEqual(self.ids('alpha', extras=[dict(tag, op='maybe', query='beta')]), {'a', 'b'})
 
     def test_scoring_schemes_absolute_and_percent_cutoffs(self):
         for scheme in ['bm25', 'bool', 'tfidf', 'trad']:

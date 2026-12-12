@@ -346,7 +346,7 @@ GET 项目状态   → 等待 error == "" 且 applied >= 42</code></pre>
 <ol><li>只看 and 和 or，按出现顺序和已有结果取交集或并集。省略 op 等同于 and。例如 A、or B、and C 得到 (A OR B) AND C。主查询为空时用首条 and/or 起步，两者都没有时从全部文档起步。</li>
 <li>再要求全部 filter 成立，不计分。即使先写 filter，后面的 or 也无法绕过过滤。</li>
 <li>最后应用全部 maybe，只对已命中的文档加分。字段优先排序时，分数只影响同值结果的顺序。</li></ol>
-<p>weight 是本项的评分倍率，默认 1，范围 0～1000。0 保留匹配，filter 忽略 weight。项目字段本身 weight=0 时，放大倍率仍无分数。调整请求倍率无需重建，修改字段配置中的 weight 会重置项目索引。</p>
+<p>weight 是本项的评分倍率，默认 1，范围 0～1000。0 保留匹配，filter 忽略 weight。用 maybe + field + term 给字段加分时，若字段配置为 weight=0（包括主键），请求返回 400 并指出字段名。该字段仍可用于 and、or 和 filter。提供 query 时忽略 field 和 term，不做此项检查。调整请求倍率无需重建，修改字段配置中的 weight 会重置项目索引。</p>
 <p>未知 op 返回 400。每段 query 最多 4096 UTF-8 字节，合计超过 16384 字节返回 413/query_budget_exceeded。搜索日志只取顶层 query 的正向无字段词，摘要可标记正向词与加分词。</p>
 <h3 id="scoring">评分方案与截断</h3>
 <pre><code>{"query":"手机 OR 平板","weighting":"bm25","cutoff":{"percent":60,"weight":0.1}}</code></pre>
