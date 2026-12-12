@@ -1,121 +1,102 @@
 #include "search_query.hpp"
-#include <map>
+#include "document_index.hpp"
 
 namespace xs {
 namespace {
-Xapian::Query::op operation(const std::string &name) {
-    static const std::map<std::string, Xapian::Query::op> names = {
-        {"and", Xapian::Query::OP_AND},
-        {"or", Xapian::Query::OP_OR},
-        {"xor", Xapian::Query::OP_XOR},
-        {"and_not", Xapian::Query::OP_AND_NOT},
-        {"and_maybe", Xapian::Query::OP_AND_MAYBE},
-        {"filter", Xapian::Query::OP_FILTER}};
-    auto found = names.find(name);
-    require(found != names.end(), "Unknown query operator: " + name);
-    return found->second;
+using Query = Xapian::Query;
+
+Query value_filter(const json &item, const Field &field) {
+    require(field.sortable, "Value filtering requires sortable=true: " + field.name);
+    auto encode = [&](const char *key) {
+        const auto &value = item.at(key);
+        require(!value.is_null(), "Filter value must not be null");
+        validate_value(field, value);
+        return value_encoding(field, value);
+    };
+    Query condition;
+    if (item.contains("from") && item.contains("to"))
+        condition = Query(Query::OP_VALUE_RANGE, field.vno, encode("from"), encode("to"));
+    else if (item.contains("from"))
+        condition = Query(Query::OP_VALUE_GE, field.vno, encode("from"));
+    else if (item.contains("to"))
+        condition = Query(Query::OP_VALUE_LE, field.vno, encode("to"));
+    else {
+        auto value = encode("value");
+        condition = Query(Query::OP_VALUE_RANGE, field.vno, value, value);
+    }
+    return Query(Query::OP_AND, condition, Query(presence_term(field.vno)));
 }
-bool binary(Xapian::Query::op op) {
-    return op == Xapian::Query::OP_AND_NOT || op == Xapian::Query::OP_AND_MAYBE ||
-           op == Xapian::Query::OP_FILTER;
+
+Query literal(const json &item, const FieldPlan &plan) {
+    auto term = str(item, "term");
+    const auto *field = item.contains("field") ? &plan.at(str(item, "field")) : nullptr;
+    if (field) {
+        require(field->self(), "Field term requires index_field=true: " + field->name);
+        if (field->primary()) {
+            valid_id(term);
+            return Query(key_term(term));
+        }
+    }
+    valid_literal_term(term);
+    return Query((field ? prefix(field->vno) : "") + Xapian::Unicode::tolower(term));
 }
 } // namespace
-void SearchQuery::validate(const json &node, unsigned depth, double scale) {
-    if (++nodes_ > 128 || depth > 16)
-        throw Error(413, "query_budget_exceeded", "Query supports at most 128 nodes and 16 levels");
-    if (node.is_string()) {
-        const auto &text = node.get_ref<const std::string &>();
-        require(text.size() <= 4096, "Each query string must be at most 4096 bytes");
-        bytes_ += text.size();
-        if (bytes_ > 16384)
+
+Xapian::Query build_search_query(const json &body, const FieldPlan &plan,
+                                 const std::function<Query(const std::string &)> &parse) {
+    static const json empty = json::array();
+    const auto &extras = body.contains("extras") ? body.at("extras") : empty;
+    require(extras.is_array() && extras.size() <= 32, "extras must contain at most 32 conditions");
+    const auto text = body.contains("query") ? str(body, "query") : "";
+    std::size_t bytes = 0;
+    auto parsed = [&](const std::string &input) {
+        require(!input.empty() && input.size() <= 4096, "Query must contain 1..4096 bytes");
+        bytes += input.size();
+        if (bytes > 16384)
             throw Error(413, "query_budget_exceeded", "Query strings exceed 16384 bytes in total");
-        return;
-    }
-    keys(node, {"query", "op", "args", "weight"});
-    if (node.contains("weight")) {
-        require(node["weight"].is_number(), "Query weight must be numeric");
-        const auto weight = node["weight"].get<double>();
-        require(std::isfinite(weight) && weight >= 0 && weight <= 1000,
-                "Query weight must be finite and in 0..1000");
-        scale *= weight;
-        require(std::isfinite(scale) && scale <= 1000000, "Nested query weight exceeds 1000000");
-    }
-    if (node.contains("query")) {
-        require(!node.contains("op") && !node.contains("args") && node["query"].is_string(),
-                "Query leaf requires a string query without op/args");
-        validate(node["query"], depth, scale);
-        return;
-    }
-    const auto name = str(node, "op");
-    if (name == "all" || name == "none") {
-        require(!node.contains("args"), "all/none query does not accept args");
-        return;
-    }
-    auto op = operation(name);
-    require(node.contains("args") && node["args"].is_array() && !node["args"].empty() &&
-                node["args"].size() <= 32 && (!binary(op) || node["args"].size() == 2),
-            "Query args must contain 1..32 children; and_not/and_maybe/filter require two");
-    for (const auto &child : node["args"])
-        validate(child, depth + 1, scale);
-}
-SearchQuery::SearchQuery(const json &body)
-    : root_(body.value("query", json(""))), boosts_(body.value("boost", json::array())) {
-    require(boosts_.is_array() && boosts_.size() <= 16, "boost must contain at most 16 queries");
-    validate(root_, 1, 1);
-    for (const auto &boost : boosts_)
-        validate(boost, 1, 1);
-}
-Xapian::Query
-SearchQuery::build(const json &node,
-                   const std::function<Xapian::Query(const std::string &)> &parse) const {
-    if (node.is_string()) {
-        const auto &text = node.get_ref<const std::string &>();
-        return text.empty() ? Xapian::Query(std::string_view()) : parse(text);
-    }
-    Xapian::Query result;
-    if (node.contains("query"))
-        result = build(node["query"], parse);
-    else {
-        const auto name = node["op"].get<std::string>();
-        if (name == "all")
-            result = Xapian::Query(std::string_view());
-        else if (name != "none") {
-            const auto op = operation(name);
-            std::vector<Xapian::Query> children;
-            for (const auto &child : node["args"])
-                children.push_back(build(child, parse));
-            result = binary(op) ? Xapian::Query(op, children[0], children[1])
-                                : Xapian::Query(op, children.begin(), children.end());
-        }
-    }
-    if (node.contains("weight"))
-        result = Xapian::Query(node["weight"].get<double>(), result);
-    return result;
-}
-Xapian::Query SearchQuery::build(const std::function<Xapian::Query(const std::string &)> &parse,
-                                 bool boosts) const {
-    auto result = build(root_, parse);
-    if (boosts)
-        for (const auto &boost : boosts_)
-            result = Xapian::Query(Xapian::Query::OP_AND_MAYBE, result, build(boost, parse));
-    return result;
-}
-std::vector<std::string> SearchQuery::logging_inputs() const {
-    std::vector<std::string> result;
-    std::function<void(const json &)> visit = [&](const json &node) {
-        if (node.is_string()) {
-            if (!node.get_ref<const std::string &>().empty())
-                result.push_back(node.get<std::string>());
-        } else if (node.contains("query"))
-            visit(node["query"]);
-        else if (node.contains("args")) {
-            const auto op = operation(node["op"].get<std::string>());
-            const auto count = binary(op) ? 1u : node["args"].size();
-            for (std::size_t i = 0; i < count; ++i)
-                visit(node["args"][i]);
-        }
+        return parse(input);
     };
-    visit(root_);
+    // A parsed query can match nothing. Only an absent seed permits the first OR to seed it.
+    bool seeded = !text.empty();
+    Query result = seeded ? parsed(text) : Query(std::string_view());
+    std::vector<Query> filters, optional;
+    for (const auto &item : extras) {
+        keys(item, {"op", "field", "term", "query", "weight", "value", "from", "to"});
+        auto op = item.contains("op") ? str(item, "op") : "and";
+        require(op == "and" || op == "or" || op == "filter" || op == "maybe",
+                "Unknown extras operator: " + op);
+        Query condition;
+        if (item.contains("query"))
+            condition = parsed(str(item, "query"));
+        else if (op == "filter" &&
+                 (item.contains("from") || item.contains("to") || item.contains("value")))
+            condition = value_filter(item, plan.at(str(item, "field")));
+        else
+            condition = literal(item, plan);
+
+        if (op == "filter") {
+            filters.push_back(condition);
+            continue;
+        }
+        if (item.contains("weight")) {
+            require(item["weight"].is_number(), "Query weight must be numeric");
+            auto weight = item["weight"].get<double>();
+            require(std::isfinite(weight) && weight >= 0 && weight <= 1000,
+                    "Query weight must be finite and in 0..1000");
+            condition = Query(weight, condition);
+        }
+        if (op == "maybe")
+            optional.push_back(condition);
+        else {
+            result = seeded ? Query(op == "and" ? Query::OP_AND : Query::OP_OR, result, condition)
+                            : condition;
+            seeded = true;
+        }
+    }
+    for (const auto &filter : filters)
+        result = Query(Query::OP_FILTER, result, filter);
+    for (const auto &bonus : optional)
+        result = Query(Query::OP_AND_MAYBE, result, bonus);
     return result;
 }
 } // namespace xs

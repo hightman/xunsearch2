@@ -32,5 +32,5 @@ struct SearchOptions {
 json matching_info(const Xapian::Enquire &enquire, const Xapian::MSetIterator &hit,
                    const FieldPlan &plan);
 json query_diagnostics(const Xapian::Query &query, const FieldPlan &plan,
-                       const SearchOptions &options, const json &filters);
+                       const SearchOptions &options);
 } // namespace xs

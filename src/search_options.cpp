@@ -260,7 +260,7 @@ json matching_info(const Xapian::Enquire &enquire, const Xapian::MSetIterator &h
     return result;
 }
 json query_diagnostics(const Xapian::Query &query, const FieldPlan &plan,
-                       const SearchOptions &options, const json &filters) {
+                       const SearchOptions &options) {
     bool truncated = false;
     unsigned remaining = 4096;
     auto tree = expression(query, plan, 0, remaining, truncated);
@@ -281,7 +281,6 @@ json query_diagnostics(const Xapian::Query &query, const FieldPlan &plan,
     return {{"default_op", options.default_op},
             {"expression", tree},
             {"terms", terms},
-            {"filters", filters},
             {"truncated", truncated}};
 }
 } // namespace xs

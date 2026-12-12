@@ -146,7 +146,7 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <div class="step"><h3>第四步：全文检索与词项过滤</h3><a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a>
 <pre><code>curl -X POST http://127.0.0.1:8380/api/v1/projects/catalog/search \
   -H 'Content-Type: application/json' \
-  -d '{"query":"南京大桥","filters":[{"field":"category","term":"travel"}],"limit":10}'</code></pre>
+  -d '{"query":"南京大桥","extras":[{"op":"filter","field":"category","term":"travel"}],"limit":10}'</code></pre>
 <p>导入完成后应命中 p1。hits 中每篇返回 rank、weight、percent 和 fields；本例的业务主键是 fields.article_id。</p></div>
 <div class="step"><h3>第五步：读取文档与字段配置</h3><a class="api-link" href="/docs/api/#/%E6%96%87%E6%A1%A3/getDocument">GET /projects/{project}/documents/{id}</a><a class="api-link" href="/docs/api/#/%E9%A1%B9%E7%9B%AE/getProject">GET /projects/{project}</a>
 <pre><code>curl http://127.0.0.1:8380/api/v1/projects/catalog/documents/p1</code></pre>
@@ -156,7 +156,7 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <tr><td>业务主键</td><td>type=id</td><td>名称自定、首字段、唯一、整值字段检索，不进入默认全文区。</td></tr>
 <tr><td>标题 / 名称</td><td>type=title</td><td>默认 index=true、index_field=true、default 分词、weight=5、index_pos=true。</td></tr>
 <tr><td>摘要 / 正文</td><td>type=body</td><td>默认 index=true、index_field=false、default 分词、weight=1、index_pos=true。</td></tr>
-<tr><td>分类 / 状态</td><td>string + index_field=true + full + weight=0</td><td>整值字段匹配，不评分；可以使用 filters.term。</td></tr>
+<tr><td>分类 / 状态</td><td>string + index_field=true + full + weight=0</td><td>整值字段匹配，不评分；可以使用 extras[].term。</td></tr>
 <tr><td>标签串</td><td>string + index_field=true + split(,)</td><td>按指定分隔串取词，查询时使用同样规则。</td></tr>
 <tr><td>价格 / 数量 / 时间戳</td><td>numeric</td><td>默认 sortable=true，支持数值等值、范围和排序；不进入词项索引。</td></tr>
 <tr><td>日期字符串</td><td>string + sortable=true</td><td>统一 YYYYMMDD 格式即可按日期顺序比较；需要年/月词项可增加 index_field=true + xstep(2,4)。</td></tr>
@@ -215,7 +215,7 @@ main{min-width:0;max-width:980px}h1{font-size:32px;line-height:1.35;margin:0 0 1
 <div class="table-wrap"><table><thead><tr><th>配置</th><th>行为</th><th>示例</th></tr></thead><tbody>
 <tr><td>default</td><td>中文使用 scws2 自然语言分词，其他文字使用默认文本分词规则。</td><td>中文自然语言分词；支持配置位置。</td></tr>
 <tr><td>full</td><td>整个非空值作为一个词。</td><td>ABCDEF → abcdef。</td></tr>
-<tr><td>none</td><td>不从原值生成词。</td><td>可单独通过 _index.terms 添加指定词，再用 filters.term 匹配。</td></tr>
+<tr><td>none</td><td>不从原值生成词。</td><td>可单独通过 _index.terms 添加指定词，再用 extras[].term 匹配。</td></tr>
 <tr><td>split / split( )</td><td>按空格分割。</td><td>red green → red、green。</td></tr>
 <tr><td>split(,)</td><td>按完整分隔串切分，不是正则。</td><td>red,green → red、green。</td></tr>
 <tr><td>split(:)</td><td>按冒号分割。</td><td>a:b:c → a、b、c。</td></tr>
@@ -267,7 +267,7 @@ curl -X POST http://127.0.0.1:8380/api/v1/projects/catalog/rebuild \
          "body":{"texts":["六朝古都旅游指南"]},
          "category":{"terms":["/a","/a/b","/a/b/c"]}
        }}'</code></pre>
-<p>body 不返回原值，但补充正文可检索；category 的目录补词可用 <code>category:"/a/b"</code> 或 filters.term 匹配。</p>
+<p>body 不返回原值，但补充正文可检索；category 的目录补词可用 <code>category:"/a/b"</code> 或 extras[].term 匹配。</p>
 <h3>terms 与 texts 的区别</h3>
 <div class="table-wrap"><table><thead><tr><th>补充项</th><th>处理方式</th><th>是否返回</th></tr></thead><tbody>
 <tr><td>terms</td><td>直接添加词项，不再次分词；统一小写，遵守字段的 index/index_field 设置。字符串或 {term,weight} 对象，词重默认 1，乘以字段 weight；不生成位置。</td><td>不作为原值返回。</td></tr>
@@ -324,47 +324,44 @@ GET 项目状态   → 等待 error == "" 且 applied >= 42</code></pre>
 {"query":"title:\"南京大桥\""}
 {"query":"published:2026"}
 {"query":""}</code></pre>
-<p>每行是独立请求体。默认 AND；空/省略 query 匹配全部可见文档。字段查询要求 index_field=true，未开启字段索引或 numeric 的字段前缀返回 400，而非悄悄当成默认全文。主键字段使用精确原值，其他词项统一 Unicode 小写。</p>
+<p>每行是独立请求体。默认 AND；未提供 extras 时，空/省略 query 匹配全部可见文档。字段查询要求 index_field=true，未开启字段索引或 numeric 的字段前缀返回 400，而非悄悄当成默认全文。主键字段使用精确原值，其他词项统一 Unicode 小写。</p>
 <p>规则字段的完整参数可用引号包裹，例如 <code>tags:"red,blue"</code>；按目标 tokenizer 拆分后 AND 匹配。default 字段的引号是位置短语语义，需 index_pos=true；NEAR/ADJ 也依赖位置。短语不是任意原文子串搜索。</p>
 <p>NEAR/ADJ 的两侧须为未加引号的简单词，可带字段名，例如 <code>title:alpha NEAR/4 title:beta</code>，也可将完整表达式放入字段分组 <code>title:(alpha NEAR/4 beta)</code>。距离为 1～999999；省略距离使用默认窗口。两侧使用分组或引号、缺少操作数及非法距离返回 400。</p>
-<h3 id="query-composition">结构化组合与可选加分</h3>
+<h3 id="query-composition">用 extras 补充检索条件</h3>
 <p class="api-row"><a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a></p>
-<p>query 可为字符串或表达式树；字符串叶子共用查询语法、分词、词典和同义词。表达式的 weight 是本次查询倍率，独立于字段配置，无需重置。</p>
-<pre><code>{"query":{"op":"and","args":[
-  "手机",
-  {"op":"or","args":["title:苹果","title:华为"]}
-]},"boost":[{"query":"title:旗舰","weight":2}]}</code></pre>
-<div class="table-wrap"><table><thead><tr><th>形式</th><th>含义</th></tr></thead><tbody>
-<tr><td>"文字" 或 {"query":"文字","weight":2}</td><td>解析普通字符串，可乘以评分倍率。每个字符串最多 4096 UTF-8 字节。</td></tr>
-<tr><td>{"op":"and|or|xor","args":[...]}</td><td>AND / OR / 异或组合，1～32 个子表达式；xor 为奇数个子条件满足时匹配。</td></tr>
-<tr><td>{"op":"and_not","args":[A,B]}</td><td>满足 A 且不满足 B，恰好两个子表达式。</td></tr>
-<tr><td>{"op":"and_maybe","args":[A,B]}</td><td>A 决定匹配；同时满足 B 时可额外加分，B 不扩大结果集合。</td></tr>
-<tr><td>{"op":"filter","args":[A,B]}</td><td>A 与 B 必须同时匹配，只由 A 贡献评分。B 为普通子查询；有序值/范围仍使用顶层 filters。</td></tr>
-<tr><td>{"op":"all"} / {"op":"none"}</td><td>匹配全部 / 不匹配任何记录，不接受 args。空字符串也表示全部。</td></tr>
+<p>普通检索只需传字符串 query。需要补充条件时，传一维数组 extras，最多 32 项。例如搜索手机，限定三个品牌和价格上限，并给标题含“旗舰”的结果加分。</p>
+<pre><code>{"query":"手机","extras":[
+  {"op":"filter","query":"brand:华为 OR brand:苹果 OR brand:三星"},
+  {"op":"filter","field":"price","to":5000},
+  {"op":"maybe","field":"title","term":"旗舰","weight":3}
+]}</code></pre>
+<p>示例假定 brand 已启用字段索引并使用 full。每项只执行一种条件，按下表从上往下选择，忽略优先级较低的属性。选中的条件无效时返回 400，不回退。要同时限制品牌和价格，必须像上例一样分两项。</p>
+<div class="table-wrap"><table><thead><tr><th>条件</th><th>适用范围</th><th>说明</th></tr></thead><tbody>
+<tr><td>query</td><td>全部 op</td><td>非空字符串，和主查询共用分词、default_op 与同义词设置。忽略本项 field、term 和值条件。</td></tr>
+<tr><td>field + from 或 to</td><td>filter</td><td>有序值闭区间，可仅传一端。忽略 value 和 term。</td></tr>
+<tr><td>field + value</td><td>filter</td><td>有序值等值匹配。忽略 term。</td></tr>
+<tr><td>term</td><td>全部 op</td><td>单个词项，不分词、不扩展同义词。省略 field 查混合索引，指定字段要求 index_field=true。主键保留大小写，其他词项统一小写。</td></tr>
 </tbody></table></div>
-<p>组合对象也可带 weight。倍率默认为 1，范围 0～1000，必须为有限数字；0 保留匹配但去除该分支评分。嵌套路径相乘最多 1000000。倍率只缩放原有贡献，不能令 id 或其他原本无评分的精确条件凭空产生分数。</p>
-<p>boost 是最多 16 个表达式的数组，按 and_maybe 附加到主 query；未匹配 boost 的文档仍可返回，只满足 boost 的文档不会进入结果。主 query 为空/all 时仍匹配全部，可用 boost 进行相关性排序。字段优先排序仍优先比较字段值，若希望优先体现加分，应省略 sort 或设置 sort_mode=relevance。</p>
-<p>query 与 boost 合计最多 128 个表达式节点（字符串叶子和对象均计数）、结构深度 16、原始查询字符串合计 16384 字节。超预算返回 413/query_budget_exceeded；非法对象、未知 op 或倍率返回 400。引号短语/NEAR 继续在字符串叶子中表达，并受 index_pos 控制，不能以结构化组合绕过字段限制。</p>
-<p>日志只取主表达式的正向无字段词，排除负条件、filter/and_maybe 右侧及 boost；摘要可标记正向词与加分词。日志规则见<a href="#search-logs">搜索统计</a>。</p>
+<p>非 filter 项忽略 value、from、to。每项必须有可用条件。term 不接受数组，extras 不能嵌套。多选可写成一条 query，注意字段查询会扩展同义词，synonyms=false 对整个请求生效。</p>
+<ol><li>只看 and 和 or，按出现顺序和已有结果取交集或并集。省略 op 等同于 and。例如 A、or B、and C 得到 (A OR B) AND C。主查询为空时用首条 and/or 起步，两者都没有时从全部文档起步。</li>
+<li>再要求全部 filter 成立，不计分。即使先写 filter，后面的 or 也无法绕过过滤。</li>
+<li>最后应用全部 maybe，只对已命中的文档加分。字段优先排序时，分数只影响同值结果的顺序。</li></ol>
+<p>weight 是本项的评分倍率，默认 1，范围 0～1000。0 保留匹配，filter 忽略 weight。项目字段本身 weight=0 时，放大倍率仍无分数。调整请求倍率无需重建，修改字段配置中的 weight 会重置项目索引。</p>
+<p>未知 op 返回 400。每段 query 最多 4096 UTF-8 字节，合计超过 16384 字节返回 413/query_budget_exceeded。搜索日志只取顶层 query 的正向无字段词，摘要可标记正向词与加分词。</p>
 <h3 id="scoring">评分方案与截断</h3>
 <pre><code>{"query":"手机 OR 平板","weighting":"bm25","cutoff":{"percent":60,"weight":0.1}}</code></pre>
 <p>weighting 可选 bm25（默认）、bool、tfidf、trad，分别为 BM25、零评分布尔匹配、TF-IDF 和传统概率评分。设置只影响本次检索。不同方案的绝对分数不可横向比较；bool 下所有权重为 0，百分比为 100。</p>
 <p>cutoff.percent 是 0～100 的整数，使用匹配百分比；cutoff.weight 是 0～1000000000000 的有限数字，使用最低绝对评分。两者默认为 0，0 表示不启用该阈值；同时启用则都要满足。百分比不是概率，也不是命中词个数的占比。返回 hits、total 及折叠信息受截断影响，计数仍为估算值，并提供上下界；limit=0 继续不记录搜索次数。</p>
 <p>百分比截断要求按相关度优先排序，字段优先时使用此条件返回 400。提供 sort 且 cutoff.percent&gt;0 时必须同时设置 sort_mode=relevance；字段优先可改用 cutoff.weight。没有 sort 时按默认相关度排序，可直接用百分比阈值。地理排序也是此规则中的排序项。</p>
-<p>Facets 统计 query 与 filters 匹配的全部文档，范围在评分截断、折叠和分页之前。非零 cutoff 与 Facets 同时使用时，返回 facets.before_cutoff=true，因此 hits 为空也可能有分类计数。exact/budget 和返回限制继续生效；组合这些功能会增加检索开销。</p>
-<h3 id="query-filters">filters：每项选择 term、value 或范围</h3>
-<pre><code>{"query":"南京","filters":[
-  {"field":"category","term":"travel"},
-  {"field":"price","from":5000,"to":15000},
-  {"field":"published","value":"20261128"}
+<p>Facets 统计 query 与 extras 匹配的全部文档，范围在评分截断、折叠和分页之前。非零 cutoff 与 Facets 同时使用时，返回 facets.before_cutoff=true，因此 hits 为空也可能有分类计数。exact/budget 和返回限制继续生效；组合这些功能会增加检索开销。</p>
+<h3 id="query-filters">按词项、字段值或范围过滤</h3>
+<pre><code>{"query":"南京","extras":[
+  {"op":"filter","field":"category","term":"travel"},
+  {"op":"filter","field":"price","from":5000,"to":15000},
+  {"op":"filter","field":"published","value":"20261128"}
 ]}</code></pre>
-<div class="table-wrap"><table><thead><tr><th>条件</th><th>含义与依赖</th></tr></thead><tbody>
-<tr><td>term</td><td>单个确定词项，不再次分词，要求 index_field=true。常用于分类、标签、目录层级与补充词。</td></tr>
-<tr><td>value</td><td>整字段有序值等值比较，要求 sortable=true。不从分词后的 token 猜原值。</td></tr>
-<tr><td>from / to</td><td>有序值范围，包含边界，可仅传一端；要求 sortable=true。</td></tr>
-</tbody></table></div>
-<p>同一项不能混用上述方式；项与项按 AND 组合且不贡献相关性评分。缺失/null 原值不匹配 value/range，即使 _index 有词也不改变这一点。空字符串与缺失区别处理。</p>
-<p>字符串有序值保留原始大小写，按 UTF-8 字节序比较，不走 tokenizer、不自动去空白；词项匹配则统一小写。numeric 条件使用 double。YYYYMMDD 固定格式能按时间顺序比较；YYMMDD 跨世纪不可靠，服务端不会自动校验字符串是否是合法日期。</p>
+<p>value、from 和 to 要求 sortable=true。缺失或 null 原值不匹配，即使 _index 有词也不改变这一点。空字符串与缺失区别处理。</p>
+<p>字符串有序值保留原始大小写，按 UTF-8 字节序比较，不走 tokenizer、不自动去空白；非主键词项匹配则统一小写。numeric 条件使用 double。YYYYMMDD 固定格式能按时间顺序比较；YYMMDD 跨世纪不可靠，服务端不会自动校验字符串是否是合法日期。</p>
 <h3 id="query-sorting">排序、分页与计数</h3>
 <pre><code>{"query":"","sort":{"field":"price","order":"asc"},"limit":10,"offset":0}</code></pre>
 <p>sort 接受单项或 1～8 项数组，按顺序比较；普通字段须 sortable=true 且不重复，order 默认 asc，可设 desc。sort_mode=fields（默认）先字段后相关性，relevance 反之；仅提供 sort 时可用。字符串按原始 UTF-8 字节序、numeric 按数值比较。缺失在升序排在实际值之前，降序相反；空串为实际值。</p>
@@ -388,7 +385,7 @@ GET 项目状态   → 等待 error == "" 且 applied >= 42</code></pre>
   {"field":"price","order":"asc"}
 ],"sort_mode":"fields"}</code></pre>
 <p>响应 geo 回显配置和 unit="m"，有效坐标命中增加 distance，无效坐标省略。limit=0 只回显配置。浮点近似相等不保证排序键相同。</p>
-<p>距离排序决定结果顺序及 collapse 的代表记录，随后按分页返回。Facets 与 total 仍统计 query/filters 的匹配，距离排序不自动过滤文档。可用现有经纬度数值范围条件限定矩形范围。</p>
+<p>距离排序决定结果顺序及 collapse 的代表记录，随后按分页返回。Facets 与 total 仍统计 query/extras 的匹配，距离排序不自动过滤文档。可用现有经纬度数值范围条件限定矩形范围。</p>
 <h3 id="query-diagnostics">默认组合与查询诊断：如何开启</h3>
 <p class="api-row"><a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a></p>
 <p>请求体顶层的 <code>diagnostics</code> 选择模式：<code>0</code>（默认）正常搜索，<code>1</code> 搜索并附带诊断，<code>2</code> 只解析。Swagger 请求示例可选择对应模式。</p>
@@ -397,9 +394,9 @@ GET 项目状态   → 等待 error == "" 且 applied >= 42</code></pre>
 <p><code>diagnostics=2</code> 无需 limit=0，响应仅含以下两项：</p>
 <pre><code>{"diagnostics":{"default_op":"and","description":"Query(Balpha@1)",
  "expression":{"op":"term","field":"title","term":"alpha","position":1,"wqf":1},
- "terms":[{"field":"title","term":"alpha"}],"filters":[],"truncated":false},
+ "terms":[{"field":"title","term":"alpha"}],"truncated":false},
  "elapsed_ms":0.18}</code></pre>
-<p>仅处理 query、filters、boost、default_op、synonyms、synonym_weight，沿用正常校验；limit、offset、sort、sort_mode、weighting、cutoff、collapse、facets、snippets、match_info 均忽略且不校验值。仍需读取索引与词典，不匹配、计数、读取命中文档或记录日志。未知属性报错。</p>
+<p>仅处理 query、extras、default_op、synonyms、synonym_weight，沿用正常校验；limit、offset、sort、sort_mode、weighting、cutoff、collapse、facets、snippets、match_info 均忽略且不校验值。仍需读取索引与词典，不匹配、计数、读取命中文档或记录日志。未知属性报错。</p>
 <h4>执行检索，并附带诊断</h4>
 <pre><code>{"query":"title:alpha","diagnostics":1,"synonyms":false,"limit":0}</code></pre>
 <pre><code>curl -X POST http://127.0.0.1:8380/api/v1/projects/demo/search \
@@ -409,19 +406,19 @@ GET 项目状态   → 等待 error == "" 且 applied >= 42</code></pre>
 <pre><code>{"hits":[],"total":{"estimated":0,"lower_bound":0,"upper_bound":0},"offset":0,"limit":0,"elapsed_ms":0.42,
  "diagnostics":{"default_op":"and","description":"Query(Balpha@1)",
    "expression":{"op":"term","field":"title","term":"alpha","position":1,"wqf":1},
-   "terms":[{"field":"title","term":"alpha"}],"filters":[],"truncated":false}}</code></pre>
-<p><strong>description</strong> 是最终 <code>Query.get_description()</code>，含 filters、boost、位置窗口和倍率，保留原生前缀和 slot。它用于检查解析含义，不是可回传的 query；邻近语句应确认形成 NEAR/ADJ 节点。编码说明见<a href="#index-fields">架构</a>。</p>
+   "terms":[{"field":"title","term":"alpha"}],"truncated":false}}</code></pre>
+<p><strong>description</strong> 是最终 <code>Query.get_description()</code>，含 extras、位置窗口和倍率，保留原生前缀和 slot。它用于检查解析含义，不是可回传的 query；邻近语句应确认形成 NEAR/ADJ 节点。编码说明见<a href="#index-fields">架构</a>。</p>
 <p>如需同时查看每条命中的实际匹配词，应使用普通搜索模式（diagnostics=0 或 1），再增加 <code>"match_info": true</code>，并将 limit 设为大于 0。<code>default_op</code> 可独立控制默认组合：</p>
 <pre><code>{"query":"手机 平板","default_op":"or","diagnostics":1,"match_info":true}</code></pre>
-<p>default_op 默认 and；设为 or 时，没有显式连接词的搜索词按 OR 组合。显式 AND/OR/NOT、引号及字段范围仍按查询语法解释，不因默认值改变而失效。此设置不改变 filters 的 AND 组合，也不把布尔语法写入搜索日志。</p>
-<p>diagnostics=1 或 2 返回 description、default_op、expression、terms、filters。description 含最终 filters/boost；expression/terms 为合并外层 filters 前的结构，字段还原为业务名称。terms 含同义词和负分支，不等于实际命中词或日志净化结果。原文分词及跨度见<a href="/docs/api/#/%E8%AF%8D%E5%85%B8/tokenizeText">分词诊断</a>。</p>
+<p>default_op 默认 and；设为 or 时，没有显式连接词的搜索词按 OR 组合。显式 AND/OR/NOT、引号及字段范围仍按查询语法解释，不因默认值改变而失效。此设置不改变 extras 的连接方式，也不把布尔语法写入搜索日志。</p>
+<p>diagnostics=1 或 2 返回 description、default_op、expression、terms。description、expression 和 terms 均来自最终查询，后两者使用业务字段名。terms 含同义词和负分支，不等于实际命中词或日志净化结果。原文分词及跨度见<a href="/docs/api/#/%E8%AF%8D%E5%85%B8/tokenizeText">分词诊断</a>。</p>
 <p>expression 用 op/args 描述运算树，词项含 position（查询位置）、wqf（查询频次）。最多 4096 节点、64 层、2048 去重词，超出时 truncated=true；该标志不针对 description。此结构不完整展开窗口和倍率，不可作为查询回传。</p>
 <p>match_info=true 时每条命中增加 match：percent 与命中顶层 percent 相同，terms 是实际出现的查询词，可能含同义词与过滤词。最多 256 项，超出时 truncated=true；不提供原文位置，定位使用 snippets。</p>
 <p>诊断和匹配信息受 4 MiB 响应限制，超出返回 413/result_too_large；可减少查询展开或返回篇数。</p>
 <h3 id="snippets">纯文本摘要与命中范围</h3>
 <p class="api-row"><a class="api-link" href="/docs/api/#/%E6%A3%80%E7%B4%A2/searchProject">POST /projects/{project}/search</a></p>
 <pre><code>{"query":"南京","snippets":{"fields":["title","body"],"length":200}}</code></pre>
-<p>snippets 是可选结果设置，不改变命中、评分、排序、filters 或原始 fields。fields 选择 1～8 个不重复的 string/title/body/id 字段，不接受 numeric；length 默认 200，范围 1～4096，表示每字段最多返回多少 <strong>Unicode 码点</strong>。无需 index_pos=true：摘要坐标以原文字节或码点为单位，与短语查询的位置设置独立。</p>
+<p>snippets 是可选结果设置，不改变命中、评分、排序、extras 或原始 fields。fields 选择 1～8 个不重复的 string/title/body/id 字段，不接受 numeric；length 默认 200，范围 1～4096，表示每字段最多返回多少 <strong>Unicode 码点</strong>。无需 index_pos=true：摘要坐标以原文字节或码点为单位，与短语查询的位置设置独立。</p>
 <p>每条命中增加 snippets，以字段名为键。摘要选择命中较集中的连续上下文；无可定位命中时取开头。text 始终是原始字段的连续子串，不插入 HTML 标记或省略号，也不自动剥离原文已有的 HTML 字样。more_before/more_after 表示两侧是否还有原文，调用方自行决定如何展示省略提示。缺失/null 字段省略；空字符串返回空 text、空 matches。</p>
 <p>例如原值为 <code>😀南京旅行指南</code>，查询“南京”并设置 length=5，可得到：</p>
 <pre><code>{"text":"😀南京旅行","offset":0,"char_offset":0,
@@ -435,7 +432,7 @@ GET 项目状态   → 等待 error == "" 且 applied >= 42</code></pre>
 <p>所有起点从 0 开始。JavaScript 的字符串索引按 UTF-16 代码单元，不能直接拿 char_offset 调用 slice；可先用 <code>Array.from(text)</code> 得到码点数组再切片。范围按起点排序且不重叠；交叉/重叠词元合并，摘要边缘只保留命中的可见部分，文本不会切断 UTF-8 字符。</p>
 <h4>字段分词、同义词及词典</h4>
 <p>定位使用字段自身的分词规则：default 使用当前在线项目词典处理汉字，其他文字使用默认文本分词规则；full/split/xlen/xstep 与写入、字段查询共享规则和原文跨度。普通词统一小写匹配但返回原始大小写，id 保持精确大小写。none 不产生可定位词元；补充索引命中若没有可对应的原值词元，不凭空生成位置，_index 的未存原文也不作为摘要内容返回。</p>
-<p>只定位查询中的正向词元，包含实际同义词目标；排除词和 filters 不参与标记，字段限定词只作用于对应字段，无字段词仅作用于启用 index 的字段。这是词元位置展示，不是对整个布尔分支或短语窗口的逐条证明。index_pos 仍控制能否执行短语/NEAR 查询，摘要不会绕过该限制。</p>
+<p>只定位查询中的正向词元，包含实际同义词目标；排除词和 filter 分支不参与标记，字段限定词只作用于对应字段，无字段词仅作用于启用 index 的字段。这是词元位置展示，不是对整个布尔分支或短语窗口的逐条证明。index_pos 仍控制能否执行短语/NEAR 查询，摘要不会绕过该限制。</p>
 <p>摘要使用在线词典；上传副本不影响它，reset/rebuild 激活后同步切换。limit=0 不生成摘要。</p>
 <h4>开销与预算</h4>
 <p>每请求最多扫描 4 MiB 原文；查询最多 8192 节点、64 层、4096 不同词项，超限返回 413/snippet_budget_exceeded。每字段最多 512 个范围，超出标记 matches_truncated。响应超过 4 MiB 返回 413/result_too_large，可减少字段、length 或 limit。</p>
@@ -455,7 +452,7 @@ GET 项目状态   → 等待 error == "" 且 applied >= 42</code></pre>
 <p>例如两篇文档的 tags 分别为 <code>手机,苹果,手机</code> 与 <code>手机,华为</code>，下面的请求返回手机 2、苹果 1、华为 1。terms 使用索引中的小写形式，适合标签、分类等独立词项。</p>
 <pre><code>{"limit":0,"facets":{"fields":["tags"],"mode":"terms","exact":true}}</code></pre>
 <p><code>mode=auto</code> 沿用旧版的回退方式。逐篇逐字段优先统计非空的 sortable 值，值缺失、为空串或没有有序值槽时改用该字段的索引词。两者都没有时计入 missing。数值 0 是有效值。若 tags 同时 sortable 且有原值，auto 会将整串标签算作一类，需要拆开统计时选 terms。一个请求的 mode 作用于所有分类字段。</p>
-<p>统计范围是整个项目中符合 query 与全部 filters 的文档，在 collapse 和 offset/limit 之前进行。分类不会自动忽略自身字段的过滤条件。只需统计时可设搜索 limit=0，不返回命中文档，也不记搜索日志；正常返回命中的首页仍按原搜索规则计一次，不按分类项或统计文档数计次。</p>
+<p>统计范围是整个项目中按 query 与 extras 组合后命中的文档，在 collapse 和 offset/limit 之前进行。分类不会自动忽略自身字段的过滤条件。只需统计时可设搜索 limit=0，不返回命中文档，也不记搜索日志；正常返回命中的首页仍按原搜索规则计一次，不按分类项或统计文档数计次。</p>
 <h4>预算与精确性</h4>
 <p>默认 exact=false、budget=10000，最多将 1 万篇匹配文档纳入聚合；budget 可设 1～100000。响应 facets.checked 是实际聚合的文档数，facets.exact 表示是否覆盖全部匹配。小结果集在预算模式下也可 exact=true。需要全量时设 exact=true，此时不能同时提供 budget；服务将遍历全部匹配，耗时随结果集增大。</p>
 <p>exact=false 的响应只报告已统计部分：count 和 missing 为该部分的实际数量，也是全量的下界；distinct 为观察到的非缺失类别数，分类排名也只基于该部分。匹配器考察文档的顺序不等于分页结果顺序，且不是随机抽样；服务不将这些计数外推为总量估算。聚合预算限定额外统计量，业务匹配仍正常执行，不是查询计算的硬超时。</p>
@@ -466,7 +463,7 @@ GET 项目状态   → 等待 error == "" 且 applied >= 42</code></pre>
 <p>所有字段合计最多聚合 10000 个不同值、8 MiB 分类值，超限返回 413/facets_too_large；可缩小查询、减少字段或预算。结果整体最多 4 MiB，返回过大时减少命中数量或分类 limit。精确请求超过容量也明确报错，不悄悄退为部分统计。</p>
 <p>检索以项目为范围，读取当前已生效的文档；待处理写入不阻塞查询。在线重建完成前仍返回原有内容。</p></section>
 <section id="synonyms"><h2><small>11</small>项目同义词</h2>
-<p>同义词是项目级词表，维护时只提交词或短语，不指定字段。检索默认对普通查询与字段查询启用；例如“手机 → 移动电话”同时适用于 <code>手机</code> 与 <code>title:手机</code>，后者的扩展词仍只查 title。主键查询和 filters 不扩展。</p>
+<p>同义词是项目级词表，维护时只提交词或短语，不指定字段。检索默认对普通查询与字段查询启用；例如“手机 → 移动电话”同时适用于 <code>手机</code> 与 <code>title:手机</code>，后者的扩展词仍只查 title。主键查询和 extras 中的 term、值与范围不扩展。</p>
 <h3>先维护单向关系，再查看已提交词表</h3>
 <pre><code>curl -X POST http://127.0.0.1:8380/api/v1/projects/catalog/synonyms \
   -H 'Content-Type: application/json' \
@@ -513,7 +510,7 @@ GET 项目状态   → 等待 error == "" 且 applied >= 42</code></pre>
 <section id="search-logs"><h2><small>13</small>搜索日志与辅助检索</h2>
 <p>业务搜索自动统计净化后的搜索字，调用方无需额外提交。字段变化或 reset 保留搜索统计；删除项目会一并删除统计。</p>
 <h3>哪些请求增加一次搜索频次</h3>
-<ul><li>搜索成功、有实际命中、offset=0、limit&gt;0，并且净化后仍有无字段搜索字，才增加一次。</li><li>零命中、翻页、limit=0 纯计数、空查询、仅字段条件、仅 filters 及无效查询不计。热门搜索和诊断接口也不递归计数。</li><li>按整个请求的实际命中判断，不把估算 total 当作频次；同一搜索再次请求首页会再次计数。</li><li>结果在最终版本检查后、准备交给 HTTP 发送时采集；被改为 409 的旧结果和发送前已断开的请求不计。已经交给网络的响应无法确认客户端是否实际阅读。</li></ul>
+<ul><li>搜索成功、有实际命中、offset=0、limit&gt;0，并且净化后仍有无字段搜索字，才增加一次。</li><li>零命中、翻页、limit=0 纯计数、空查询、仅字段条件、仅 extras 及无效查询不计。热门搜索和诊断接口也不递归计数。</li><li>按整个请求的实际命中判断，不把估算 total 当作频次；同一搜索再次请求首页会再次计数。</li><li>结果在最终版本检查后、准备交给 HTTP 发送时采集；被改为 409 的旧结果和发送前已断开的请求不计。已经交给网络的响应无法确认客户端是否实际阅读。</li></ul>
 <h3>怎样净化搜索字</h3>
 <p>统计以实际解析得到的无字段主词为准，排除字段限定内容、负条件、布尔运算符、同义词扩展和分词补词。主词保持顺序、统一小写，词间用一个 ASCII 空格连接；引号和布尔组合的语法边界不单独区分统计项。</p>
 <pre><code>APPLE   red                    → apple red
@@ -916,8 +913,8 @@ curl http://127.0.0.1:8380/api/v1/projects/catalog/diagnostics</code></pre>
 <tr><td>响应体</td><td>4 MiB</td><td>减小 limit 或摘要长度；大字段确实无需返回时，可省略原值并用 _index 提交检索词。</td></tr>
 <tr><td>字段与原值</td><td>最多 256 字段，单字段原值最多 256 KiB</td><td>仅接受标量；标签等多个词使用 split 或 _index。</td></tr>
 <tr><td>批量文档 / 批量删除</td><td>每请求 1～500 项</td><td>进度按 sequence 确认，批量主键数不等于实际删除数。</td></tr>
-<tr><td>字符串查询</td><td>每段最多 4096 UTF-8 字节</td><td>结构化 query 与 boost 合计最多 16384 字节、128 节点、16 层。</td></tr>
-<tr><td>filters / sort</td><td>最多 32 个过滤条件 / 8 个排序项</td><td>排序字段须 sortable=true，一个请求最多一个 geo 项。</td></tr>
+<tr><td>字符串查询</td><td>每段最多 4096 UTF-8 字节</td><td>主 query 与 extras 中的 query 合计最多 16384 字节。</td></tr>
+<tr><td>extras / sort</td><td>最多 32 个补充条件 / 8 个排序项</td><td>排序字段须 sortable=true，一个请求最多一个 geo 项。</td></tr>
 <tr><td>分页</td><td>limit 0～100，offset 0～10000</td><td>limit=0 只取计数及可选诊断/统计，仍为估算语义。</td></tr>
 <tr><td>待处理写入</td><td>全服务最多 10000 个操作、64 MiB 计量内容</td><td>达到上限返回 503；分批提交并观察 pending。批量文档作为一个操作。</td></tr>
 <tr><td>查询请求时限</td><td>默认 60 秒</td><td>包含排队和查询；超时返回 504，可由管理员调整。</td></tr>

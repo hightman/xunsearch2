@@ -32,6 +32,7 @@ struct Field {
     bool numeric() const { return type == "numeric"; }
     bool primary() const { return type == "id"; }
 };
+void validate_value(const Field &field, const json &value);
 struct FieldPlan {
     std::vector<Field> fields;
     std::unordered_map<std::string, std::size_t> names;

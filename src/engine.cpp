@@ -877,9 +877,9 @@ json search(const fs::path &root, const std::string &project, const json &schema
             const json &databases, const json &body, std::string *log_text) {
     const auto started = monotonic_us();
     auto elapsed_ms = [&] { return static_cast<double>(monotonic_us() - started) / 1000.0; };
-    keys(body, {"query", "limit", "offset", "filters", "sort", "synonyms", "synonym_weight",
+    keys(body, {"query", "limit", "offset", "extras", "sort", "synonyms", "synonym_weight",
                 "collapse", "facets", "default_op", "sort_mode", "match_info", "diagnostics",
-                "snippets", "boost", "weighting", "cutoff"});
+                "snippets", "weighting", "cutoff"});
     const bool diagnostics_only = SearchOptions::diagnostic_mode(body) == 2;
     json diagnostic_options;
     if (diagnostics_only) {
@@ -889,7 +889,6 @@ json search(const fs::path &root, const std::string &project, const json &schema
     }
     const auto &result_options = diagnostics_only ? diagnostic_options : body;
     SynonymOptions synonyms(body);
-    const SearchQuery requested(body);
     auto number = [&](const char *key, int def, int max) {
         if (!result_options.contains(key))
             return def;
@@ -926,64 +925,15 @@ json search(const fs::path &root, const std::string &project, const json &schema
     if (custom_mixed)
         qp.add_prefix("",
                       (new MixedProcessor(plan, raw, combined, synonyms, dictionary))->release());
-    Xapian::Query query = requested.build([&](const std::string &text) {
+    Xapian::Query query = build_search_query(body, *plan, [&](const std::string &text) {
         query_checkpoint();
         auto input = prepare_query(text, *plan, custom_mixed, raw);
         return qp.parse_query(input.text, synonyms.flags());
     });
     check_positions(query, *plan);
-    const auto text_query = query;
     std::unique_ptr<Snippets> snippets;
     if (result_options.contains("snippets"))
-        snippets = std::make_unique<Snippets>(result_options["snippets"], *plan, text_query, qp);
-    if (body.contains("filters")) {
-        require(body["filters"].is_array() && body["filters"].size() <= 32,
-                "filters must contain at most 32 conditions");
-        for (const auto &filter : body["filters"]) {
-            keys(filter, {"field", "term", "value", "from", "to"});
-            const auto &f = plan->at(str(filter, "field"));
-            Xapian::Query condition;
-            if (filter.contains("term")) {
-                require(!filter.contains("value") && !filter.contains("from") &&
-                            !filter.contains("to"),
-                        "Cannot combine term with value/range");
-                require(f.self(), "term filtering requires index_field=true");
-                auto term = str(filter, "term");
-                valid_literal_term(term);
-                condition = Xapian::Query(
-                    f.primary() ? key_term(term) : prefix(f.vno) + Xapian::Unicode::tolower(term));
-            } else {
-                require(f.sortable, "Value filtering requires sortable=true: " + f.name);
-                auto encode = [&](const json &value) {
-                    auto checked = encode_fields(json{{f.name, value}}, schema);
-                    require(checked.contains(std::to_string(f.vno)),
-                            "Filter value must not be null");
-                    return value_encoding(f, value);
-                };
-                if (filter.contains("value")) {
-                    require(!filter.contains("from") && !filter.contains("to"),
-                            "Cannot combine value and range");
-                    auto value = encode(filter["value"]);
-                    condition = Xapian::Query(Xapian::Query::OP_VALUE_RANGE, f.vno, value, value);
-                } else {
-                    require(filter.contains("from") || filter.contains("to"),
-                            "Filter requires term, value or range");
-                    if (filter.contains("from") && filter.contains("to"))
-                        condition = Xapian::Query(Xapian::Query::OP_VALUE_RANGE, f.vno,
-                                                  encode(filter["from"]), encode(filter["to"]));
-                    else if (filter.contains("from"))
-                        condition = Xapian::Query(Xapian::Query::OP_VALUE_GE, f.vno,
-                                                  encode(filter["from"]));
-                    else
-                        condition =
-                            Xapian::Query(Xapian::Query::OP_VALUE_LE, f.vno, encode(filter["to"]));
-                }
-                condition = Xapian::Query(Xapian::Query::OP_AND, condition,
-                                          Xapian::Query(presence_term(f.vno)));
-            }
-            query = Xapian::Query(Xapian::Query::OP_FILTER, query, condition);
-        }
-    }
+        snippets = std::make_unique<Snippets>(result_options["snippets"], *plan, query, qp);
     std::unique_ptr<FacetCollector> facets;
     if (result_options.contains("facets"))
         facets = std::make_unique<FacetCollector>(result_options["facets"], *plan);
@@ -1002,8 +952,7 @@ json search(const fs::path &root, const std::string &project, const json &schema
         }
     }
     auto diagnostics = [&] {
-        auto result =
-            query_diagnostics(text_query, *plan, options, body.value("filters", json::array()));
+        auto result = query_diagnostics(query, *plan, options);
         result["description"] = query.get_description();
         return result;
     };
@@ -1064,7 +1013,8 @@ json search(const fs::path &root, const std::string &project, const json &schema
             throw Error(413, "result_too_large", "Result exceeds 4 MiB; reduce limit");
         hits.push_back(std::move(hit));
     }
-    if (log_text && limit > 0 && offset == 0 && !hits.empty() && requested.log_input()) {
+    if (log_text && limit > 0 && offset == 0 && !hits.empty() && body.contains("query") &&
+        !body["query"].empty()) {
         try {
             // Reparse without synonym expansion or custom-field markers in the unfielded
             // input. Field-scoped branches get a reserved prefix and are excluded below.
@@ -1096,18 +1046,16 @@ json search(const fs::path &root, const std::string &project, const json &schema
                 }
             };
             std::string normalized;
-            for (const auto &text : requested.logging_inputs()) {
-                words.clear();
-                const auto clean_input = prepare_query(text, *plan, false);
-                visit(logger.parse_query(clean_input.text, Xapian::QueryParser::FLAG_DEFAULT));
-                std::stable_sort(words.begin(), words.end(),
-                                 [](const auto &a, const auto &b) { return a.first < b.first; });
-                words.erase(std::unique(words.begin(), words.end()), words.end());
-                for (const auto &word : words) {
-                    if (!normalized.empty())
-                        normalized += ' ';
-                    normalized += word.second;
-                }
+            const auto &text = body.at("query").get_ref<const std::string &>();
+            const auto clean_input = prepare_query(text, *plan, false);
+            visit(logger.parse_query(clean_input.text, Xapian::QueryParser::FLAG_DEFAULT));
+            std::stable_sort(words.begin(), words.end(),
+                             [](const auto &a, const auto &b) { return a.first < b.first; });
+            words.erase(std::unique(words.begin(), words.end()), words.end());
+            for (const auto &word : words) {
+                if (!normalized.empty())
+                    normalized += ' ';
+                normalized += word.second;
             }
             if (!normalized.empty() && normalized.size() <= 180)
                 *log_text = std::move(normalized);

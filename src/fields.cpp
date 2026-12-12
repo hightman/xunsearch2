@@ -42,6 +42,7 @@ unsigned parameter(const std::string &text) {
     require(result >= 1 && result <= 4096, "Tokenizer parameter must be 1..4096");
     return result;
 }
+} // namespace
 void validate_value(const Field &field, const json &value) {
     if (value.is_null())
         return;
@@ -60,7 +61,6 @@ void validate_value(const Field &field, const json &value) {
             tokenize(field.tokenizer, text);
     }
 }
-} // namespace
 void valid_field_name(const std::string &name) {
     valid_name(name);
     require(name.front() != '_', "Business field names must not begin with _");

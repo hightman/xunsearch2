@@ -534,7 +534,6 @@
                             "field": "title"
                           }
                         ],
-                        "filters": [],
                         "truncated": false
                       },
                       "elapsed_ms": 0.42
@@ -584,7 +583,6 @@
                             "field": "title"
                           }
                         ],
-                        "filters": [],
                         "truncated": false
                       },
                       "elapsed_ms": 0.18
@@ -657,29 +655,32 @@
                   "summary": "词项过滤 + 数值范围排序",
                   "value": {
                     "query": "",
-                    "filters": [
+                    "sort": {
+                      "field": "price",
+                      "order": "asc"
+                    },
+                    "extras": [
                       {
+                        "op": "filter",
                         "field": "category",
                         "term": "travel"
                       },
                       {
+                        "op": "filter",
                         "field": "price",
                         "from": 5000,
                         "to": 15000
                       }
-                    ],
-                    "sort": {
-                      "field": "price",
-                      "order": "asc"
-                    }
+                    ]
                   }
                 },
                 "date": {
                   "summary": "日期码点前缀 + 字符串范围",
                   "value": {
                     "query": "published:2026",
-                    "filters": [
+                    "extras": [
                       {
+                        "op": "filter",
                         "field": "published",
                         "from": "20260101",
                         "to": "20261231"
@@ -703,6 +704,24 @@
                   "value": {
                     "query": "title:alpha",
                     "diagnostics": 2
+                  }
+                },
+                "extras": {
+                  "summary": "分类多选并给标题词加分",
+                  "value": {
+                    "query": "南京",
+                    "extras": [
+                      {
+                        "op": "filter",
+                        "query": "category:travel OR category:news"
+                      },
+                      {
+                        "op": "maybe",
+                        "field": "title",
+                        "term": "大桥",
+                        "weight": 3
+                      }
+                    ]
                   }
                 }
               }
@@ -2896,56 +2915,6 @@
           }
         ]
       },
-      "Filter": {
-        "type": "object",
-        "properties": {
-          "field": {
-            "type": "string"
-          },
-          "value": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "number"
-              }
-            ],
-            "description": "要求 sortable=true，类型跟随字段；字符串按原值字节序，numeric 按 double。from/to 包含边界。"
-          },
-          "from": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "number"
-              }
-            ],
-            "description": "要求 sortable=true，类型跟随字段；字符串按原值字节序，numeric 按 double。from/to 包含边界。"
-          },
-          "to": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "number"
-              }
-            ],
-            "description": "要求 sortable=true，类型跟随字段；字符串按原值字节序，numeric 按 double。from/to 包含边界。"
-          },
-          "term": {
-            "type": "string",
-            "description": "已确定的单个词项，不再分词，要求 index_field=true。id 精确区分大小写，其他词项统一 Unicode 小写。"
-          }
-        },
-        "required": [
-          "field"
-        ],
-        "additionalProperties": false,
-        "description": "每项选择 term、value 或 from/to 之一，不得混用；条件间 AND，不贡献评分。缺失字段不匹配。"
-      },
       "Search": {
         "type": "object",
         "properties": {
@@ -2963,13 +2932,6 @@
             "minimum": 0,
             "maximum": 10000,
             "default": 0
-          },
-          "filters": {
-            "type": "array",
-            "maxItems": 32,
-            "items": {
-              "$ref": "#/components/schemas/Filter"
-            }
           },
           "sort": {
             "oneOf": [
@@ -2990,7 +2952,7 @@
           "synonyms": {
             "type": "boolean",
             "default": true,
-            "description": "普通与字段查询默认使用全局同义词；false 关闭本次全部同义词扩展，包括 ~。主键和 filters 始终精确匹配。"
+            "description": "普通与字段查询默认使用全局同义词；false 关闭本次全部同义词扩展，包括 ~。主键和 extras 中的 term、值与范围 始终精确匹配。"
           },
           "synonym_weight": {
             "type": "number",
@@ -3041,14 +3003,6 @@
           "snippets": {
             "$ref": "#/components/schemas/SnippetOptions"
           },
-          "boost": {
-            "type": "array",
-            "maxItems": 16,
-            "items": {
-              "$ref": "#/components/schemas/SearchQuery"
-            },
-            "description": "逐项按 and_maybe 为主 query 加分，不扩大匹配集合；不进入用户搜索日志。无 sort 或 sort_mode=relevance 时加分优先影响排序。"
-          },
           "weighting": {
             "type": "string",
             "enum": [
@@ -3062,6 +3016,14 @@
           },
           "cutoff": {
             "$ref": "#/components/schemas/Cutoff"
+          },
+          "extras": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "$ref": "#/components/schemas/Extra"
+            },
+            "description": "按顺序执行 and/or，再应用全部 filter，最后应用 maybe。主查询为空时从首条 and/or 开始，若也没有 and/or 则从全部文档开始。仅顶层 query 用于搜索日志。[组合示例](/docs/#query-composition)"
           }
         },
         "required": [],
@@ -4251,24 +4213,17 @@
               "$ref": "#/components/schemas/QueryTerm"
             }
           },
-          "filters": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Filter"
-            }
-          },
           "truncated": {
             "type": "boolean",
             "description": "仅表示 expression 或 terms 达到诊断预算，不代表 description 被截断。"
           }
         },
-        "description": "diagnostics=1 或 2 时返回；description 包含最终 filters/boost，expression/terms 为外层 filters 合并前的查询。响应最多 4 MiB。",
+        "description": "diagnostics=1 或 2 时返回。description、expression 和 terms 都基于包含 extras 的最终查询。响应最多 4 MiB。",
         "required": [
           "default_op",
           "description",
           "expression",
           "terms",
-          "filters",
           "truncated"
         ]
       },
@@ -4541,133 +4496,9 @@
           }
         }
       },
-      "QueryExpression": {
-        "oneOf": [
-          {
-            "type": "object",
-            "properties": {
-              "query": {
-                "type": "string",
-                "maxLength": 4096,
-                "description": "普通查询字符串，最多 4096 UTF-8 字节。"
-              },
-              "weight": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 1000,
-                "default": 1,
-                "description": "本次子查询评分倍率；0 保留匹配但去除评分。嵌套路径相乘最多 1000000，不改变字段固定 weight。"
-              }
-            },
-            "required": [
-              "query"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "op": {
-                "type": "string",
-                "enum": [
-                  "and",
-                  "or",
-                  "xor"
-                ]
-              },
-              "args": {
-                "type": "array",
-                "minItems": 1,
-                "maxItems": 32,
-                "items": {
-                  "$ref": "#/components/schemas/SearchQuery"
-                }
-              },
-              "weight": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 1000,
-                "default": 1,
-                "description": "本次子查询评分倍率；0 保留匹配但去除评分。嵌套路径相乘最多 1000000，不改变字段固定 weight。"
-              }
-            },
-            "required": [
-              "op",
-              "args"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "op": {
-                "type": "string",
-                "enum": [
-                  "and_not",
-                  "and_maybe",
-                  "filter"
-                ]
-              },
-              "args": {
-                "type": "array",
-                "minItems": 2,
-                "maxItems": 2,
-                "items": {
-                  "$ref": "#/components/schemas/SearchQuery"
-                }
-              },
-              "weight": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 1000,
-                "default": 1,
-                "description": "本次子查询评分倍率；0 保留匹配但去除评分。嵌套路径相乘最多 1000000，不改变字段固定 weight。"
-              }
-            },
-            "required": [
-              "op",
-              "args"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "op": {
-                "type": "string",
-                "enum": [
-                  "all",
-                  "none"
-                ]
-              },
-              "weight": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 1000,
-                "default": 1,
-                "description": "本次子查询评分倍率；0 保留匹配但去除评分。嵌套路径相乘最多 1000000，不改变字段固定 weight。"
-              }
-            },
-            "required": [
-              "op"
-            ],
-            "additionalProperties": false
-          }
-        ],
-        "description": "布尔组合；xor 匹配奇数个分支，and_maybe 右侧仅加分，filter 右侧不评分。all/none 不接受 args；范围使用 filters。[组合语法](/docs/#query-composition)。"
-      },
       "SearchQuery": {
-        "oneOf": [
-          {
-            "type": "string",
-            "maxLength": 4096
-          },
-          {
-            "$ref": "#/components/schemas/QueryExpression"
-          }
-        ],
-        "default": "",
-        "description": "字符串或表达式；空字符串/all 匹配全部，none 不匹配。query+boost 最多 128 节点、16 层、16384 UTF-8 字节；单串最多 4096 字节。超限返回 413/query_budget_exceeded。"
+        "type": "string",
+        "description": "省略或留空时由 extras 决定匹配范围。每段 query 最多 4096 UTF-8 字节，合计超过 16384 字节返回 413/query_budget_exceeded。"
       },
       "Cutoff": {
         "type": "object",
@@ -5643,6 +5474,120 @@
           }
         },
         "description": "master 会话累计，含失败尝试；worker 替换不清零。阶段次数及并行范围不同，不能直接相加或相减 P95。"
+      },
+      "Extra": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "每项只执行一种条件，优先级为 query、filter 范围、filter 等值、term。较低优先级属性忽略。范围和等值必须指定 field，其他 op 忽略 from/to/value。",
+        "properties": {
+          "op": {
+            "type": "string",
+            "enum": [
+              "and",
+              "or",
+              "filter",
+              "maybe"
+            ],
+            "default": "and",
+            "description": "and 取交集，or 取并集，filter 只限制匹配，maybe 只参与评分。"
+          },
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "description": "与主查询共用解析规则。提供后忽略 field、term、value、from、to。"
+          },
+          "field": {
+            "type": "string",
+            "description": "term 省略字段时查混合索引。"
+          },
+          "term": {
+            "type": "string",
+            "minLength": 1,
+            "description": "单个词项，最多 180 UTF-8 字节，不分词、不扩展同义词。指定字段要求 index_field=true。主键区分大小写，其余统一小写。"
+          },
+          "weight": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1000,
+            "default": 1,
+            "description": "评分倍率，filter 忽略。"
+          },
+          "value": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "description": "要求 sortable=true，类型跟随字段；字符串按原值字节序，numeric 按 double。from/to 包含边界。"
+          },
+          "from": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "description": "要求 sortable=true，类型跟随字段；字符串按原值字节序，numeric 按 double。from/to 包含边界。"
+          },
+          "to": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "description": "要求 sortable=true，类型跟随字段；字符串按原值字节序，numeric 按 double。from/to 包含边界。"
+          }
+        },
+        "anyOf": [
+          {
+            "required": [
+              "query"
+            ]
+          },
+          {
+            "required": [
+              "term"
+            ]
+          },
+          {
+            "required": [
+              "op",
+              "field"
+            ],
+            "properties": {
+              "op": {
+                "enum": [
+                  "filter"
+                ]
+              }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "from"
+                ]
+              },
+              {
+                "required": [
+                  "to"
+                ]
+              },
+              {
+                "required": [
+                  "value"
+                ]
+              }
+            ]
+          }
+        ]
       }
     }
   },

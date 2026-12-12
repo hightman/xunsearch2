@@ -222,7 +222,7 @@ TMPDIR=/work/tmp-ext4 python3 tests/stability.py ./xunsearch2 \
 ## 查询描述与搜索命中元信息
 
 - 普通构建通过 197 项完整 HTTP 回归及 7 项原生/资源检查；停机备份 7 项和生命周期 6 项复核通过。ASan/UBSan 通过 7 项原生/资源检查和 10 项 QueryFeatures 专项。
-- diagnostics=1 时 description 直接调用最终 Query.get_description()，包含外层 filters 与 boost；expression/terms 保持合并外层 filters 前的业务字段名结构。验证原始字段前缀、主键大小写、位置窗口变化、数值范围和加分分支，未开启时不返回 diagnostics。
+- diagnostics=1 时 description 直接调用最终 Query.get_description()，包含 extras，expression/terms 根据最终查询还原业务字段名。验证原始字段前缀、主键大小写、位置窗口变化、数值范围和加分分支，未开启时不返回 diagnostics。
 - hits 返回 fields、weight、percent、rank，不输出外层业务 id 或内部 docid；主键从 fields 中按实际项目名称读取。覆盖默认 id、自定义 sku/key 及 VNO 255 字段场景。
 - percent 与 match.percent 相同；bool 评分时 weight=0、percent=100。rank 从 1 开始并包含 offset，覆盖字段排序、分页和折叠；limit=0 时 hits 为空。
 - 手册及 Swagger 明确 diagnostics 是搜索请求体顶层的 0/1/2 模式参数，并提供请求/响应示例。limit=0 仍执行匹配计数，不作为仅解析接口描述。
@@ -232,7 +232,7 @@ TMPDIR=/work/tmp-ext4 python3 tests/stability.py ./xunsearch2 \
 普通构建通过 7 项原生/资源检查，以及 QueryParsing、QueryFeatures、QueryScoring、ResultFeatures、Facets 共 35 项相关 HTTP 回归；ASan/UBSan 通过 7 项原生/资源检查和 15 项查询/分类专项。此前完整 HTTP 基线 197 项结果见上一节，本次未将定向复核称为完整回归。
 
 - diagnostics 严格接受整数 0/1/2，默认 0；0 正常搜索，1 搜索并返回诊断，2 仅诊断。布尔值、字符串、浮点值及越界值均拒绝。仅诊断响应顶层只有 diagnostics 与 elapsed_ms，结果选项即使值不合法也忽略，查询条件仍正常校验。
-- 仅诊断与普通搜索使用相同查询构建、同义词、默认逻辑、filters、boost 和位置检查，返回相同的原生描述与运算树；在构造 Enquire 和调用 get_mset 之前返回。
+- 仅诊断与普通搜索使用相同查询构建、同义词、默认逻辑、extras 和位置检查，返回相同的原生描述与运算树；在构造 Enquire 和调用 get_mset 之前返回。
 - 万级高基数 facets 普通模式触发上限错误，同请求的仅诊断模式成功且不做统计。解析调用不产生热搜计数，正常查询计数仍可生效。
 - elapsed_ms 在两种模式下均位于顶层，为非负毫秒数；计时覆盖引擎处理，排除 HTTP 接收/鉴权、线程池排队、最终响应序列化及网络传输。
 
@@ -309,7 +309,7 @@ TMPDIR=/work/tmp-ext4 python3 tests/stability.py ./xunsearch2 \
 ## 搜索日志与热门搜索
 
 - QueryParser 解析后的无字段主词规范化：空白、分隔符、引号、负条件、字段及子表达式、中文主词和同义词扩展排除。
-- 只记录实际有命中的首页；纯计数、翻页、零命中、空查询、仅字段/filters 不记录，热搜与诊断不递归计数。
+- 只记录实际有命中的首页；纯计数、翻页、零命中、空查询、仅字段/extras 不记录，热搜与诊断不递归计数。
 - 并发搜索次数聚合、同 worker 多项目轮转；IPC 批次去重、项目实例隔离、业务 reset 保留日志、优雅停机后恢复。
 - 原生计数与检查点提交后、SQL 确认前的中断重放；累计不重复，队列按检查点回收。
 - 逐日 30 天边界及缩短配置后的无流量清理，累计保留、本周与上周独立；UTC/local、ISO 跨年周、闰日和夏令时日历运算。
@@ -337,7 +337,7 @@ TMPDIR=/work/tmp-ext4 python3 tests/stability.py ./xunsearch2 \
 - Release 与 ASan/UBSan 各通过 12 项摘要专项、6 项原生检查；另有 Release 27 项与 ASan/UBSan 4 项相关回归，覆盖分词、词典、地理排序、查询增强及组合行为。
 - 原文连续子串、UTF-8 字节及 Unicode 码点坐标；中文、英文大小写、撇号、重音字母、emoji、原有 HTML 及与内部标记同名的原文均保持精确。
 - default/full/split/xlen/xstep/none、字段前缀 P 与 PP、主键大小写及小写后会扩长的 Unicode ID；分隔符内同名字符不产生伪范围，默认分词长词限制不会借用其他字段的整体词项。
-- 同义词和字段作用域、排除负条件及 filters；无位置索引和零权重仍能从原值定位。待生效词典不改变旧查询，在线 rebuild 发布后摘要同步切换。
+- 同义词和字段作用域、排除负条件及 filter 分支；无位置索引和零权重仍能从原值定位。待生效词典不改变旧查询，在线 rebuild 发布后摘要同步切换。
 - 缺失/null/空原文、补充词无对应原文、长度裁剪及重叠范围；超过 512 段明确截断，源文/查询词/响应预算分别拒绝，失败搜索不记入成功日志。
 - 与地理排序、折叠、Facets、诊断及命中信息组合时，既有结果与评分不变；32 个混合并发请求的字段、范围和长度相互隔离。
 
@@ -362,7 +362,7 @@ TMPDIR=/work/tmp-ext4 python3 tests/stability.py ./xunsearch2 \
 
 - Release 与 ASan/UBSan 各覆盖 16 项相关 HTTP 场景，其中 8 项分类统计测试；包括折叠、过滤、数字原值和日志采集的组合回归。
 - 精确统计、多字段、分类数量限制、字符串空值/缺失、numeric 值及全量/部分计数标记；默认 10000 篇预算在 10001 篇匹配上明确返回部分统计。
-- query/filters 生效后、折叠/分页之前聚合；联合 db/db_a 后更新删除同步，纯分类计数不写搜索日志。
+- query/extras 生效后、折叠/分页之前聚合；联合 db/db_a 后更新删除同步，纯分类计数不写搜索日志。
 - 超过 10000 个不同值、8 MiB 分类值、4 MiB 返回限制时明确拒绝；缩小预算、查询或返回数量后服务可继续处理。
 - 8 个并发客户端混合发起 32 次精确/预算请求，确认字段、计数和状态相互隔离。
 - OpenAPI、手册 Swagger 链接与本地样例已核对；没有把统计预算当作查询硬超时。
