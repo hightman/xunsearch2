@@ -2811,7 +2811,7 @@ class Facets(unittest.TestCase):
         auto = self.query(facets={'mode': 'auto', 'fields': ['tags', 'price'], 'exact': True})
         self.assertEqual(auto['facets']['fields']['price']['items'], [{'value': 1, 'count': 1}])
         self.assertEqual(auto['facets']['fields']['price']['missing'], 3)
-        stats = self.query({'field': 'tags', 'term': 'phone'}, limit=0,
+        stats = self.query('tags:phone', limit=0,
                            facets={'mode': 'terms', 'fields': ['tags'], 'budget': 1})['facets']
         self.assertEqual(stats['checked'], 1)
         self.assertFalse(stats['exact'])

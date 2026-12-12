@@ -640,6 +640,19 @@
                     "limit": 10
                   }
                 },
+                "termFacets": {
+                  "summary": "按分类字段的索引词统计文档数",
+                  "value": {
+                    "limit": 0,
+                    "facets": {
+                      "fields": [
+                        "category"
+                      ],
+                      "mode": "terms",
+                      "exact": true
+                    }
+                  }
+                },
                 "terms": {
                   "summary": "词项过滤 + 数值范围排序",
                   "value": {
