@@ -6,12 +6,14 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
-from version import development, select
+from urllib.request import urlopen
+from version import development, parse, select
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -32,9 +34,39 @@ def extract_source(exported, work):
         archive.extractall(work, **({'filter': 'data'} if hasattr(tarfile, 'data_filter') else {}))
 
 
-def publish(target, following, tag, assets, notes):
+def release_dockerfile(template):
+    pins = {}
+    for key, repo in [('SCWS2', 'scws2'), ('XAPIAN', 'xapian-scws2')]:
+        with urlopen(f'https://api.github.com/repos/hightman/{repo}/releases/latest', timeout=30) as response:
+            info = json.load(response)
+        version = info.get('tag_name', '').removeprefix('v')
+        upstream = parse(version)
+        if info['tag_name'] != 'v' + version or (key == 'SCWS2' and upstream[2] % 2):
+            raise ValueError(f'Unexpected {repo} release tag: {info["tag_name"]}')
+        current = re.findall(rf'^ARG {key}_VERSION=(.*)$', template, re.M)
+        if len(current) != 1:
+            raise ValueError(f'Expected exactly one Dockerfile ARG {key}_VERSION')
+        if upstream <= parse(current[0]):
+            continue
+        print(f'Dockerfile: {repo} {current[0]} -> {version}', flush=True)
+        name = f'{repo}-{version}.tar.gz'
+        digest = next((asset.get('digest') for asset in info.get('assets', [])
+                       if asset.get('name') == name), None)
+        if not re.fullmatch(r'sha256:[a-fA-F0-9]{64}', digest or ''):
+            raise ValueError(f'Missing source archive or SHA-256: {name}')
+        pins[key + '_VERSION'] = version
+        pins[key + '_SHA256'] = digest.split(':')[1]
+    for key, value in pins.items():
+        template, count = re.subn(rf'^ARG {key}=.*$', f'ARG {key}={value}', template, flags=re.M)
+        if count != 1:
+            raise ValueError(f'Expected exactly one Dockerfile ARG {key}')
+    return template
+
+
+def publish(target, following, tag, assets, notes, dockerfile):
     (ROOT / 'VERSION').write_text(target + '\n')
-    run('git', 'add', 'VERSION')
+    (ROOT / 'Dockerfile').write_text(dockerfile)
+    run('git', 'add', 'VERSION', 'Dockerfile')
     run('git', 'commit', '-m', 'Release ' + target)
     run('git', 'tag', '-a', tag, '-m', 'xunsearch2 ' + target)
     run('git', 'push', '--atomic', 'origin', 'main', 'refs/tags/' + tag)
@@ -92,6 +124,8 @@ def main():
         exported = subprocess.check_output(['git', 'archive', '--format=tar', 'HEAD'], cwd=ROOT)
         extract_source(exported, work)
         (work / 'VERSION').write_text(target + '\n')
+        dockerfile = release_dockerfile((work / 'Dockerfile').read_text())
+        (work / 'Dockerfile').write_text(dockerfile)
         run('sh', 'bootstrap', cwd=work)
         build = work / 'build'; build.mkdir()
         run(work / 'configure', '--prefix=' + str(work / 'installed'),
@@ -117,7 +151,7 @@ def main():
                                                 'xapian_config': str(config)}, indent=2) + '\n')
     print('Verified assets: ' + str(output), flush=True)
     if args.publish:
-        publish(target, following, tag, [asset, checksums], notes)
+        publish(target, following, tag, [asset, checksums], notes, dockerfile)
     else:
         print('Preparation only: no commits, tags, pushes or GitHub Release were created.')
 

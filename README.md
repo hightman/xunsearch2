@@ -2,7 +2,7 @@
 
 > **实验性项目：xunsearch2 尚未最终稳定，目前仅建议用于开发、测试和评估，不建议用于生产环境。**
 
-面向内网的 HTTP 全文检索服务，基于 xapian-scws2 和 libevent2。通过 REST API 创建搜索项目、定义字段、提交文档并执行检索，使用手册和 Swagger UI 随服务提供。
+面向内网的 HTTP 全文检索服务，基于 [xapian-scws2](https://github.com/hightman/xapian-scws2) 和 libevent2。通过 REST API 创建搜索项目、定义字段、提交文档并执行检索，使用手册和 Swagger UI 随服务提供。
 
 ## 能做什么
 
@@ -116,6 +116,8 @@ xunsearch2ctl -c /path/to/instance.conf start
 ```
 
 脚本要求干净工作区，使用临时源码副本完成原生、启动、HTTP、控制脚本、运行诊断、生命周期和备份验证，再检查发布包在屏蔽 Python/Autotools 生成命令后可构建安装。输出源码包、`SHA256SUMS` 和由 [RELEASE.md](RELEASE.md) 渲染的发布说明；发布前更新该说明。
+
+准备源码包时，脚本通过 GitHub API 检查 scws2 和 xapian-scws2 的最新正式版。仅当上游版本更高时，才同步更新 Dockerfile 中对应的版本和源码 SHA-256。新版缺少源码附件或有效摘要时停止发包。源码包和正式提交使用同一份 Dockerfile，xunsearch2 默认保持 `latest`。
 
 只有 `--publish` 会创建正式版本提交和 `vX.Y.Z` 标签，推送 main/tag 并上传资产到 [GitHub Releases](https://github.com/hightman/xunsearch2/releases)，成功后提交下一奇数开发版本。需要已登录的 GitHub CLI `gh` 和仓库推送权限。网络失败保留已有标签和资产，先检查远端状态补齐失败步骤，不强制覆盖或移动已发布标签。
 

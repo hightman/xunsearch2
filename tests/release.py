@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Release selection and publication are validated without external writes."""
-import importlib.util
+import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -44,6 +45,27 @@ class Versions(unittest.TestCase):
                 with self.subTest(name=name), self.assertRaises(ValueError):
                     release.extract_source(archive(name), work)
 
+    template = ('ARG XUNSEARCH2_VERSION=latest\nARG XUNSEARCH2_SHA256=\n'
+                'ARG SCWS2_VERSION=0.1.4\nARG SCWS2_SHA256=old\n'
+                'ARG XAPIAN_VERSION=2.1.0\nARG XAPIAN_SHA256=old\n')
+
+    def dockerfile(self, digest='a' * 64, scws='0.2.0', xapian='2.2.0'):
+        def response(repo, version):
+            return io.BytesIO(json.dumps({'tag_name': 'v' + version, 'assets': [
+                {'name': f'{repo}-{version}.tar.gz', 'digest': 'sha256:' + digest}]}).encode())
+        with mock.patch.object(release, 'urlopen', side_effect=[
+                response('scws2', scws), response('xapian-scws2', xapian)]):
+            return release.release_dockerfile(self.template)
+
+    def test_only_newer_dependencies_change(self):
+        self.assertEqual(self.dockerfile(scws='0.1.4', xapian='2.0.9'), self.template)
+        self.assertEqual(self.dockerfile(scws='0.1.10', xapian='2.1.0'),
+                         self.template.replace('0.1.4', '0.1.10').replace('SCWS2_SHA256=old', 'SCWS2_SHA256=' + 'a' * 64))
+
+    def test_dependency_pins_require_digest(self):
+        with self.assertRaisesRegex(ValueError, 'SHA-256'):
+            self.dockerfile('bad')
+
     def test_publication_tags_even_commit_and_advances_main(self):
         with tempfile.TemporaryDirectory(prefix='xs2-publish-', dir='/tmp') as temp:
             root = Path(temp); repo = root / 'repo'; repo.mkdir()
@@ -66,10 +88,17 @@ class Versions(unittest.TestCase):
             asset = root / 'xunsearch2-0.1.2.tar.gz'; asset.write_bytes(b'fixture')
             checksums = root / 'SHA256SUMS'; checksums.write_text('fixture')
             notes = root / 'RELEASE.md'; notes.write_text('fixture')
+            dockerfile = self.dockerfile()
             with mock.patch.object(release, 'ROOT', repo), mock.patch.dict(os.environ,
                     {'PATH': str(binary) + os.pathsep + os.environ['PATH'], 'XS2_TEST_GH_LOG': str(log)}):
-                release.publish('0.1.2', '0.1.3', 'v0.1.2', [asset, checksums], notes)
+                release.publish('0.1.2', '0.1.3', 'v0.1.2', [asset, checksums], notes, dockerfile)
             self.assertEqual(git('show', 'v0.1.2:VERSION'), '0.1.2')
+            self.assertEqual(git('show', 'v0.1.2:Dockerfile'), dockerfile.strip())
+            self.assertEqual((repo / 'Dockerfile').read_text(), dockerfile)
+            for key, value in [('XUNSEARCH2', 'latest'), ('SCWS2', '0.2.0'), ('XAPIAN', '2.2.0')]:
+                self.assertIn(f'ARG {key}_VERSION={value}\n', dockerfile)
+                if key != 'XUNSEARCH2':
+                    self.assertIn(f'ARG {key}_SHA256=' + 'a' * 64, dockerfile)
             self.assertEqual(git('cat-file', '-t', 'v0.1.2'), 'tag')
             self.assertEqual((repo / 'VERSION').read_text(), '0.1.3\n')
             self.assertEqual(git('rev-parse', 'HEAD'), git('rev-parse', 'refs/heads/main', cwd=remote))
