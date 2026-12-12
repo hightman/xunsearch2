@@ -81,7 +81,7 @@ EXTRA_DIST = Dockerfile .dockerignore docker/build.sh docker/entrypoint.sh tests
   third_party/pinyin/phrase-pinyin-data.LICENSE \
   third_party/nlohmann/json.hpp third_party/nlohmann/LICENSE.MIT \
   third_party/swagger-ui/LICENSE third_party/swagger-ui/NOTICE \
-  third_party/swagger-ui/swagger-ui-bundle.js.LICENSE.txt docs/validation.md docs/design-discussion.md \
+  third_party/swagger-ui/swagger-ui-bundle.js.LICENSE.txt docs/validation.md docs/design-discussion.md docs/write-profile-2026-12-12.json \
   docs/capacity-2026-12-07.json docs/enospc-2026-12-07.json \
   docs/capacity-32-macos-2026-12-08.json docs/write-profile-macos-2026-12-08.json \
   docs/linux-2026-12-08.json docs/capacity-32-linux-2026-12-08.json docs/write-profile-linux-2026-12-08.json \

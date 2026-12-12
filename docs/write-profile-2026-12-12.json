@@ -1,0 +1,638 @@
+{
+  "date": "2026-12-12",
+  "source": "a00b92f",
+  "baseline": "a4c42f1",
+  "workload": "tests/stability.py, 1000 seed documents per project, hot project share 0.8, 4 importers, 2 workers",
+  "macos": {
+    "baseline_4": {
+      "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "binary_sha256": "82da5f97dd70802f4d59559405ca45d8c39e8340c81bb8db6e9b3225edeb1e45",
+      "projects": 4,
+      "concurrency": 16,
+      "archive_documents": 0,
+      "seconds": 30.043,
+      "requests": 44526,
+      "requests_per_second": 1482.07,
+      "statuses": {
+        "200": 35622,
+        "202": 8904
+      },
+      "rejection_codes": {},
+      "latency_ms": {
+        "200": {
+          "p50": 1.482,
+          "p95": 3.279,
+          "p99": 5.086,
+          "max": 24.578
+        },
+        "202": {
+          "p50": 48.425,
+          "p95": 78.574,
+          "p99": 93.718,
+          "max": 134.15
+        }
+      },
+      "coordinator_http_count": 8904,
+      "coordinator_http_mean_ms": 3.3075,
+      "metadata_open_count": 44520,
+      "transaction_commit_mean_ms": 0.9152,
+      "max_pending_age_ms": 3189,
+      "archive_count": 0,
+      "process_events": {
+        "coordinator_restarts": 1,
+        "forced_worker_kills": 0,
+        "restart_failures": 0,
+        "worker_restarts": 0,
+        "worker_retirements": 0
+      },
+      "confirmed_operations": 8921,
+      "validated_documents": 8118,
+      "all_original_fields_equal": true,
+      "accepted_writes_drained": true,
+      "coordinator_crash_accepted_write_recovered": true
+    },
+    "optimized_4": {
+      "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "binary_sha256": "6df8ec94b4760118def014ca7220783a262c8905be7193fed7c77b15b7edf2c1",
+      "projects": 4,
+      "concurrency": 16,
+      "archive_documents": 0,
+      "seconds": 30.004,
+      "requests": 127971,
+      "requests_per_second": 4265.18,
+      "statuses": {
+        "200": 102383,
+        "202": 25588
+      },
+      "rejection_codes": {},
+      "latency_ms": {
+        "200": {
+          "p50": 3.81,
+          "p95": 5.759,
+          "p99": 6.916,
+          "max": 23.826
+        },
+        "202": {
+          "p50": 2.78,
+          "p95": 4.818,
+          "p99": 6.303,
+          "max": 23.546
+        }
+      },
+      "coordinator_http_count": 25588,
+      "coordinator_http_mean_ms": 0.7672,
+      "metadata_open_count": 25588,
+      "transaction_commit_mean_ms": 0.251,
+      "max_pending_age_ms": 1227,
+      "archive_count": 0,
+      "process_events": {
+        "coordinator_restarts": 1,
+        "forced_worker_kills": 0,
+        "restart_failures": 0,
+        "worker_restarts": 0,
+        "worker_retirements": 0
+      },
+      "confirmed_operations": 25605,
+      "validated_documents": 16419,
+      "all_original_fields_equal": true,
+      "accepted_writes_drained": true,
+      "coordinator_crash_accepted_write_recovered": true
+    },
+    "baseline_32": {
+      "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "binary_sha256": "82da5f97dd70802f4d59559405ca45d8c39e8340c81bb8db6e9b3225edeb1e45",
+      "projects": 32,
+      "concurrency": 16,
+      "archive_documents": 0,
+      "seconds": 30.293,
+      "requests": 8233,
+      "requests_per_second": 271.78,
+      "statuses": {
+        "200": 6656,
+        "202": 1577
+      },
+      "rejection_codes": {},
+      "latency_ms": {
+        "200": {
+          "p50": 1.082,
+          "p95": 5.65,
+          "p99": 8.718,
+          "max": 38.537
+        },
+        "202": {
+          "p50": 282.847,
+          "p95": 487.696,
+          "p99": 590.229,
+          "max": 648.423
+        }
+      },
+      "coordinator_http_count": 1577,
+      "coordinator_http_mean_ms": 18.7526,
+      "metadata_open_count": 52041,
+      "transaction_commit_mean_ms": 1.701,
+      "max_pending_age_ms": 27081,
+      "archive_count": 0,
+      "process_events": {
+        "coordinator_restarts": 1,
+        "forced_worker_kills": 0,
+        "restart_failures": 0,
+        "worker_restarts": 0,
+        "worker_retirements": 0
+      },
+      "confirmed_operations": 1706,
+      "validated_documents": 32697,
+      "all_original_fields_equal": true,
+      "accepted_writes_drained": true,
+      "coordinator_crash_accepted_write_recovered": true
+    },
+    "reuse_only_32": {
+      "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "binary_sha256": "cf33a5f66c51572eb00fbb8391914454811c45be304c96a899b754e6003c1191",
+      "projects": 32,
+      "concurrency": 16,
+      "archive_documents": 0,
+      "seconds": 30.008,
+      "requests": 107060,
+      "requests_per_second": 3567.67,
+      "statuses": {
+        "200": 85693,
+        "202": 14083,
+        "503": 7284
+      },
+      "rejection_codes": {
+        "write_queue_full": 7284
+      },
+      "latency_ms": {
+        "200": {
+          "p50": 2.282,
+          "p95": 3.817,
+          "p99": 4.812,
+          "max": 18.577
+        },
+        "202": {
+          "p50": 15.968,
+          "p95": 23.039,
+          "p99": 26.024,
+          "max": 35.026
+        },
+        "503": {
+          "p50": 9.212,
+          "p95": 16.459,
+          "p99": 19.25,
+          "max": 30.073
+        }
+      },
+      "coordinator_http_count": 21367,
+      "coordinator_http_mean_ms": 1.374,
+      "metadata_open_count": 25630,
+      "transaction_commit_mean_ms": 0.272,
+      "max_pending_age_ms": 32493,
+      "archive_count": 0,
+      "process_events": {
+        "coordinator_restarts": 1,
+        "forced_worker_kills": 0,
+        "restart_failures": 0,
+        "worker_restarts": 0,
+        "worker_retirements": 0
+      },
+      "confirmed_operations": 14212,
+      "validated_documents": 38184,
+      "all_original_fields_equal": true,
+      "accepted_writes_drained": true,
+      "coordinator_crash_accepted_write_recovered": true
+    },
+    "optimized_32": {
+      "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "binary_sha256": "6df8ec94b4760118def014ca7220783a262c8905be7193fed7c77b15b7edf2c1",
+      "projects": 32,
+      "concurrency": 16,
+      "archive_documents": 0,
+      "seconds": 30.015,
+      "requests": 93012,
+      "requests_per_second": 3098.82,
+      "statuses": {
+        "200": 74455,
+        "202": 18557
+      },
+      "rejection_codes": {},
+      "latency_ms": {
+        "200": {
+          "p50": 2.287,
+          "p95": 3.973,
+          "p99": 5.178,
+          "max": 22.517
+        },
+        "202": {
+          "p50": 16.957,
+          "p95": 27.64,
+          "p99": 32.142,
+          "max": 46.385
+        }
+      },
+      "coordinator_http_count": 18557,
+      "coordinator_http_mean_ms": 1.5129,
+      "metadata_open_count": 22263,
+      "transaction_commit_mean_ms": 0.2937,
+      "max_pending_age_ms": 2058,
+      "archive_count": 0,
+      "process_events": {
+        "coordinator_restarts": 1,
+        "forced_worker_kills": 0,
+        "restart_failures": 0,
+        "worker_restarts": 0,
+        "worker_retirements": 0
+      },
+      "confirmed_operations": 18686,
+      "validated_documents": 40194,
+      "all_original_fields_equal": true,
+      "accepted_writes_drained": true,
+      "coordinator_crash_accepted_write_recovered": true
+    },
+    "optimized_archive_32": {
+      "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+      "binary_sha256": "e3eec93c4a1daa734be3f88c521f09af834e219affd0538807ce14bb0cbb6376",
+      "projects": 32,
+      "concurrency": 16,
+      "archive_documents": 2500,
+      "seconds": 30.01,
+      "requests": 91364,
+      "requests_per_second": 3044.49,
+      "statuses": {
+        "200": 73141,
+        "202": 18223
+      },
+      "rejection_codes": {},
+      "latency_ms": {
+        "200": {
+          "p50": 2.705,
+          "p95": 4.856,
+          "p99": 6.37,
+          "max": 23.141
+        },
+        "202": {
+          "p50": 15.15,
+          "p95": 26.073,
+          "p99": 30.452,
+          "max": 44.859
+        }
+      },
+      "coordinator_http_count": 18223,
+      "coordinator_http_mean_ms": 1.5378,
+      "metadata_open_count": 21858,
+      "transaction_commit_mean_ms": 0.2779,
+      "max_pending_age_ms": 2078,
+      "archive_count": 3,
+      "process_events": {
+        "coordinator_restarts": 1,
+        "forced_worker_kills": 0,
+        "restart_failures": 0,
+        "worker_restarts": 0,
+        "worker_retirements": 0
+      },
+      "confirmed_operations": 18352,
+      "validated_documents": 40040,
+      "all_original_fields_equal": true,
+      "accepted_writes_drained": true,
+      "coordinator_crash_accepted_write_recovered": true
+    }
+  },
+  "disk_full": {
+    "macos": {
+      "filesystem": "HFS+ disposable 64 MiB image",
+      "failed_batch_not_acknowledged": true,
+      "accepted_original_restored": true,
+      "queued_delete_preserved": true,
+      "xapian_check_passed": true
+    },
+    "linux": {
+      "filesystem": "Linux tmpfs 64 MiB in disposable Docker container",
+      "failed_batch_not_acknowledged": true,
+      "accepted_original_restored": true,
+      "queued_delete_preserved": true,
+      "xapian_check_passed": true
+    }
+  },
+  "macos_post_2000": [
+    {
+      "documents_per_request": 1,
+      "accept_seconds": 4.44,
+      "applied_seconds": 5.09
+    },
+    {
+      "documents_per_request": 50,
+      "accept_seconds": 0.124,
+      "applied_seconds": 1.076
+    },
+    {
+      "documents_per_request": 1,
+      "accept_seconds": 5.581,
+      "applied_seconds": 7.101
+    },
+    {
+      "documents_per_request": 50,
+      "accept_seconds": 0.155,
+      "applied_seconds": 1.045
+    }
+  ],
+  "linux_ext4": {
+    "platform": "Linux-4.4.0-210-generic-x86_64-with-glibc2.35",
+    "binary_sha256": "bc1b1a3c15894a90141b4254504f6c3eaa4ce7b669c47b223c20706d4c75c509",
+    "projects": 32,
+    "concurrency": 32,
+    "archive_documents": 5000,
+    "seconds": 300.113,
+    "requests": 156915,
+    "requests_per_second": 522.85,
+    "statuses": {
+      "200": 125574,
+      "202": 31340,
+      "503": 1
+    },
+    "rejection_codes": {
+      "server_busy": 1
+    },
+    "latency_ms": {
+      "200": {
+        "p50": 8.487,
+        "p95": 68.946,
+        "p99": 83.533,
+        "max": 184.095
+      },
+      "202": {
+        "p50": 269.35,
+        "p95": 486.581,
+        "p99": 558.28,
+        "max": 690.277
+      },
+      "503": {
+        "p50": 0.957,
+        "p95": 0.957,
+        "p99": 0.957,
+        "max": 0.957
+      }
+    },
+    "coordinator_http_count": 31355,
+    "coordinator_http_mean_ms": 8.1404,
+    "metadata_open_count": 37627,
+    "transaction_commit_mean_ms": 1.9937,
+    "max_pending_age_ms": 1897,
+    "archive_count": 2,
+    "process_events": {
+      "coordinator_restarts": 1,
+      "forced_worker_kills": 0,
+      "restart_failures": 0,
+      "worker_restarts": 0,
+      "worker_retirements": 1
+    },
+    "confirmed_operations": 31469,
+    "validated_documents": 46146,
+    "all_original_fields_equal": true,
+    "accepted_writes_drained": true,
+    "coordinator_crash_accepted_write_recovered": true,
+    "retirement_requested_at_seconds": 7.177,
+    "first_5xx_sample_window_seconds": [
+      7.075,
+      8.33
+    ]
+  },
+  "retirement_recheck": {
+    "source": "627be12",
+    "macos": [
+      {
+        "seconds": 5.006,
+        "concurrency": 32,
+        "statuses": {
+          "200": 15047,
+          "202": 3756,
+          "503": 4
+        },
+        "rejection_codes": {
+          "server_busy": 4
+        },
+        "retirement": {
+          "pid": 28387,
+          "requested_at_seconds": 2.122
+        },
+        "rejection_samples": [
+          {
+            "at_seconds": 2.155,
+            "method": "POST",
+            "code": "server_busy",
+            "message": "Worker is draining; retry later"
+          },
+          {
+            "at_seconds": 2.156,
+            "method": "POST",
+            "code": "server_busy",
+            "message": "Worker is draining; retry later"
+          },
+          {
+            "at_seconds": 2.159,
+            "method": "POST",
+            "code": "server_busy",
+            "message": "Worker is draining; retry later"
+          },
+          {
+            "at_seconds": 2.162,
+            "method": "POST",
+            "code": "server_busy",
+            "message": "Worker is draining; retry later"
+          }
+        ],
+        "accepted_writes_drained": true
+      },
+      {
+        "seconds": 5.006,
+        "concurrency": 32,
+        "statuses": {
+          "200": 14947,
+          "202": 3731,
+          "503": 10
+        },
+        "rejection_codes": {
+          "server_busy": 10
+        },
+        "retirement": {
+          "pid": 28388,
+          "requested_at_seconds": 7.674
+        },
+        "rejection_samples": [
+          {
+            "at_seconds": 7.692,
+            "method": "POST",
+            "code": "server_busy",
+            "message": "Worker is draining; retry later"
+          },
+          {
+            "at_seconds": 7.693,
+            "method": "POST",
+            "code": "server_busy",
+            "message": "Worker is draining; retry later"
+          },
+          {
+            "at_seconds": 7.693,
+            "method": "POST",
+            "code": "server_busy",
+            "message": "Worker is draining; retry later"
+          },
+          {
+            "at_seconds": 7.694,
+            "method": "POST",
+            "code": "server_busy",
+            "message": "Worker is draining; retry later"
+          },
+          {
+            "at_seconds": 7.694,
+            "method": "POST",
+            "code": "server_busy",
+            "message": "Worker is draining; retry later"
+          },
+          {
+            "at_seconds": 7.694,
+            "method": "PUT",
+            "code": "server_busy",
+            "message": "Worker is draining; retry later"
+          },
+          {
+            "at_seconds": 7.695,
+            "method": "POST",
+            "code": "server_busy",
+            "message": "Worker is draining; retry later"
+          },
+          {
+            "at_seconds": 7.695,
+            "method": "POST",
+            "code": "server_busy",
+            "message": "Worker is draining; retry later"
+          }
+        ],
+        "accepted_writes_drained": true
+      }
+    ],
+    "linux": [
+      {
+        "seconds": 8.046,
+        "concurrency": 32,
+        "statuses": {
+          "200": 3909,
+          "202": 972,
+          "503": 1
+        },
+        "rejection_codes": {
+          "server_busy": 1
+        },
+        "retirement": {
+          "pid": 423,
+          "requested_at_seconds": 2.384
+        },
+        "rejection_samples": [
+          {
+            "at_seconds": 2.452,
+            "method": "POST",
+            "code": "server_busy",
+            "message": "Worker is draining; retry later"
+          }
+        ],
+        "accepted_writes_drained": true
+      },
+      {
+        "seconds": 8.07,
+        "concurrency": 32,
+        "statuses": {
+          "200": 4492,
+          "202": 1110,
+          "503": 8
+        },
+        "rejection_codes": {
+          "server_busy": 8
+        },
+        "retirement": {
+          "pid": 431,
+          "requested_at_seconds": 10.952
+        },
+        "rejection_samples": [
+          {
+            "at_seconds": 10.955,
+            "method": "POST",
+            "code": "server_busy",
+            "message": "Worker is draining; retry later"
+          },
+          {
+            "at_seconds": 10.961,
+            "method": "POST",
+            "code": "server_busy",
+            "message": "Worker is draining; retry later"
+          },
+          {
+            "at_seconds": 10.961,
+            "method": "DELETE",
+            "code": "server_busy",
+            "message": "Worker is draining; retry later"
+          },
+          {
+            "at_seconds": 10.964,
+            "method": "POST",
+            "code": "server_busy",
+            "message": "Worker is draining; retry later"
+          },
+          {
+            "at_seconds": 10.964,
+            "method": "POST",
+            "code": "server_busy",
+            "message": "Worker is draining; retry later"
+          },
+          {
+            "at_seconds": 10.968,
+            "method": "POST",
+            "code": "server_busy",
+            "message": "Worker is draining; retry later"
+          },
+          {
+            "at_seconds": 10.969,
+            "method": "PUT",
+            "code": "server_busy",
+            "message": "Worker is draining; retry later"
+          },
+          {
+            "at_seconds": 10.969,
+            "method": "POST",
+            "code": "server_busy",
+            "message": "Worker is draining; retry later"
+          }
+        ],
+        "accepted_writes_drained": true
+      },
+      {
+        "seconds": 8.025,
+        "concurrency": 32,
+        "statuses": {
+          "200": 4477,
+          "202": 1111,
+          "503": 2
+        },
+        "rejection_codes": {
+          "server_busy": 2
+        },
+        "retirement": {
+          "pid": 480,
+          "requested_at_seconds": 19.349
+        },
+        "rejection_samples": [
+          {
+            "at_seconds": 19.37,
+            "method": "POST",
+            "code": "server_busy",
+            "message": "Worker is draining; retry later"
+          },
+          {
+            "at_seconds": 19.371,
+            "method": "POST",
+            "code": "server_busy",
+            "message": "Worker is draining; retry later"
+          }
+        ],
+        "accepted_writes_drained": true
+      }
+    ]
+  }
+}
