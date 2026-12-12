@@ -4352,6 +4352,88 @@ class ImportScheduling(unittest.TestCase):
             time.sleep(.03)
         self.fail('Import did not complete: ' + str(self.state()))
 
+    def importer_command(self, root, nonce):
+        path = Path(self.temp.name) / 'projects/demo/metadata.sqlite3'
+        with closing(sqlite3.connect(f'file:{path}?mode=ro', uri=True)) as db:
+            identity = db.execute("SELECT value FROM metadata WHERE key='instance'").fetchone()[0]
+            epoch = db.execute("SELECT retry_epoch FROM databases WHERE name='db'").fetchone()[0]
+        return [BINARY, '--import', str(root), 'demo', 'db', str(epoch), identity,
+                str(os.getpid()), nonce, 'import', '30', 'local']
+
+    def test_empty_queue_exit_preserves_writes_and_excludes_second_writer(self):
+        self.start('--import-documents', '2', '--import-idle-ms', '60000', '--import-max-wait-ms', '60000')
+        project = Path(self.temp.name) / 'projects/demo'
+        journal = project / 'db.pending'
+        with self.service.metadata(project / 'metadata.sqlite3') as db:
+            def actor():
+                return db.execute("SELECT writer_nonce FROM databases WHERE name='db'").fetchone()[0]
+            # Reproduce an acknowledged checkpoint with a leftover journal. The
+            # importer sees an empty queue and needs the exclusive gate to exit.
+            with (project / 'publish.lock').open('r+b') as gate:
+                fcntl.flock(gate, fcntl.LOCK_SH)
+                previous = actor()
+                layout, applied = db.execute("SELECT layout,applied FROM databases WHERE name='db'").fetchone()
+                journal.write_text(json.dumps({'delta': json.loads(layout)['delta'], 'sequence': applied}))
+                until = time.monotonic() + 10
+                while actor() == previous:
+                    if time.monotonic() >= until:
+                        self.fail('Journal cleanup was not scheduled')
+                    time.sleep(.02)
+                owner = actor()
+                subprocess.run(self.importer_command(self.temp.name, 'f' * 32),
+                               check=True, timeout=5, capture_output=True)
+                self.assertEqual(actor(), owner)
+                first = self.post({'id': 'same', 'title': 'before exit'})
+            with (project / 'db.import.lock').open('r+b') as writer:
+                fcntl.flock(writer, fcntl.LOCK_EX)
+                self.assertFalse(journal.exists())
+                self.assertLess(self.state()['applied'], first)
+                last = self.post({'id': 'same', 'title': 'after exit'})
+            self.wait(last)
+            self.assertNotEqual(actor(), owner)
+        self.assertEqual(self.service.request('GET', self.base + '/documents/same')['fields']['title'], 'after exit')
+
+    def test_crash_between_native_commit_and_ack_with_later_writes(self):
+        self.start('--import-idle-ms', '60000', '--import-max-wait-ms', '60000')
+        self.post([{'id': 'same', 'title': 'old'}, {'id': 'gone', 'title': 'delete me'}])
+        committed = self.service.request('DELETE', self.base + '/documents/gone', expected=202)['sequence']
+        # Route only this importer's claim through to the real coordinator.
+        # Receiving applied proves the native transaction has committed.
+        root = Path(self.temp.name) / 'relay'
+        root.mkdir()
+        (root / 'projects').symlink_to(root.parent / 'projects')
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as relay:
+            relay.settimeout(10)
+            relay.bind(str(root / 'control.sock'))
+            relay.listen()
+            actor = subprocess.Popen(self.importer_command(root, 'e' * 32))
+            try:
+                with relay.accept()[0] as channel, channel.makefile('rb') as stream:
+                    channel.settimeout(10)
+                    def receive():
+                        return json.loads(stream.read(struct.unpack('!I', stream.read(4))[0]))
+                    claim = receive()
+                    self.assertEqual(claim['type'], 'claim')
+                    reply = json.dumps(self.service.control(claim)).encode()
+                    channel.sendall(struct.pack('!I', len(reply)) + reply)
+                    report = receive()
+                    self.assertEqual((report['type'], report['sequence']), ('applied', committed))
+                    self.assertLess(self.state()['applied'], committed)
+                    last = self.post({'id': 'same', 'title': 'latest'})
+                    actor.kill()
+                    self.assertEqual(actor.wait(timeout=5), -signal.SIGKILL)
+            finally:
+                if actor.poll() is None:
+                    actor.kill()
+                    actor.wait(timeout=5)
+        self.assertEqual(self.state()['pending']['operations'], 3)
+        self.service.stop()
+        self.service = Service(self.temp.name, '--import-idle-ms', '0')
+        self.assertEqual(self.wait(last)['pending']['operations'], 0)
+        self.assertTrue(self.service.control(report)['obsolete'])
+        self.assertEqual(self.service.request('GET', self.base + '/documents/same')['fields']['title'], 'latest')
+        self.service.request('GET', self.base + '/documents/gone', expected=404)
+
     def test_document_threshold_counts_documents_and_orders_batches(self):
         self.start('--import-documents', '4', '--import-bytes', '67108864',
                    '--import-idle-ms', '60000', '--import-max-wait-ms', '60000')
